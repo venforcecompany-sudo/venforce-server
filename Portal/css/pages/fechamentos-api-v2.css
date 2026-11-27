@@ -1163,6 +1163,88 @@
 }
 
 /* ------------------------------------------------------------
+ * 9b. Modal do pedido (extrato financeiro da venda)
+ * Caixa ampla e centralizada; cabeçalho e rodapé fixos (só o corpo rola);
+ * nada provoca rolagem horizontal: tabelas com layout fixo e quebra de texto.
+ * ------------------------------------------------------------ */
+.vf-page-fechamentos-api .vf-fapi-order-overlay { z-index: var(--vf-z-modal); }
+
+.vf-page-fechamentos-api .vf-fapi-order-modal {
+  max-width: min(1180px, calc(100vw - 2 * var(--vf-sp-4)));
+  max-height: calc(100vh - 2 * var(--vf-sp-6));
+}
+
+.vf-page-fechamentos-api .vf-fapi-order-modal__header { align-items: flex-start; }
+.vf-page-fechamentos-api .vf-fapi-order-modal__heading { min-width: 0; flex: 1 1 auto; }
+
+.vf-page-fechamentos-api .vf-fapi-order-modal__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vf-sp-5);
+  overflow-x: hidden;
+}
+
+.vf-page-fechamentos-api .vf-fapi-modal__head { display: flex; gap: var(--vf-sp-3); align-items: flex-start; min-width: 0; }
+.vf-page-fechamentos-api .vf-fapi-modal__foto {
+  flex: 0 0 auto; width: 52px; height: 52px; object-fit: cover;
+  border-radius: var(--vf-radius-sm); border: 1px solid var(--vf-border); background: var(--vf-surface-2);
+}
+.vf-page-fechamentos-api .vf-fapi-modal__head .vf-fapi-thumb { width: 52px; height: 52px; }
+.vf-page-fechamentos-api .vf-fapi-modal__head-txt { min-width: 0; }
+.vf-page-fechamentos-api .vf-fapi-modal__produto {
+  margin: 0; font-family: var(--vf-font-display); font-size: var(--vf-fs-md); font-weight: var(--vf-fw-semibold);
+  color: var(--vf-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.vf-page-fechamentos-api .vf-fapi-modal__meta { margin: 2px 0 0; font-size: var(--vf-fs-xs); color: var(--vf-text-secondary); overflow-wrap: anywhere; }
+.vf-page-fechamentos-api .vf-fapi-modal__tags { display: flex; flex-wrap: wrap; gap: var(--vf-sp-2); margin-top: var(--vf-sp-2); }
+
+.vf-page-fechamentos-api .vf-fapi-modal__kpis .vf-kpi-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+@media (max-width: 520px) {
+  .vf-page-fechamentos-api .vf-fapi-modal__kpis .vf-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vf-sp-2); }
+  .vf-page-fechamentos-api .vf-fapi-modal__kpis .vf-kpi { padding: var(--vf-sp-3); }
+}
+.vf-page-fechamentos-api .vf-fapi-modal__selos { display: flex; flex-wrap: wrap; gap: var(--vf-sp-2); margin: var(--vf-sp-2) 0 0; }
+
+.vf-page-fechamentos-api .vf-fapi-modal__colunas {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: var(--vf-sp-5);
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .vf-page-fechamentos-api .vf-fapi-modal__colunas { grid-template-columns: minmax(0, 1fr); }
+}
+.vf-page-fechamentos-api .vf-fapi-modal__bloco { display: flex; flex-direction: column; gap: var(--vf-sp-2); min-width: 0; }
+
+/* Extrato: rótulo à esquerda, valor à direita, um sinal só */
+.vf-page-fechamentos-api .vf-fapi-extrato { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--vf-fs-sm); }
+.vf-page-fechamentos-api .vf-fapi-extrato th,
+.vf-page-fechamentos-api .vf-fapi-extrato td { padding: 6px 0; border-bottom: 1px solid var(--vf-border); vertical-align: top; }
+.vf-page-fechamentos-api .vf-fapi-extrato th { text-align: left; font-weight: var(--vf-fw-medium); color: var(--vf-text); overflow-wrap: anywhere; }
+.vf-page-fechamentos-api .vf-fapi-extrato td { width: 9.5em; text-align: right; font-variant-numeric: tabular-nums; color: var(--vf-text); white-space: nowrap; }
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-info th,
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-info td { color: var(--vf-text-muted); font-weight: var(--vf-fw-regular); }
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-sub th,
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-sub td { font-weight: var(--vf-fw-semibold); }
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-total th,
+.vf-page-fechamentos-api .vf-fapi-extrato tr.is-total td { border-top: 2px solid var(--vf-border-strong, var(--vf-border)); border-bottom: 0; padding-top: var(--vf-sp-2); font-weight: var(--vf-fw-bold); }
+.vf-page-fechamentos-api .vf-fapi-modal__nota { display: block; font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-regular); color: var(--vf-text-muted); overflow-wrap: anywhere; }
+
+/* Auditoria (expansível) */
+.vf-page-fechamentos-api .vf-fapi-modal__auditoria { border: 1px solid var(--vf-border); border-radius: var(--vf-radius); background: var(--vf-surface-2); }
+.vf-page-fechamentos-api .vf-fapi-modal__auditoria > summary {
+  cursor: pointer; padding: var(--vf-sp-3) var(--vf-sp-4); font-size: var(--vf-fs-sm); font-weight: var(--vf-fw-semibold); color: var(--vf-text);
+}
+.vf-page-fechamentos-api .vf-fapi-modal__auditoria-corpo { display: flex; flex-direction: column; gap: var(--vf-sp-3); padding: 0 var(--vf-sp-4) var(--vf-sp-4); min-width: 0; }
+.vf-page-fechamentos-api .vf-fapi-modal__sub { margin: var(--vf-sp-2) 0 0; font-size: var(--vf-fs-xs); font-weight: var(--vf-fw-semibold); color: var(--vf-text-secondary); }
+.vf-page-fechamentos-api .vf-fapi-ledger { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--vf-fs-xs); }
+.vf-page-fechamentos-api .vf-fapi-ledger th,
+.vf-page-fechamentos-api .vf-fapi-ledger td { padding: 5px var(--vf-sp-2) 5px 0; border-bottom: 1px solid var(--vf-border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.vf-page-fechamentos-api .vf-fapi-ledger th { font-weight: var(--vf-fw-semibold); color: var(--vf-text-muted); }
+.vf-page-fechamentos-api .vf-fapi-ledger .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vf-page-fechamentos-api .vf-fapi-ledger td .vf-fapi-modal__nota { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ------------------------------------------------------------
  * 10. Módulo Curva ABC integrado permanentemente à Fechamento API
  * O escopo no root [data-module="curva-abc"] = .vf-fapi-abc existe
  * somente para organização interna; não há plano de outra página.

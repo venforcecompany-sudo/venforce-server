@@ -19,6 +19,7 @@ const { assinaturaBaseCustos, compararAssinatura } = require("./centralVendasBas
 const custosOp = require("./centralVendasCustosOperacionais");
 const { cascataDoPeriodo } = require("./centralVendasComposicaoFinanceira");
 const adsJanela = require("./centralVendasAdsJanela");
+const { obterMiniaturas } = require("../financeiroMiniaturasService");
 
 function getRepository() {
   return require("./centralVendasRepository");
@@ -405,7 +406,17 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
       throw err;
     }
 
-    return { ok: true, pedido, composicaoFinanceira };
+    // Foto do anúncio (aditivo): a mesma de Anúncios/Financeiro
+    // (meli_anuncios.thumbnail), sem chamada ao ML. Sem foto ou erro ⇒ {}.
+    let miniaturas = {};
+    if (marketplace === "meli" && context?.conta?.id != null) {
+      try {
+        const mlbs = [...new Set((pedido.itens || []).map((i) => i.mlb).filter(Boolean))].slice(0, 20);
+        if (mlbs.length) miniaturas = (await obterMiniaturas({ clienteSlugRaw: clienteSlug, clienteContaIdRaw: context.conta.id, itensRaw: mlbs.join(",") }, { db })).miniaturas || {};
+      } catch (_) { miniaturas = {}; }
+    }
+
+    return { ok: true, pedido, composicaoFinanceira, miniaturas };
   }
 
   // Detalhamento financeiro (aditivo, ao lado de `pedido`): leitura extra por

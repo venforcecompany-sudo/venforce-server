@@ -2160,129 +2160,215 @@ function buildComposicaoFinanceiraSections(cf) {
   return { precos, comissao, calculo, conciliacao, evidencias, divergencias, pendencias, itens };
 }
 
-function buildOrderDrawerBody(o, mpRow, cf = null) {
+/* ── MODAL DO PEDIDO: extrato financeiro da venda ──────────────
+   Hierarquia: cabeçalho (pedido/produto) → indicadores (receita, despesas,
+   LC, MC) → composição (uma tabela só) → promoções e rebate → evidências e
+   auditoria (expansível). Tudo vem do backend; a tela não recalcula o
+   resultado. Ausente é "—", nunca R$ 0,00. Ads e Full NÃO são rateados por
+   pedido: pertencem à composição da conta × período. */
+const absOrNull = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Math.abs(Number(v)));
+// Um sinal só: "− R$ 10,00" (o valor guardado já é negativo; nunca "− R$ -10,00").
+function valorComSinal(v, sinal) {
+  const a = absOrNull(v);
+  if (a == null) return '<span class="is-absent">—</span>';
+  return `${sinal < 0 ? '− ' : sinal > 0 ? '+ ' : ''}${esc(money(a))}`;
+}
+// Sinal só para o que entra no resultado; informativo/conciliação aparece sem sinal
+// (um rebate "+ R$ 7,50" sugeriria que soma ao lucro — e não soma).
+const TIPOS_DO_RESULTADO = new Set(['receita_produto', 'tarifa_venda', 'frete_seller', 'custo_produto', 'imposto_interno']);
+function sinalNoLedger(c) {
+  if (!TIPOS_DO_RESULTADO.has(c.tipo) || c.incluidoNoResultado === false) return 0;
+  if (c.efeito === 'credito') return 1;
+  if (c.efeito === 'debito') return -1;
+  return c.tipo === 'receita_produto' ? 1 : -1;
+}
+const CALCULO_LBL = { confiavel: ['is-success', 'Cálculo completo'], parcial: ['is-warning', 'Cálculo parcial'], insuficiente: ['is-danger', 'Cálculo insuficiente'], bloqueado: ['is-danger', 'Cálculo bloqueado'] };
+const CONCILIACAO_CURTO = {
+  CONCILIADO: ['is-success', 'Comissão conciliada no Billing'], PARCIAL: ['is-neutral', 'Conciliação parcial'],
+  DIVERGENTE: ['is-danger', 'Divergência Orders × Billing'], NAO_VERIFICADO: ['is-neutral', 'Comissão não conciliada'],
+  NAO_COLETADO: ['is-neutral', 'Conciliação não coletada'],
+};
+
+function buildOrderModalHead(o, cf = null, miniaturas = {}) {
+  const [scls, slbl] = statusPedidoInfo(o);
+  const det = cf || {};
+  const it0 = (o.itens || [])[0] || {};
+  const variacao = (det.itens || []).find((x) => x.variacaoId)?.variacaoId || null;
+  const foto = miniaturas && o.produto?.mlb ? miniaturas[o.produto.mlb] : null;
+  const pr = det.precos || {};
+  const promo = pr.desconto != null && pr.desconto > 0;
+  const img = foto
+    ? `<img class="vf-fapi-modal__foto" src="${esc(foto)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : thumb(o.produto);
+  return `
+    <div class="vf-fapi-modal__head">
+      ${img}
+      <div class="vf-fapi-modal__head-txt">
+        <p class="vf-fapi-modal__produto" title="${esc(o.produto?.titulo || '—')}">${esc(o.produto?.titulo || '—')}</p>
+        <p class="vf-fapi-modal__meta">
+          Pedido <span class="vf-mono">${esc(o.id)}</span> · ${fmtDt(o.data)}
+          · <span class="vf-mono">${esc(o.produto?.mlb || '—')}</span>
+          ${o.produto?.sku ? ` · SKU <span class="vf-mono">${esc(o.produto.sku)}</span>` : ''}
+          ${variacao ? ` · var. <span class="vf-mono">${esc(variacao)}</span>` : ''}
+          · ${esc(valOr(o.unidades ?? it0.quantidade, num))} un.${o.multiItem ? ` em ${esc(o.qtdItens)} itens` : ''}
+        </p>
+        <div class="vf-fapi-modal__tags">
+          <span class="vf-tag ${scls}">${esc(slbl)}</span>
+          ${tagFull(o.full)}
+          ${promo ? '<span class="vf-tag is-info">Promoção</span>' : ''}
+        </div>
+      </div>
+    </div>`;
+}
+
+function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
   const det = buildComposicaoFinanceiraSections(cf);
   const faltas = faltasDoPedido(o);
   const bloqueado = o.resultado == null;
-  const precoUnit = (o.valor != null && o.unidades) ? round2(o.valor / o.unidades) : null;
-  const [scls, slbl] = statusPedidoInfo(o);
   const kv = pairs => `<dl class="vf-fapi-kv">${pairs.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${v}</dd></div>`).join('')}</dl>`;
+  const pr = cf?.precos || {};
+  const cm = cf?.comissao || {};
+  const cc = cf?.conciliacao || {};
+  const ev = cf?.evidencias || {};
+  const linhasCf = cf?.composicao?.linhas || [];
+  const porId = (id) => linhasCf.find((l) => l.id === id) || null;
 
-  const itensSecao = (o.itens && o.itens.length) ? `
-    <section class="vf-fapi-drawer-section" aria-label="Itens do pedido">
-      <h3 class="vf-fapi-drawer-section__title">Itens do pedido${o.multiItem ? ` (${esc(o.qtdItens)})` : ''}</h3>
-      <div class="vf-table-wrap">
-        <table class="vf-table vf-table--compact">
-          <thead><tr><th scope="col">Produto</th><th scope="col">MLB</th><th scope="col">SKU</th>${det && det.itens.some(x => x.variacaoId) ? '<th scope="col">Variação</th>' : ''}<th scope="col" class="num">Qtd.</th><th scope="col" class="num">Receita</th><th scope="col" class="num">Custo</th><th scope="col" class="num">Imposto</th><th scope="col" class="num">Resultado</th><th scope="col">Confiança</th></tr></thead>
-          <tbody>${o.itens.map(it => `
-            <tr>
-              <td class="vf-truncate" title="${esc(it.titulo || '—')}">${esc(it.titulo || '—')}</td>
-              <td class="vf-mono">${esc(it.mlb || '—')}</td>
-              <td class="vf-mono${it.sku ? '' : ' is-absent'}">${esc(it.sku || '—')}</td>
-              ${det && det.itens.some(x => x.variacaoId) ? `<td class="vf-mono">${esc((det.itens.find(x => x.itemId === (it.itemId || it.id)) || {}).variacaoId || '—')}</td>` : ''}
-              <td class="num">${valOr(it.quantidade)}</td>
-              <td class="num">${valOr(it.receitaProduto, money)}</td>
-              <td class="num${it.custoProduto == null ? ' is-absent' : ''}">${valOr(it.custoProduto, money)}</td>
-              <td class="num${it.impostoInterno == null ? ' is-absent' : ''}">${valOr(it.impostoInterno, money)}</td>
-              <td class="num${it.resultado == null ? ' is-absent' : ''}">${valOr(it.resultado, money)}</td>
-              <td>${confStatus(it.confianca)}</td>
-            </tr>`).join('')}</tbody>
-        </table>
+  // Valores da composição: do detalhamento quando houver; senão do contrato do pedido.
+  const receita = porId('receita_produto') ? porId('receita_produto').valor : o.valor;
+  const comissao = porId('comissao') ? porId('comissao').valor : o.taxas;
+  const frete = porId('frete_seller') ? porId('frete_seller').valor : o.frete;
+  const cmv = porId('cmv') ? porId('cmv').valor : o.custo;
+  const imposto = porId('imposto') ? porId('imposto').valor : o.imposto;
+  const despesasPartes = [comissao, frete, cmv, imposto];
+  const despesasConhecidas = despesasPartes.filter((v) => v != null).map((v) => Math.abs(v));
+  const despesas = despesasConhecidas.length ? round2(despesasConhecidas.reduce((a, b) => a + b, 0)) : null;
+  const despesasParciais = despesasPartes.some((v) => v == null);
+  const margem = cf?.composicao?.margemPercentual ?? o.margem;
+
+  // ── 2. Indicadores ──
+  const kpi = (rotulo, valorHtml, foot = '', footCls = '') => `
+      <div class="vf-kpi">
+        <span class="vf-kpi__label">${esc(rotulo)}</span>
+        <span class="vf-kpi__value">${valorHtml}</span>
+        ${foot ? `<span class="vf-kpi__foot ${footCls}">${esc(foot)}</span>` : ''}
+      </div>`;
+  const [ccls, clbl] = CALCULO_LBL[o.confianca] || ['is-neutral', 'Cálculo —'];
+  const [kcls, klbl] = CONCILIACAO_CURTO[ev.estadoConciliacao] || CONCILIACAO_CURTO.NAO_COLETADO;
+  const indicadores = `
+    <section class="vf-fapi-modal__kpis" aria-label="Indicadores do pedido">
+      <div class="vf-kpi-grid">
+        ${kpi('Receita da venda', receita == null ? '—' : esc(money(receita)))}
+        ${kpi('Total de despesas', despesas == null ? '—' : esc(`− ${money(despesas)}`), despesasParciais ? 'parcial: há despesa sem valor' : 'comissão + frete + CMV + impostos', despesasParciais ? 'is-warning' : '')}
+        ${kpi('Lucro de contribuição', bloqueado ? '—' : esc(money(o.resultado)), bloqueado ? 'sem dados suficientes: não vira R$ 0,00' : '', bloqueado ? 'is-danger' : (o.resultado < 0 ? 'is-danger' : ''))}
+        ${kpi('Margem de contribuição', margem == null || bloqueado ? '—' : esc(`${String(round2(margem)).replace('.', ',')}%`), 'sobre a receita da venda')}
       </div>
-    </section>` : '';
+      <p class="vf-fapi-modal__selos">
+        <span class="vf-tag ${ccls}" title="Todos os componentes do resultado têm valor?">${esc(clbl)}</span>
+        <span class="vf-tag ${kcls}" title="A comissão foi conferida com o Billing do Mercado Livre?">${esc(klbl)}</span>
+      </p>
+    </section>`;
 
+  // ── 3. Composição financeira (uma tabela) ──
+  const linhaExt = (rotulo, valorHtml, { nota = '', cls = '' } = {}) => `
+      <tr class="${cls}"><th scope="row">${esc(rotulo)}${nota ? `<span class="vf-fapi-modal__nota">${esc(nota)}</span>` : ''}</th><td class="num">${valorHtml}</td></tr>`;
+  const precoCheio = pr.precoCheio;
+  const desconto = pr.desconto;
+  const linhasComp = [
+    precoCheio != null ? linhaExt('Preço cheio', esc(money(precoCheio)), { cls: 'is-info' }) : '',
+    desconto != null && desconto > 0 ? linhaExt('Descontos e cupons', valorComSinal(desconto, -1), { nota: 'já fora do preço pago', cls: 'is-info' }) : '',
+    linhaExt(precoCheio != null ? 'Preço efetivo (receita da venda)' : 'Receita da venda', receita == null ? '<span class="is-absent">—</span>' : esc(money(receita)), { cls: 'is-sub' }),
+    linhaExt('Comissão cobrada', valorComSinal(comissao, -1), { nota: porId('comissao')?.nota || '' }),
+    linhaExt('Frete', valorComSinal(frete, -1), { nota: porId('frete_seller')?.nota || '' }),
+    linhaExt('Custo do produto (CMV)', valorComSinal(cmv, -1)),
+    linhaExt('Impostos', valorComSinal(imposto, -1)),
+    cc.reembolso?.valor != null || o.reembolso != null
+      ? linhaExt('Reembolso ao comprador', valorComSinal(cc.reembolso?.valor ?? o.reembolso, -1), { nota: 'registrado; não descontado do resultado', cls: 'is-info' }) : '',
+    cc.ajustes ? linhaExt('Ajuste não explicado', valorComSinal(cc.ajustes.valor, cc.ajustes.valor < 0 ? -1 : 1), { nota: 'resíduo entre componentes e resultado', cls: 'is-info' }) : '',
+    linhaExt('Resultado da venda (LC)', bloqueado ? '<span class="is-absent">—</span>' : `<strong>${esc(money(o.resultado))}</strong>`, { cls: 'is-total', nota: margem != null && !bloqueado ? `margem ${String(round2(margem)).replace('.', ',')}%` : '' }),
+  ].join('');
+  const composicao = `
+    <section class="vf-fapi-modal__bloco" aria-label="Composição financeira">
+      <h3 class="vf-fapi-drawer-section__title">Composição financeira</h3>
+      <table class="vf-fapi-extrato"><tbody>${linhasComp}</tbody></table>
+      <p class="vf-fapi-legend">Linhas em cinza explicam a venda e não são descontadas de novo. Ads e Full ficam na composição da conta no período, não neste pedido.</p>
+    </section>`;
+
+  // ── 4. Promoções e rebate ──
+  const coletado = cf && ev.estadoConciliacao && ev.estadoConciliacao !== 'NAO_COLETADO';
+  const v = (x) => (x && x.valor != null ? esc(money(Math.abs(x.valor))) : '<span class="is-absent">—</span>');
+  const explicacao = cm.bruta?.valor != null && cm.liquida?.valor != null
+    ? `Comissão bruta ${money(Math.abs(cm.bruta.valor))} − rebate ${money(Math.abs(cm.rebate?.valor || 0))} = líquida ${money(Math.abs(cm.liquida.valor))}. ${cm.natureza === 'liquida_comprovada' ? 'O resultado desconta só a líquida; o rebate já está dentro dela e nunca é somado ao lucro.' : ''}`
+    : '';
+  const promocoes = `
+    <section class="vf-fapi-modal__bloco" aria-label="Promoções e rebate">
+      <h3 class="vf-fapi-drawer-section__title">Promoções e rebate</h3>
+      ${coletado ? `
+      ${kv([
+        ['Desconto do vendedor', v({ valor: pr.vendedorBancou })],
+        ['Desconto do Mercado Livre', v({ valor: pr.marketplaceBancou })],
+        ['Comissão bruta', v(cm.bruta)],
+        ['Rebate', v(cm.rebate)],
+        ['Comissão líquida', v(cm.liquida)],
+        ['Crédito adicional comprovado', cm.creditoAdicionalComprovado?.valor > 0 ? `${v(cm.creditoAdicionalComprovado)} <span class="vf-tag is-warning">fora do resultado</span>` : v(cm.creditoAdicionalComprovado)],
+      ])}
+      ${explicacao ? `<p class="vf-fapi-legend">${esc(explicacao)}</p>` : `<p class="vf-fapi-legend">${esc(NATUREZA_LBL[cm.natureza] || '')}</p>`}`
+      : `<p class="vf-fapi-legend">Descontos, subsídio do Mercado Livre, comissão bruta e rebate ainda não foram coletados para este pedido. A comissão do resultado é a cobrada no pedido (Orders), sem nenhum rebate somado.</p>`}
+    </section>`;
+
+  // ── 5. Evidências e auditoria (expansível) ──
   const componentesOrdenados = (o.componentes || []).slice()
     .sort((a, b) => COMPONENTE_ORDEM.indexOf(a.tipo) - COMPONENTE_ORDEM.indexOf(b.tipo));
-  // c.confianca é status de COMPONENTE (real/estimado/ausente/parcial/bloqueado
-  // — STATUS_LBL), não confiança de PEDIDO (confiavel/parcial/insuficiente/
-  // bloqueado — CONF). confStatus() só conhece o vocabulário de pedido; "real"
-  // caía no fallback e virava "Bloqueado" mesmo com valor presente.
-  const compLinha = c => `
-    <tr>
-      <td>${esc(COMPONENTE_LBL[c.tipo] || c.tipo)}${c.itemId ? ` <span class="vf-fapi-fonte">(${esc(c.itemId)})</span>` : ''}</td>
-      <td class="vf-fapi-op" aria-hidden="true">${c.efeito === 'credito' ? '+' : c.efeito === 'debito' ? '−' : ''}</td>
-      <td class="num">${valOr(c.valor, money)}</td>
-      <td>${statusTag(c.confianca)}</td>
-      <td>${c.incluidoNoResultado === false ? '<span class="vf-tag is-neutral">conciliação</span>' : (c.escopo ? `<span class="vf-tag is-neutral">${esc(c.escopo)}</span>` : '—')}</td>
-      <td class="vf-fapi-fonte">${esc(c.fonte || '—')}</td>
-      <td class="vf-fapi-obs vf-truncate" title="${esc(c.obs || '—')}">${esc(c.obs || '—')}</td>
-    </tr>`;
-  const ledgerSecao = componentesOrdenados.length ? `
-    <section class="vf-fapi-drawer-section" aria-label="Composição financeira">
-      <h3 class="vf-fapi-drawer-section__title">Composição financeira (ledger)</h3>
-      <div class="vf-table-wrap">
-        <table class="vf-table vf-table--compact">
-          <thead><tr><th scope="col">Componente</th><th scope="col"><span class="vf-visually-hidden">Operação</span></th><th scope="col" class="num">Valor</th><th scope="col">Confiança</th><th scope="col">Escopo</th><th scope="col">Fonte</th><th scope="col">Observação</th></tr></thead>
-          <tbody>${componentesOrdenados.map(compLinha).join('')}
-            <tr class="vf-fapi-total-row">
-              <td>Resultado</td>
-              <td class="vf-fapi-op" aria-hidden="true">=</td>
-              <td class="num">${o.resultado == null ? '—' : `<span class="vf-fapi-est">${money(o.resultado)}</span>`}</td>
-              <td>${statusTag(o.resultadoStatus)}</td>
-              <td colspan="3" class="vf-fapi-obs">${esc(bloqueado ? 'bloqueado — não vira R$ 0,00' : (o.resultadoStatus === 'real' ? 'todos os componentes presentes' : 'parcial — não confiável'))} · persistido pelo backend, não recalculado aqui</td>
-            </tr>
-          </tbody>
-        </table>
+  const ledger = componentesOrdenados.length ? `
+      <h4 class="vf-fapi-modal__sub">Ledger financeiro</h4>
+      <table class="vf-fapi-ledger">
+        <thead><tr><th scope="col">Componente</th><th scope="col" class="num">Valor</th><th scope="col">Situação</th><th scope="col">Fonte</th></tr></thead>
+        <tbody>${componentesOrdenados.map(c => `
+          <tr>
+            <td>${esc(COMPONENTE_LBL[c.tipo] || c.tipo)}${c.incluidoNoResultado === false ? ' <span class="vf-fapi-modal__nota">fora do resultado</span>' : ''}${c.obs ? `<span class="vf-fapi-modal__nota" title="${esc(c.obs)}">${esc(c.obs)}</span>` : ''}</td>
+            <td class="num">${valorComSinal(c.valor, sinalNoLedger(c))}</td>
+            <td>${statusTag(c.confianca)}</td>
+            <td class="vf-fapi-fonte">${esc(c.fonte || '—')}</td>
+          </tr>`).join('')}</tbody>
+      </table>` : '';
+  const [bcls, blbl] = BASE_LBL[ev.baseCustos?.estado] || ['is-neutral', 'Base de custos não verificada'];
+  const itensTabela = (o.itens || []).length > 1 ? `
+      <h4 class="vf-fapi-modal__sub">Itens do pedido</h4>
+      <table class="vf-fapi-ledger">
+        <thead><tr><th scope="col">Produto</th><th scope="col" class="num">Qtd.</th><th scope="col" class="num">Receita</th><th scope="col" class="num">CMV</th><th scope="col" class="num">Resultado</th></tr></thead>
+        <tbody>${o.itens.map(it => `
+          <tr><td>${esc(it.titulo || it.mlb || '—')} <span class="vf-mono vf-fapi-fonte">${esc(it.mlb || '')}</span></td>
+            <td class="num">${esc(valOr(it.quantidade))}</td><td class="num">${esc(valOr(it.receitaProduto, money))}</td>
+            <td class="num">${valorComSinal(it.custoProduto, -1)}</td><td class="num">${esc(valOr(it.resultado, money))}</td></tr>`).join('')}</tbody>
+      </table>` : '';
+  const divergencias = det ? det.divergencias : [];
+  const pendencias = det ? det.pendencias : [];
+  const auditoria = `
+    <details class="vf-fapi-modal__auditoria">
+      <summary>Evidências e auditoria${divergencias.length ? ` <span class="vf-tag is-danger">${divergencias.length} divergência(s)</span>` : ''}</summary>
+      <div class="vf-fapi-modal__auditoria-corpo">
+        ${kv([
+          ['Fontes dos valores', esc((ev.fontes || [...new Set((o.componentes || []).map((c) => c.fonte).filter(Boolean))]).join(', ') || '—')],
+          ['Conciliação da comissão', `<span class="vf-tag ${kcls}">${esc(klbl)}</span>`],
+          ['Base de custos', `<span class="vf-tag ${bcls}">${esc(blbl)}</span>`],
+        ])}
+        ${ledger}
+        ${itensTabela}
+        ${divergencias.length ? `<h4 class="vf-fapi-modal__sub">Divergências</h4><ul class="vf-fapi-legend">${divergencias.map(d => `<li>${esc(d.rotulo)}</li>`).join('')}</ul>` : ''}
+        ${(pendencias.length || faltas.length) ? `<h4 class="vf-fapi-modal__sub">Pendências</h4><ul class="vf-fapi-legend">${[
+          ...faltas.map(([f, imp]) => `<li><strong>${esc(f)}</strong>${imp ? ` — ${esc(imp)}` : ''}</li>`),
+          ...pendencias.map(p => `<li>${esc(pendenciaLabel(p.codigo))}${pendenciaImpacto(p.codigo) ? ` — ${esc(pendenciaImpacto(p.codigo))}` : ''}</li>`),
+        ].join('')}</ul>` : ''}
+        ${buildMercadoPagoDrawerSection(mpRow)}
       </div>
-      <p class="vf-fapi-legend">"conciliação" = fora do Resultado Parcial (receita de envio / cancelamento-reembolso — nunca somados de novo).</p>
-    </section>` : '';
+    </details>`;
 
   return `
-    <section class="vf-fapi-drawer-section" aria-label="Identificação do pedido">
-      <div class="vf-fapi-drawer-ident">
-        ${thumb(o.produto)}
-        <div>
-          <p class="vf-fapi-drawer-ident__title">${esc(o.produto?.titulo || '—')}</p>
-          <p class="vf-fapi-drawer-ident__meta">Pedido <span class="vf-mono">${esc(o.id)}</span> · ${fmtDt(o.data)}</p>
-          <div class="vf-fapi-drawer-ident__tags">
-            <span class="vf-tag ${scls}">${esc(slbl)}</span>
-            ${tagFull(o.full)} ${tagAds(o.adsStatus)} ${tagDiag(o.custoStatus)}
-            ${o.multiItem ? `<span class="vf-tag is-info">${esc(o.qtdItens)} itens neste pedido</span>` : ''}
-          </div>
-        </div>
-      </div>
-      <p class="vf-fapi-legend">Valores exatamente como persistidos pelo backend (M5/M6) — a tela nunca recalcula. Ausência nunca vira zero.</p>
-    </section>
-    ${itensSecao}
-    ${det ? det.precos + det.comissao + det.calculo : ''}
-    ${ledgerSecao}
-    ${det ? det.conciliacao + det.evidencias : ''}
-    ${buildMercadoPagoDrawerSection(mpRow)}
-    <section class="vf-fapi-drawer-section" aria-label="Pedido">
-      <h3 class="vf-fapi-drawer-section__title">Pedido</h3>
-      ${kv([
-        ['MLB', `<span class="vf-mono">${esc(o.produto?.mlb || '—')}</span>`],
-        ['SKU', `<span class="vf-mono">${esc(o.produto?.sku || '—')}</span>`],
-        ['Quantidade', esc(valOr(o.unidades, num))],
-        ['Preço médio unit.', esc(valOr(precoUnit, money))],
-        ['Valor do pedido', esc(valOr(o.valor, money))],
-      ])}
-    </section>
-    ${det && det.divergencias.length ? `
-    <section class="vf-fapi-drawer-section" aria-label="Divergências financeiras">
-      <h3 class="vf-fapi-drawer-section__title">Divergências financeiras</h3>
-      <div class="vf-banner is-danger vf-banner--compact">
-        <div class="vf-banner__content">
-          <p class="vf-banner__title">Os valores não fecham entre as fontes — nada foi corrigido automaticamente</p>
-          <ul>${det.divergencias.map(d => `<li><strong>${esc(d.rotulo)}</strong></li>`).join('')}</ul>
-        </div>
-      </div>
-    </section>` : ''}
-    ${det && det.pendencias.length ? `
-    <section class="vf-fapi-drawer-section" aria-label="Pendências da composição">
-      <h3 class="vf-fapi-drawer-section__title">Pendências da composição</h3>
-      <ul class="vf-fapi-legend">${det.pendencias.map(p => `<li>${esc(pendenciaLabel(p.codigo))}${pendenciaImpacto(p.codigo) ? ` — ${esc(pendenciaImpacto(p.codigo))}` : ''}</li>`).join('')}</ul>
-    </section>` : ''}
-    ${(bloqueado || faltas.length) ? `
-    <section class="vf-fapi-drawer-section" aria-label="Pendências e confiança">
-      <h3 class="vf-fapi-drawer-section__title">Pendências e confiança</h3>
-      <div class="vf-banner ${bloqueado ? 'is-danger' : 'is-warning'} vf-banner--compact">
-        <div class="vf-banner__content">
-          <p class="vf-banner__title">${bloqueado ? 'Sem informações suficientes para concluir' : 'Resultado parcial — o que ainda falta'}</p>
-          <ul>${faltas.map(([f, imp]) => `<li><strong>${esc(f)}</strong>${imp ? ` — ${esc(imp)}` : ''}</li>`).join('')}</ul>
-        </div>
-      </div>
-    </section>` : ''}`;
+    ${indicadores}
+    <div class="vf-fapi-modal__colunas">
+      ${composicao}
+      ${promocoes}
+    </div>
+    ${auditoria}`;
 }
 
 async function openOrderDrawer(rowId, triggerRow) {
@@ -2320,9 +2406,9 @@ async function openOrderDrawer(rowId, triggerRow) {
   }
 
   const o = detalhe.pedido;
-  if (conf) conf.innerHTML = confStatus(o.confianca);
+  if (conf) conf.innerHTML = buildOrderModalHead(o, detalhe.composicaoFinanceira || null, detalhe.miniaturas || {});
   const mpRow = F.mp.rowsByOrderId ? F.mp.rowsByOrderId.get(String(o.id)) : null;
-  body.innerHTML = buildOrderDrawerBody(o, mpRow, detalhe.composicaoFinanceira || null);
+  body.innerHTML = buildOrderDrawerBody(o, mpRow, detalhe.composicaoFinanceira || null, detalhe.miniaturas || {});
 }
 
 function closeOrderDrawer({ restoreFocus = true } = {}) {
@@ -3030,7 +3116,8 @@ function wireStatic() {
 
   document.getElementById('fapi-drawer-close')?.addEventListener('click', () => closeOrderDrawer());
   document.getElementById('fapi-drawer-close-footer')?.addEventListener('click', () => closeOrderDrawer());
-  document.getElementById('fapi-drawer-backdrop')?.addEventListener('click', () => closeOrderDrawer());
+  // Overlay do modal: fecha só no clique FORA da caixa (o clique dentro sobe até ele).
+  document.getElementById('fapi-drawer-backdrop')?.addEventListener('click', (e) => { if (e.target === e.currentTarget) closeOrderDrawer(); });
   document.getElementById('fapi-order-drawer')?.addEventListener('keydown', onDrawerKeydown);
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape' && document.getElementById('fapi-order-drawer')?.classList.contains('is-open')) {
