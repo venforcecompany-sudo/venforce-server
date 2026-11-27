@@ -98,8 +98,12 @@ function cacheValido(row, agora) {
 }
 
 // Soma os lançamentos do mês por grupo. `lancamentos` = Map(detail_id → detalhe).
+// `porDia` (aditivo, 27/11/2026): os MESMOS lançamentos somados também por
+// dia de creation_date_time (mesma data que decide o mês aqui), para a Central
+// de Vendas usar a janela exata das vendas no mês aberto. Nada muda em `valor`,
+// `lancamentos` ou no total — o Financeiro continua lendo só esses campos.
 function somarDoMes(lancamentos, periodo) {
-  const porGrupo = new Map(GRUPOS.map((g) => [g.grupo, { grupo: g.grupo, rotulo: g.rotulo, tipos: g.tipos, valor: 0, lancamentos: 0 }]));
+  const porGrupo = new Map(GRUPOS.map((g) => [g.grupo, { grupo: g.grupo, rotulo: g.rotulo, tipos: g.tipos, valor: 0, lancamentos: 0, porDia: {} }]));
   let total = 0;
   let n = 0;
   for (const d of lancamentos.values()) {
@@ -113,10 +117,16 @@ function somarDoMes(lancamentos, periodo) {
     const g = porGrupo.get(grupo.grupo);
     g.valor += valor;
     g.lancamentos += 1;
+    const dia = String(ci.creation_date_time).slice(0, 10);
+    g.porDia[dia] = (g.porDia[dia] || 0) + valor;
     total += valor;
     n += 1;
   }
-  const componentes = [...porGrupo.values()].map((g) => ({ ...g, valor: round2(g.valor) }));
+  const componentes = [...porGrupo.values()].map((g) => ({
+    ...g,
+    valor: round2(g.valor),
+    porDia: Object.fromEntries(Object.keys(g.porDia).sort().map((d) => [d, round2(g.porDia[d])])),
+  }));
   return { custoFull: round2(total), lancamentos: n, componentes };
 }
 

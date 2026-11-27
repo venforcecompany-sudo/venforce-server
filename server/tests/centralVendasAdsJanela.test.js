@@ -134,3 +134,38 @@ test("recorte do período pela cobertura das vendas: contínua recorta; buraco o
   assert.deepEqual(recortarPelaCobertura(p, [{ cliente_conta_id: 21, coverage_date_from: null, coverage_date_to: null }], 21), p);
   assert.deepEqual(recortarPelaCobertura({ dateFrom: "2026-11-01", dateTo: "2026-11-09" }, [imp(new Date(2026, 10, 1), new Date(2026, 10, 9))], 21), NOV_1_9, "aceita Date do pg (meia-noite local)");
 });
+
+// ── Full na janela das vendas (porDia do cache do Financeiro) ──
+const fullNov = (o = {}) => ({ clienteContaId: 21, mes: "2026-11", disponivel: true, definitivo: false, consultadoEm: "2026-11-10T06:30:00Z",
+  componentes: [
+    { grupo: "armazenagem", valor: 40, lancamentos: 12, porDia: { "2026-11-01": 3, "2026-11-05": 4, "2026-11-09": 5, "2026-11-10": 28 } },
+    { grupo: "coleta", valor: 10, lancamentos: 1, porDia: { "2026-11-03": 10 } },
+  ], ...o });
+
+test("mês aberto: Ads da janela + Full por dia na MESMA janela ⇒ resultado após Ads e Full PROVISÓRIO", () => {
+  const r = ops.resultadoOperacional({ ...base, periodo: NOV_1_9, fontesAds: [janela()], fontesFull: [fullNov()] });
+  assert.equal(r.full.situacao, "provisorio");
+  assert.equal(r.full.total.centavos, 2200, "3 + 4 + 5 + 10 (dias 1–9); o dia 10 fica fora");
+  assert.equal(r.full.cobertura[0].tipoFonte, "janela_por_dia");
+  assert.equal(r.estado, "provisorio");
+  assert.equal(r.resultadoOperacional.centavos, 500000 - 74756 - 2200);
+});
+
+test("Full por dia consultado ANTES do fim da janela ⇒ incompatível (nunca a menor em silêncio)", () => {
+  const r = ops.avaliarFull({ periodo: NOV_1_9, clienteContaId: 21, fontesFull: [fullNov({ consultadoEm: "2026-11-09T20:00:00Z" })] });
+  assert.equal(r.situacao, "incompativel");
+  assert.equal(r.motivoIncompativel, "fonte_consultada_antes_do_fim_da_janela");
+});
+
+test("cache antigo sem porDia: janela parcial continua incompatível", () => {
+  const semDia = fullNov({ componentes: [{ grupo: "armazenagem", valor: 40, lancamentos: 12 }] });
+  const r = ops.avaliarFull({ periodo: NOV_1_9, clienteContaId: 21, fontesFull: [semDia] });
+  assert.equal(r.motivoIncompativel, "periodo_parcial_com_fonte_mensal");
+});
+
+test("mês inteiro com porDia: usa o valor do mês (comportamento de antes)", () => {
+  const out = { dateFrom: "2026-11-01", dateTo: "2026-11-30" };
+  const r = ops.avaliarFull({ periodo: out, clienteContaId: 21, fontesFull: [fullNov({ consultadoEm: "2026-12-12T00:00:00Z", definitivo: true })] });
+  assert.equal(r.situacao, "consolidado");
+  assert.equal(r.total.centavos, 5000);
+});

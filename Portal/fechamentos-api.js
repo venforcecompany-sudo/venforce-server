@@ -1246,6 +1246,7 @@ const CUSTOS_OP_MOTIVO = {
   NO_ADVERTISER_FOUND: 'conta sem anunciante no Mercado Ads', ML_ADS_API_ERROR: 'Mercado Ads indisponível na última consulta',
   periodo_parcial_com_fonte_mensal: 'a fonte é mensal e o período selecionado não é um mês inteiro',
   fonte_consultada_antes_do_fim_do_mes: 'a fonte foi consultada antes do fim do mês e não cobre o mês inteiro (consulte de novo no Financeiro depois do fechamento)',
+  fonte_consultada_antes_do_fim_da_janela: 'o Full foi consultado antes do fim da janela das vendas (a próxima rodada noturna atualiza)',
   conta_nao_resolvida: 'escolha uma conta para ver Ads e Full', marketplace_sem_fonte: 'sem fonte de Ads e Full para este marketplace',
   erro_leitura_custos: 'não foi possível ler os custos do Financeiro agora',
 };
@@ -1293,7 +1294,7 @@ function buildCustosOperacionaisBloco(co) {
       <ul class="vf-cv-linhas" aria-labelledby="fapi-custos-op-titulo">
         ${linha('Margem de contribuição', 'resultado de venda', co.resultadoVenda?.centavos, co.resultadoVenda?.centavos != null, '', 'mesma base do resultado parcial', 'inicio')}
         ${linha('Publicidade (Mercado Ads)', adsDaJanela ? 'Mercado Ads · janela das vendas' : 'Financeiro · por conta', ads.investimento?.centavos == null ? null : -ads.investimento.centavos, adsOk, tagDe(ads, adsOk), custosOpMotivo(ads) + refAds)}
-        ${linha('Custos Full', 'Billing · por conta', full.total?.centavos == null ? null : -full.total.centavos, fullOk, tagDe(full, fullOk), (fullDetalhe || custosOpMotivo(full)) + refFull)}
+        ${linha('Custos Full', (full.cobertura || []).some((c) => c.tipoFonte === 'janela_por_dia') ? 'Billing · por dia, janela das vendas' : 'Billing · por conta', full.total?.centavos == null ? null : -full.total.centavos, fullOk, tagDe(full, fullOk), (fullDetalhe || custosOpMotivo(full)) + refFull)}
         ${parcial
           ? linha(`Resultado após ${parcial.incluidos.map((k) => FALTA_LBL[k] || k).join(' e ')}`, `${parcial.faltando.map((k) => FALTA_LBL[k] || k).join(' e ')} não incluído`, parcial.centavos, true, '<span class="vf-tag is-warning">Parcial</span>', `${parcial.faltando.map((k) => FALTA_LBL[k] || k).join(' e ')} sem fonte para este período: não foi tratado como zero`, 'fim')
           : linha('Resultado após Ads e Full', 'cálculo do backend', op.centavos, op.centavos != null, op.centavos == null ? '<span class="vf-tag is-neutral">Não calculável</span>' : (co.estado === 'provisorio' ? '<span class="vf-tag is-info">Provisório</span>' : (co.estado === 'consolidado' ? '<span class="vf-tag is-success">Consolidado</span>' : '')), '', 'fim')}

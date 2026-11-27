@@ -193,6 +193,23 @@ async function run() {
   const rTok = await obterFullDoFechamento(base, { ...deps, db: dbMemoria(), resolveMarketplaceAccountContext: async () => { throw new Error("sem grant"); } });
   ok("sem grant → NO_TOKEN", rTok.disponivel === false && rTok.codigo === "NO_TOKEN");
 
+  // ---------- porDia (aditivo, usado pela Central na janela das vendas) ----------
+  {
+    const l = new Map([
+      [1, det("CFWA", 10.5, "2026-11-01T08:00:00.000-04:00")], [2, det("CFWA", 4.25, "2026-11-01T22:00:00.000-04:00")],
+      [3, det("CFWA", 11, "2026-11-02T08:00:00.000-04:00")], [4, det("CFCBI", 30, "2026-11-02T09:00:00.000-04:00")],
+      [5, det("CFFE", 99, "2026-11-02T10:00:00.000-04:00")], [6, det("CFWA", 7, "2026-10-31T10:00:00.000-04:00")],
+      [7, det("CFWA", 3, "2026-11-03T10:00:00.000-04:00", "BONUS")],
+    ]);
+    const r = somarDoMes(l, "2026-11");
+    const arm = r.componentes.find((g) => g.grupo === "armazenagem");
+    const col = r.componentes.find((g) => g.grupo === "coleta");
+    ok("porDia soma por dia de lançamento", JSON.stringify(arm.porDia) === JSON.stringify({ "2026-11-01": 14.75, "2026-11-02": 11 }) && JSON.stringify(col.porDia) === JSON.stringify({ "2026-11-02": 30 }));
+    const somaDias = r.componentes.reduce((s, g) => s + Object.values(g.porDia).reduce((a, b) => a + b, 0), 0);
+    ok("Σ porDia = total do mês (mesmos lançamentos, sem frete Full, sem BONUS, sem outro mês)", Math.abs(somaDias - r.custoFull) < 0.001 && r.custoFull === 55.75);
+    ok("valor/lancamentos do Financeiro inalterados", arm.valor === 25.75 && arm.lancamentos === 3);
+  }
+
   // ---------- erro estrutural propaga ----------
   let erro = null;
   try {

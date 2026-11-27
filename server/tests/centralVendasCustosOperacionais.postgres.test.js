@@ -97,6 +97,17 @@ async function main() {
       lidas.length === 1 && lidas[0].date_from === "2026-11-01" && fonte.cobertura.dateTo === "2026-11-09" && fonte.investimentoAds === 747.56);
     const r = ops.resultadoOperacional({ periodo: { dateFrom: "2026-11-01", dateTo: "2026-11-09" }, clienteContaId: 21, resultadoVendaCentavos: 500000, receitaProdutoCentavos: 2000000,
       fontesAds: [fonte], fontesFull: [] });
+    // Full por dia (porDia no JSONB do cache do Financeiro) e contas com histórico de Full.
+    const fullNoturno = require("../services/centralVendas/centralVendasFullNoturno");
+    await db.query(`INSERT INTO financeiro_full_cache (cliente_conta_id, mes_ref, cliente_slug, custo_full, lancamentos, componentes, faturas, definitivo, consultado_em) VALUES
+      (21, '2026-11', 'loja', 50.00, 13, $1::jsonb, '[]', FALSE, '2026-11-10T06:30:00Z'), (23, '2026-11', 'loja', 0, 0, '[]', '[]', FALSE, '2026-11-10T06:30:00Z')`,
+      [JSON.stringify([{ grupo: "armazenagem", valor: 40, lancamentos: 12, porDia: { "2026-11-01": 3, "2026-11-09": 5, "2026-11-10": 32 } }, { grupo: "coleta", valor: 10, lancamentos: 1, porDia: { "2026-11-03": 10 } }])]);
+    const historico = await fullNoturno.contasComHistoricoFull(db);
+    ok("contas com histórico de Full: só custo > 0 nos últimos 3 meses (conta sem custo fica fora)", historico.has(21) && historico.has(22) && !historico.has(23));
+    const nov = await repo.getCustosOperacionaisDoFinanceiro({ clienteContaId: 21, clienteSlug: "loja", meses: ["2026-11"] }, db);
+    const fNov = ops.fontesDosCachesDoFinanceiro(nov, 21);
+    const fJanela = ops.avaliarFull({ periodo: { dateFrom: "2026-11-01", dateTo: "2026-11-09" }, clienteContaId: 21, fontesFull: fNov.fontesFull });
+    ok("porDia sobrevive ao JSONB e dá o Full da janela 01–09 (provisório, sem o dia 10)", fJanela.situacao === "provisorio" && fJanela.total.centavos === 1800);
     ok("mês aberto com a janela: PARCIAL = venda − Ads da janela, Full declarado como faltando",
       r.estado === "parcial" && r.resultadoParcial.centavos === 425244 && r.resultadoParcial.faltando[0] === "full" && r.resultadoOperacional.centavos === null);
   } finally {

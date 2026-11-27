@@ -23,6 +23,7 @@ const pool = require("../../config/database");
 const { comRetryTransitorio } = require("./centralVendasTransientRetry");
 const { comPrazo } = require("../../utils/comPrazo");
 const { prazos } = require("./centralVendasPrazos");
+const fullNoturno = require("./centralVendasFullNoturno");
 
 const TIMEZONE = "America/Sao_Paulo";
 const MARKETPLACE = "meli";
@@ -268,6 +269,9 @@ function defaultDeps() {
     executarSyncRun: worker.executarSyncRun,
     sincronizarAdsCliente: adsSync.sincronizarAdsCliente,
     adsDaJanelaHabilitado: (c) => adsJanela.isAdsDaJanelaHabilitado(c),
+    fullNoturnoConfig: () => fullNoturno.configuracao(),
+    contasComHistoricoFull: (db) => fullNoturno.contasComHistoricoFull(db),
+    obterFullDoFechamento: (p) => require("../financeiroFullService").obterFullDoFechamento(p),
     gravarAdsDaJanela: adsJanela.gravarAdsDaJanela,
     reconstruirSnapshotMensal: adapter.reconstruirSnapshotMensal,
     listarPeriodosNoturnosPendentes: runService.listarPeriodosNoturnosPendentes,
@@ -304,6 +308,33 @@ async function registrarAdsDaJanelaDoGrupo(grupo, rotulo, deps) {
     } catch (err) {
       const e = resumirErro(err);
       deps.logger.warn(`${LOG} ads da janela ${rotulo} conta=${r.clienteContaId} nao gravado: ${e.code ? `${e.code} ` : ""}${e.message}`);
+    }
+  }
+}
+
+// Full do mês aberto pelo MESMO serviço/cache do Financeiro, só para contas
+// publicadas nesta rodada, habilitadas e dentro do orçamento. Nunca lança.
+async function atualizarFullDoGrupo(grupo, rotulo, fullCtx, deps) {
+  const { cfg } = fullCtx;
+  if (!cfg.ligado || typeof deps.obterFullDoFechamento !== "function") return;
+  try {
+    if (cfg.todas && !fullCtx.elegiveis) fullCtx.elegiveis = await deps.contasComHistoricoFull(deps.db);
+  } catch (err) {
+    deps.logger.warn(`${LOG} full ${rotulo}: não foi possível listar contas com Full: ${resumirErro(err).message}`);
+    fullCtx.elegiveis = new Set();
+  }
+  for (const r of grupo.resultados) {
+    if (!r || !r.publicado) continue;
+    const id = Number(r.clienteContaId);
+    if (!(cfg.ids.has(id) || (cfg.todas && fullCtx.elegiveis?.has(id)))) continue;
+    if (!fullCtx.orcamento.tentar()) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: orçamento da rodada esgotado (${cfg.maxContas} contas)`); continue; }
+    try {
+      const resp = await comPrazo(deps.obterFullDoFechamento({ clienteSlugRaw: grupo.cliente.slug, clienteContaIdRaw: String(id), periodoRaw: grupo.competencia, atualizarRaw: "1" }),
+        deps.fechamentoTimeoutMs, { code: "FECHAMENTO_TIMEOUT", message: `Full de ${rotulo} sem resposta no prazo.` });
+      deps.logger.log(`${LOG} full ${rotulo} conta=${id}: ${resp?.disponivel ? `atualizado custo=${resp.custoFull} definitivo=${resp.definitivo}` : `indisponível ${resp?.codigo || "?"}`}`);
+    } catch (err) {
+      const e = resumirErro(err);
+      deps.logger.warn(`${LOG} full ${rotulo} conta=${id} não atualizado: ${e.code ? `${e.code} ` : ""}${e.message}`);
     }
   }
 }
@@ -598,6 +629,11 @@ async function executarRodada(opts, depsOverride = {}) {
   });
   const unidadesPreparadas = preparacoes.map((r) => r.valor);
 
+  // Full do mês na janela (centralVendasFullNoturno, flag desligada): uma
+  // configuração e um orçamento de contas para a rodada inteira.
+  const fullCtx = { cfg: deps.fullNoturnoConfig(), orcamento: null, elegiveis: null };
+  fullCtx.orcamento = fullNoturno.criarOrcamento(fullCtx.cfg);
+
   async function fecharGrupoSePronto(grupo) {
     if (grupo.pendentes > 0) return;
     const algumPublicado = grupo.resultados.some((r) => r.publicado);
@@ -631,6 +667,7 @@ async function executarRodada(opts, depsOverride = {}) {
       grupo.ads = { atualizado: false, motivo: "VENDAS_NAO_PUBLICADAS_PARA_TODAS_CONTAS" };
       deps.logger.log(`${LOG} ads ${rotulo} não atualizado: ${grupo.ads.motivo}`);
     }
+    await atualizarFullDoGrupo(grupo, rotulo, fullCtx, deps);
     try {
       grupo.snapshot = await comPrazo(deps.reconstruirSnapshotMensal({
         cliente: grupo.cliente,
