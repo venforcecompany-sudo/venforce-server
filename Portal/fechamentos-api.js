@@ -363,6 +363,10 @@ function mockMatchesStatus(o, s) {
   if (s === 'cancelado') return o.status === 'cancelado';
   if (s === 'problema') return o.status === 'com_problema';
   if (s === 'bloqueado') return o.resultadoStatus === 'bloqueado' && o.entraNoResultado;
+  const e = o.estados || {};
+  if (s === 'em_mediacao' || s === 'devolucao_em_andamento') return e.devolucao?.codigo === s;
+  if (s === 'reembolso_parcial' || s === 'reembolso_integral') return e.pagamento?.codigo === s;
+  if (s === 'provisorio' || s === 'aguardando_confirmacao') return e.financeiro?.codigo === s;
   return true;
 }
 function mockMatchesLogistica(o, l) {
@@ -377,6 +381,8 @@ function mockMatchesDiagbase(o, d) {
 }
 function mockMatchesSearch(o, termo) {
   if (!termo) return true;
+  const digitos = /^#?\s*\d[\d\s.\-]*$/.test(termo) ? termo.replace(/\D/g, '') : null;
+  if (digitos) return [o.id, o.packId, o.shipmentId].some(v => v != null && String(v).includes(digitos));
   return String(o.id || '').toLowerCase().includes(termo)
     || String(o.mlb || '').toLowerCase().includes(termo)
     || String(o.sku || '').toLowerCase().includes(termo)
@@ -1801,10 +1807,16 @@ function statusPedidoInfo(o) {
   return STATUS_PEDIDO[o?.status] || ['is-neutral', o?.status];
 }
 
+/* Situações do pedido filtráveis (backend: pedidoMatchesStatus sobre `estados`). */
+const SITUACOES_FILTRO = [
+  ['em_mediacao', 'Em mediação'], ['devolucao_em_andamento', 'Devolução em andamento'],
+  ['reembolso_parcial', 'Reembolso parcial'], ['reembolso_integral', 'Reembolso integral'],
+  ['provisorio', 'Resultado provisório'], ['aguardando_confirmacao', 'Aguardando confirmação financeira'],
+];
 const PEDFILTER_LBL = {
   logistica: { full:'Full', nao_full:'Não Full' },
   diagbase: { com_custo:'Com custo', sem_custo:'Sem custo' },
-  status: { valido:'Válido', cancelado:'Cancelado', problema:'Problema', bloqueado:'Bloqueado' },
+  status: { valido:'Válido', cancelado:'Cancelado', problema:'Problema', bloqueado:'Bloqueado', ...Object.fromEntries(SITUACOES_FILTRO) },
 };
 function buildActiveFilters() {
   const fl = F.orders.filters;
@@ -1859,13 +1871,14 @@ function renderOrdersPanel() {
       </div>
 
       <div class="vf-fapi-orders-toolbar">
-        <input type="search" id="fapi-search" class="vf-input vf-input--sm vf-search" placeholder="Buscar por produto, MLB, SKU, pedido ou status" value="${esc(F.orders.search || '')}" autocomplete="off" aria-label="Buscar pedidos">
+        <input type="search" id="fapi-search" class="vf-input vf-input--sm vf-search" placeholder="Buscar por pedido, venda/pack, produto, MLB, SKU ou situação" value="${esc(F.orders.search || '')}" autocomplete="off" aria-label="Buscar pedidos">
         <div class="vf-cv-seg vf-cv-seg--rola" role="group" aria-label="Recortes rápidos">${primary}</div>
         <div class="vf-fapi-orders-filters" id="fapi-filters-panel"${F.ui.filtersPanelOpen ? '' : ' hidden'}>
           <div class="vf-fapi-orders-filters__grid">
             ${selF('fapi-filter-logistica', 'logistica', 'Logística', [opt('todos','Todas',fl.logistica), opt('full','Full',fl.logistica), opt('nao_full','Não Full',fl.logistica)].join(''))}
             ${selF('fapi-filter-diagbase', 'diagbase', 'Diagnóstico / base', [opt('todos','Todos',fl.diagbase), opt('com_custo','Com custo',fl.diagbase), opt('sem_custo','Sem custo',fl.diagbase)].join(''))}
-            ${selF('fapi-filter-status', 'status', 'Status do pedido', [opt('todos','Todos',fl.status), opt('valido','Válido',fl.status), opt('cancelado','Cancelado',fl.status), opt('problema','Problema',fl.status), opt('bloqueado','Bloqueado',fl.status)].join(''))}
+            ${selF('fapi-filter-status', 'status', 'Status do pedido', [opt('todos','Todos',fl.status), opt('valido','Válido',fl.status), opt('cancelado','Cancelado',fl.status), opt('problema','Problema',fl.status), opt('bloqueado','Bloqueado',fl.status),
+              `<optgroup label="Situação no Mercado Livre">${SITUACOES_FILTRO.map(([v, l]) => opt(v, l, fl.status)).join('')}</optgroup>`].join(''))}
           </div>
           <div class="vf-cv-seg vf-cv-seg--rola" role="group" aria-label="Recortes adicionais">${extra}</div>
         </div>
@@ -1937,7 +1950,10 @@ function renderPedTable() {
     const meta = [o.produto?.mlb, o.produto?.sku ? `SKU ${o.produto.sku}` : 'sem SKU'].filter(Boolean).map(esc).join(' · ');
     // Resultado: valor pronto do backend. Itálico (vf-fapi-est) só quando parcial.
     const resTxt = o.resultado == null ? '—' : esc(moneySinal(o.resultado));
+    // Fora do consolidado (cancelado, mediação, devolução): o valor é o calculado para o pedido, nunca somado.
+    const fora = o.entraNoResultado === false;
     const res = o.resultado == null ? '—'
+      : fora ? `<span class="vf-fapi-est" title="Resultado calculado para o pedido; não entra no resultado consolidado">${resTxt}</span>`
       : (o.resultadoStatus === 'real' ? `<strong${o.resultado < 0 ? ' class="is-danger"' : ''}>${resTxt}</strong>` : `<span class="vf-fapi-est">${resTxt}</span>`);
     return `
       <tr class="${(pedidoRowClass(o) + (selected ? ' row--selected' : '')).trim()}" data-row-id="${esc(o.rowId)}" tabindex="0" aria-label="Abrir extrato do pedido ${esc(o.id)}">
@@ -1957,7 +1973,7 @@ function renderPedTable() {
         <td class="num${o.imposto == null ? ' is-absent' : ''}">${deducao(o.imposto)}</td>
         <td class="num${o.resultado == null ? ' is-absent' : ''}">${res}</td>
         <td class="num">${margemSelo(o)}</td>
-        <td>${confStatus(o.confianca)}</td>
+        <td>${fora ? '<span class="vf-status is-neutral" title="Calculado para o pedido, mas fora do resultado consolidado">Fora do consolidado</span>' : confStatus(o.confianca)}</td>
       </tr>`;
   }).join('');
 
@@ -2242,7 +2258,6 @@ function buildOrderModalHead(o, cf = null, miniaturas = {}) {
         </p>
         <div class="vf-fapi-modal__tags">
           <span class="vf-tag ${scls}">${esc(slbl)}</span>
-          ${tagFinanceiro(o)}
           ${tagFull(o.full)}
           ${promo ? '<span class="vf-tag is-info">Promoção</span>' : ''}
         </div>
@@ -2283,18 +2298,29 @@ function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
       </div>`;
   const [ccls, clbl] = CALCULO_LBL[o.confianca] || ['is-neutral', 'Cálculo —'];
   const [kcls, klbl] = CONCILIACAO_CURTO[ev.estadoConciliacao] || CONCILIACAO_CURTO.NAO_COLETADO;
+  // Resultado do pedido × consolidado: cancelado/mediação/devolução têm o valor calculado, mas não somam no período.
+  const foraDoConsolidado = o.entraNoResultado === false;
+  // Situação do pedido numa linha (pedido · pagamento · devolução — motivo), sem bloco próprio.
+  const es = o.estados || cf?.estados || null;
+  const situacaoLinha = es ? `<p class="vf-fapi-legend vf-fapi-modal__situacao">${[
+    `Pedido: ${esc(es.comercial?.rotulo || '—')}`,
+    `Pagamento: ${esc(es.pagamento?.rotulo || '—')}${es.pagamento?.valorReembolsado != null ? ` (${esc(money(es.pagamento.valorReembolsado))} devolvidos ao comprador)` : ''}`,
+    `Devolução / reclamação: ${esc(es.devolucao?.rotulo || '—')}`,
+  ].join(' · ')}${(es.financeiro?.motivos || []).length ? ` — ${esc(es.financeiro.motivos.join(' · '))}` : ''}</p>` : '';
   const indicadores = `
     <section class="vf-fapi-modal__kpis" aria-label="Indicadores do pedido">
       <div class="vf-kpi-grid">
         ${kpi('Receita da venda', receita == null ? '—' : esc(money(receita)))}
         ${kpi('Total de despesas', despesas == null ? '—' : esc(`− ${money(despesas)}`), despesasParciais ? 'parcial: há despesa sem valor' : 'comissão + frete + CMV + impostos', despesasParciais ? 'is-warning' : '')}
-        ${kpi('Lucro de contribuição', bloqueado ? '—' : esc(money(o.resultado)), bloqueado ? 'sem dados suficientes: não vira R$ 0,00' : '', bloqueado ? 'is-danger' : (o.resultado < 0 ? 'is-danger' : ''))}
-        ${kpi('Margem de contribuição', margem == null || bloqueado ? '—' : esc(`${String(round2(margem)).replace('.', ',')}%`), 'sobre a receita da venda')}
+        ${kpi('Lucro de contribuição', bloqueado ? '—' : esc(money(o.resultado)), bloqueado ? 'sem dados suficientes: não vira R$ 0,00' : (foraDoConsolidado ? 'calculado para o pedido · fora do consolidado' : ''), bloqueado ? 'is-danger' : foraDoConsolidado ? 'is-warning' : (o.resultado < 0 ? 'is-danger' : ''))}
+        ${kpi('Margem de contribuição', margem == null || bloqueado ? '—' : esc(`${String(round2(margem)).replace('.', ',')}%`), foraDoConsolidado ? 'do pedido · não entra na margem do período' : 'sobre a receita da venda', foraDoConsolidado ? 'is-warning' : '')}
       </div>
-      <p class="vf-fapi-modal__selos">
-        <span class="vf-tag ${ccls}" title="Todos os componentes do resultado têm valor?">${esc(clbl)}</span>
+      <p class="vf-fapi-modal__selos" aria-label="Situação do pedido">
+        ${tagFinanceiro(o.estados ? o : (cf?.estados ? { estados: cf.estados } : o))}
+        <span class="vf-tag ${ccls}" title="Todos os componentes do resultado do pedido têm valor? (não diz se o pedido entra no consolidado)">${esc(clbl)}</span>
         <span class="vf-tag ${kcls}" title="A comissão foi conferida com o Billing do Mercado Livre?">${esc(klbl)}</span>
       </p>
+      ${situacaoLinha}
     </section>`;
 
   // ── 3. Composição financeira (uma tabela) ──
@@ -2377,7 +2403,6 @@ function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
       <div class="vf-fapi-modal__auditoria-corpo">
         ${kv([
           ['Fontes dos valores', esc((ev.fontes || [...new Set((o.componentes || []).map((c) => c.fonte).filter(Boolean))]).join(', ') || '—')],
-          ['Conciliação da comissão', `<span class="vf-tag ${kcls}">${esc(klbl)}</span>`],
           ['Base de custos', `<span class="vf-tag ${bcls}">${esc(blbl)}</span>`],
         ])}
         ${ledger}
@@ -2391,22 +2416,8 @@ function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
       </div>
     </details>`;
 
-  // ── Situação do pedido (quatro estados, linguagem do ML) ──
-  const es = o.estados || cf?.estados || null;
-  const situacao = es ? `
-    <section class="vf-fapi-modal__bloco" aria-label="Situação do pedido">
-      <h3 class="vf-fapi-drawer-section__title">Situação do pedido</h3>
-      ${kv([
-        ['Pedido', esc(es.comercial?.rotulo || '—')],
-        ['Pagamento', `${esc(es.pagamento?.rotulo || '—')}${es.pagamento?.valorReembolsado != null ? ` · ${esc(money(es.pagamento.valorReembolsado))} devolvidos ao comprador` : ''}`],
-        ['Devolução / reclamação', esc(es.devolucao?.rotulo || '—')],
-        ['Situação financeira', `${tagFinanceiro(o.estados ? o : { estados: es })}${(es.financeiro?.motivos || []).length ? ` <span class="vf-fapi-modal__nota">${esc(es.financeiro.motivos.join(' · '))}</span>` : ''}`],
-      ])}
-    </section>` : '';
-
   return `
     ${indicadores}
-    ${situacao}
     <div class="vf-fapi-modal__colunas">
       ${composicao}
       ${promocoes}
