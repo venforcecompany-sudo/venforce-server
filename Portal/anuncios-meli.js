@@ -5520,6 +5520,26 @@
       : "Procurar promoções com subsídio do Mercado Livre para os anúncios da promoção de referência";
   }
 
+  // Piso de margem aceito nas promoções (em %), lembrado por cliente+conta neste navegador.
+  function rebPisoSalvo() {
+    try { return localStorage.getItem("vf-reb-piso:" + rebChaveConta()) || ""; } catch (e) { return ""; }
+  }
+
+  function rebSalvarPiso(v) {
+    try {
+      var k = "vf-reb-piso:" + rebChaveConta();
+      if (v) localStorage.setItem(k, v); else localStorage.removeItem(k);
+    } catch (e) { /* sem storage: só não lembra */ }
+  }
+
+  // "" = sem piso; número entre 0 e 90 (exclusivo); null = inválido.
+  function rebPisoNumero(txt) {
+    var t = String(txt == null ? "" : txt).trim().replace(",", ".");
+    if (!t) return "";
+    var n = Number(t);
+    return isFinite(n) && n > 0 && n < 90 ? n : null;
+  }
+
   function rebQs() {
     var qs = "clienteSlug=" + encodeURIComponent(AM.clienteAtual.slug);
     if (AM.contaMlId) qs += "&clienteContaId=" + encodeURIComponent(AM.contaMlId);
@@ -5620,7 +5640,8 @@
         var s = it.sugestao || {};
         var pid = s.porMargem || s.porLucro || (it.candidatas && it.candidatas[0] && it.candidatas[0].promotionId) || "";
         esc[it.itemId] = rebCandidata(it, pid) ? [pid] : [];
-      } else if (it.status === "escolha") {
+      } else if (it.status === "escolha" || it.status === "piso") {
+        // Piso: a margem cai — nada vem marcado, o gestor escolhe com o cliente.
         esc[it.itemId] = [];
       }
     });
@@ -5667,10 +5688,15 @@
     return rebTemFaixa(c) ? " · relâmpago, estoque de " + c.estoqueMinimo + " a " + c.estoqueMaximo : "";
   }
 
+  // Grupos em que o gestor pode marcar participação.
+  function rebStatusParticipa(status) {
+    return status === "recomendado" || status === "escolha" || status === "piso";
+  }
+
   function rebEscolhasSelecionadas() {
     var out = [];
     rebItens().forEach(function (it) {
-      if (it.status !== "recomendado" && it.status !== "escolha") return;
+      if (!rebStatusParticipa(it.status)) return;
       rebMarcadas(it.itemId).forEach(function (pid) {
         var c = rebCandidata(it, pid);
         if (!c) return;
@@ -5686,7 +5712,7 @@
   function rebEstoquesInvalidos() {
     var ruins = 0;
     rebItens().forEach(function (it) {
-      if (it.status !== "recomendado" && it.status !== "escolha") return;
+      if (!rebStatusParticipa(it.status)) return;
       rebMarcadas(it.itemId).forEach(function (pid) {
         var c = rebCandidata(it, pid);
         if (rebTemFaixa(c) && !rebEstoqueValido(c, rebEstoque(it.itemId, c))) ruins++;
@@ -5713,7 +5739,7 @@
 
   // Aba aberta quando a prévia chega: a primeira que tem anúncio.
   function rebAbaInicial() {
-    var ordem = ["recomendado", "escolha", "sem_ganho", "descartado"];
+    var ordem = ["recomendado", "escolha", "piso", "sem_ganho", "descartado"];
     for (var i = 0; i < ordem.length; i++) if (rebItens(ordem[i]).length) return ordem[i];
     return "recomendado";
   }
@@ -5745,7 +5771,7 @@
       overlay: overlay, chave: rebChaveConta(), focoAnterior: document.activeElement,
       passo: "referencia", referencias: null, padraoId: null, refId: "", erroRefs: null,
       // "ref" = anúncios de uma promoção de referência; "loja" = todos os anúncios com subsídio disponível.
-      modoAnalise: "ref", estoques: {},
+      modoAnalise: "ref", estoques: {}, piso: rebPisoSalvo(),
       jobId: null, job: null, erro: null, iniciando: false,
       escolhas: {}, aba: "recomendado", preferencia: null,
       confirmando: false, enviando: false, erroExecutar: null,
@@ -5884,6 +5910,12 @@
     var t = e.target;
     if (t.id === "am-reb-ref") { REB.refId = t.value; renderRebate(); return; }
     if (t.name === "am-reb-modo") { REB.modoAnalise = t.value === "loja" ? "loja" : "ref"; renderRebate(); return; }
+    // Sem re-render: o change dispara no blur, e recriar o rodapé engoliria o clique em "Analisar".
+    if (t.id === "am-reb-piso") {
+      REB.piso = t.value;
+      if (rebPisoNumero(t.value) === null) t.setAttribute("aria-invalid", "true"); else t.removeAttribute("aria-invalid");
+      return;
+    }
     if (t.hasAttribute("data-reb-estoque-todos")) {
       if (t.value !== "") rebAplicarEstoqueTodos(Number(t.value));
       renderRebate();
@@ -5904,7 +5936,7 @@
       return;
     }
     if (t.hasAttribute("data-reb-todos")) {
-      rebItens("recomendado").forEach(function (it) {
+      rebItens(t.getAttribute("data-reb-todos") === "piso" ? "piso" : "recomendado").forEach(function (it) {
         var s = it.sugestao || {};
         var pid = s.porMargem || s.porLucro || "";
         REB.escolhas[it.itemId] = t.checked && pid ? [pid] : [];
@@ -6003,11 +6035,22 @@
     var ref = rebRefSelecionada();
     var loja = reb.modoAnalise === "loja";
     if ((!ref && !loja) || reb.iniciando) return;
+    var campoPiso = reb.overlay.querySelector("#am-reb-piso");
+    if (campoPiso) reb.piso = campoPiso.value;
+    var piso = rebPisoNumero(reb.piso);
+    if (piso === null) {
+      reb.erro = "O piso de margem precisa ser um percentual maior que 0 e menor que 90 (ex.: 10).";
+      renderRebate();
+      return;
+    }
+    rebSalvarPiso(piso === "" ? "" : String(piso));
     reb.iniciando = true;
     reb.erro = null;
     renderRebate();
+    var extra = loja ? {} : { referencia: { id: ref.id, tipo: ref.tipo } };
+    if (piso !== "") extra.margemMinima = piso;
     api("/anuncios-meli/promocoes-rebate/analises", {
-      method: "POST", body: rebCorpo(loja ? {} : { referencia: { id: ref.id, tipo: ref.tipo } }),
+      method: "POST", body: rebCorpo(extra),
     }).then(function (r) {
       if (REB !== reb) return;
       reb.iniciando = false;
@@ -6251,7 +6294,9 @@
     linhas.push("");
     linhas.push(feito
       ? "✅ *" + n + (n === 1 ? " anúncio entrou" : " anúncios entraram") + " em promoção com rebate:*"
-      : "📋 *Encontramos " + n + (n === 1 ? " anúncio" : " anúncios") + " que ganham entrando em promoção com rebate:*");
+      : ordem.some(function (id) { return porItem[id].it.status === "piso"; })
+        ? "📋 *Encontramos " + n + (n === 1 ? " anúncio" : " anúncios") + " para entrar em promoção com rebate:*"
+        : "📋 *Encontramos " + n + (n === 1 ? " anúncio" : " anúncios") + " que ganham entrando em promoção com rebate:*");
     ordem.forEach(function (id, i) {
       var g = porItem[id];
       var hoje = rebAtual(g.it);
@@ -6311,6 +6356,8 @@
   var REB_ABAS = [
     { chave: "recomendado", rotulo: "Recomendados" },
     { chave: "escolha", rotulo: "Escolher margem ou lucro" },
+    // Só aparece quando a análise usou piso de margem.
+    { chave: "piso", rotulo: "Acima do piso" },
     { chave: "sem_ganho", rotulo: "Sem ganho" },
     { chave: "descartado", rotulo: "Descartados" },
   ];
@@ -6337,6 +6384,7 @@
     var txt = job.modoLoja || (!job.referencia && reb.modoAnalise === "loja")
       ? "Comparando com o <strong>preço de hoje</strong> de cada anúncio"
       : "Comparando com <strong>" + escapeHtml(nomeRef || "a referência") + "</strong>";
+    if (job.margemMinima != null) txt += " · piso de margem " + escapeHtml(rebPct(job.margemMinima));
     if (reb.passo === "previa") {
       var total = rebItens().length;
       txt += " · " + total + (total === 1 ? " anúncio analisado" : " anúncios analisados") +
@@ -6348,7 +6396,10 @@
   function rebAbasHtml() {
     var res = (REB.job && REB.job.resultado) || {};
     var r = res.resumo || {};
-    return '<div class="am-reb-abas" role="tablist" aria-label="Grupos" data-reb-resumo>' + REB_ABAS.map(function (a) {
+    var comPiso = REB.job && REB.job.margemMinima != null;
+    return '<div class="am-reb-abas" role="tablist" aria-label="Grupos" data-reb-resumo>' + REB_ABAS.filter(function (a) {
+      return a.chave !== "piso" || comPiso || rebItens("piso").length > 0;
+    }).map(function (a) {
       var n = r[a.chave] != null ? r[a.chave] : rebItens(a.chave).length;
       var ativa = REB.aba === a.chave;
       return '<button type="button" role="tab" class="am-reb-aba' + (ativa ? " is-active" : "") + '" id="am-reb-aba-' + a.chave + '"' +
@@ -6444,6 +6495,7 @@
       "</div></fieldset>";
     if (reb.modoAnalise === "loja") {
       html += '<p class="am-reb-intro">Procura promoções com subsídio do Mercado Livre que baixam o preço de hoje (o da promoção ativa ou o preço de venda) e aumentam a margem. Nenhuma promoção é alterada.</p>';
+      html += rebCampoPisoHtml();
       if (reb.erro) html += rebBannerHtml("danger", reb.erro);
       return html;
     }
@@ -6462,8 +6514,23 @@
       html += '<p class="vf-field__hint">Não encontramos a Vendex deste mês — escolha a promoção de referência.</p>';
     }
     html += "</div>";
+    html += rebCampoPisoHtml();
     if (reb.erro) html += rebBannerHtml("danger", reb.erro);
     return html;
+  }
+
+  // Piso de margem (opcional): mostra também as promoções com subsídio que REDUZEM a margem,
+  // desde que ela fique igual ou acima deste valor (ex.: cliente de 12% que aceita 10% com rebate).
+  function rebCampoPisoHtml() {
+    var v = REB.piso == null ? "" : String(REB.piso);
+    var invalido = rebPisoNumero(v) === null;
+    return '<div class="vf-field am-reb-campo am-reb-piso">' +
+      '<label class="vf-field__label" for="am-reb-piso">Piso de margem nas promoções <span class="am-reb-piso__opc">(opcional)</span></label>' +
+      '<div class="am-reb-piso__linha"><input type="text" inputmode="decimal" id="am-reb-piso" class="vf-input am-reb-piso__input" placeholder="ex.: 10"' +
+        ' value="' + escapeAttr(v) + '"' + (invalido ? ' aria-invalid="true"' : "") + ' aria-describedby="am-reb-piso-dica" autocomplete="off">' +
+        '<span class="am-reb-piso__sufixo" aria-hidden="true">%</span></div>' +
+      '<p class="vf-field__hint" id="am-reb-piso-dica">Para entrar em promoções com subsídio mesmo com margem menor. Ex.: o cliente trabalha com 12% e aceita 10% nas promoções — informe 10. ' +
+        "Essas aparecem na aba <strong>Acima do piso</strong>, sem nada marcado. Em branco, só entram as que melhoram.</p></div>";
   }
 
   function rebRodapeReferenciaHtml() {
@@ -6538,7 +6605,8 @@
     var reb = REB;
     var html = "";
     if (reb.erroExecutar) html += rebBannerHtml("danger", reb.erroExecutar);
-    var rec = rebItens("recomendado"), esc = rebItens("escolha");
+    var rec = rebItens("recomendado"), esc = rebItens("escolha"), piso = rebItens("piso");
+    if (reb.aba === "piso") return html + rebAbaPisoHtml(piso);
     if (!rec.length && !esc.length && (reb.aba === "recomendado" || reb.aba === "escolha")) {
       html += estadoHtml("empty", "Nenhuma promoção com rebate melhora estes anúncios agora",
         "Veja os motivos nas abas Sem ganho e Descartados. A referência continua como está.");
@@ -6552,7 +6620,20 @@
     return html + rebAbaListaHtml("descartado", rebItens("descartado"), "");
   }
 
-  function rebAbaRecomendadosHtml(rec) {
+  function rebAbaPisoHtml(itens) {
+    var job = REB.job || {};
+    var pisoTxt = job.margemMinima != null ? rebPct(job.margemMinima) : "o piso";
+    if (!itens.length) {
+      return '<p class="am-reb-vazio">Nenhum anúncio com promoção de subsídio que mantenha a margem em ' + escapeHtml(pisoTxt) + " ou mais.</p>";
+    }
+    return '<p class="am-reb-intro" data-reb-piso-intro>Nenhuma promoção melhora estes anúncios, mas estas com subsídio do Mercado Livre deixam a margem em <strong>' +
+        escapeHtml(pisoTxt) + "</strong> ou mais. A margem e o lucro por venda caem — nada vem marcado: confirme com o cliente antes de entrar.</p>" +
+      rebAbaRecomendadosHtml(itens, "piso");
+  }
+
+  // grupo "recomendado" (padrão) ou "piso" — a mesma tabela, com a promoção de maior margem.
+  function rebAbaRecomendadosHtml(rec, grupo) {
+    grupo = grupo || "recomendado";
     if (!rec.length) return '<p class="am-reb-vazio">Nenhum anúncio em que a mesma promoção melhore margem e lucro.</p>';
     var reb = REB;
     var todos = rec.every(function (it) { return rebMarcadas(it.itemId).length > 0; });
@@ -6564,14 +6645,15 @@
         '<span class="am-reb-medida__ganho">' + ganho + "</span>" +
         '<span class="am-reb-medida__hoje">hoje ' + hoje + "</span></span>";
     };
-    return '<div class="am-reb-tab" role="table" aria-label="Anúncios recomendados" data-reb-grupo-sec="recomendado">' +
+    var ehPiso = grupo === "piso";
+    return '<div class="am-reb-tab" role="table" aria-label="' + (ehPiso ? "Anúncios acima do piso de margem" : "Anúncios recomendados") + '" data-reb-grupo-sec="' + grupo + '">' +
       '<div class="am-reb-tab__linha am-reb-tab__cab" role="row">' +
-        '<span role="columnheader"><input type="checkbox" id="am-reb-todos" data-reb-todos aria-label="Selecionar todos"' + (todos ? " checked" : "") + "></span>" +
+        '<span role="columnheader"><input type="checkbox" id="am-reb-todos" data-reb-todos="' + grupo + '" aria-label="Selecionar todos"' + (todos ? " checked" : "") + "></span>" +
         '<span role="columnheader">Anúncio</span>' +
         '<span role="columnheader">Preço</span>' +
         '<span role="columnheader">Margem</span>' +
         '<span role="columnheader">Lucro/un</span>' +
-        '<span role="columnheader">Promoção sugerida</span>' +
+        '<span role="columnheader">' + (ehPiso ? "Promoção" : "Promoção sugerida") + "</span>" +
       "</div>" +
       rec.map(function (it, i) {
         var s = it.sugestao || {};
@@ -6686,7 +6768,7 @@
     if (s.porMargem && s.porMargem === s.porLucro) add(s.porMargem, "Maior margem e lucro");
     add(s.porMargem, "Maior margem");
     add(s.porLucro, "Maior lucro");
-    (it.candidatas || []).forEach(function (c) { add(c.promotionId, "Outra opção"); });
+    (it.candidatas || []).forEach(function (c) { add(c.promotionId, c.noPiso ? "Margem menor, acima do piso" : "Outra opção"); });
 
     return '<article class="am-reb-escolha" data-reb-item="' + escapeAttr(it.itemId) + '">' +
       '<div class="am-reb-escolha__topo">' + rebThumbHtml(it.thumbnail) +
@@ -6712,7 +6794,8 @@
     var sel = rebEscolhasSelecionadas();
     var n = sel.length;
     var nRec = sel.filter(function (x) { var it = rebItemPorId(x.itemId); return it && it.status === "recomendado"; }).length;
-    var nEsc = n - nRec;
+    var nPiso = sel.filter(function (x) { var it = rebItemPorId(x.itemId); return it && it.status === "piso"; }).length;
+    var nEsc = n - nRec - nPiso;
     var vistosAn = {};
     sel.forEach(function (x) { vistosAn[x.itemId] = true; });
     var nAnuncios = Object.keys(vistosAn).length;
@@ -6767,6 +6850,7 @@
         "</div></div>";
     }
     var det = nRec + (nRec === 1 ? " recomendada" : " recomendadas") + " + " + nEsc + (nEsc === 1 ? " escolhida" : " escolhidas") +
+      (nPiso ? " + " + nPiso + " acima do piso (margem menor)" : "") +
       (reb.job.modoLoja ? "." : " · a " + escapeHtml(nomeRef) + " continua ativa em todos.");
     return '<div class="am-reb-resumo-sel">' +
         '<span class="am-reb-contador" data-reb-contador aria-live="polite">' + (n === 1 ? "1 participação selecionada" : n + " participações selecionadas") + "</span>" +
