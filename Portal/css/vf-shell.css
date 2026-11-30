@@ -248,6 +248,86 @@
 .vf-menu__item.is-disabled { opacity: 0.5; cursor: default; }
 .vf-menu__check { margin-left: auto; color: var(--vf-primary); }
 
+/* ── Avatar do cliente (foto própria, foto do perfil ML ou iniciais) ─────
+   As iniciais vêm de data-ini via ::before: o avatar não entra no
+   textContent do gatilho/itens (busca e leitores de tela seguem pelo nome).
+   A foto cobre as iniciais; se não carregar, vf-shell.js remove o <img>. */
+.vf-shell-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--vf-primary-soft);
+  box-shadow: inset 0 0 0 1px var(--vf-primary-border);
+  color: var(--vf-primary-strong);
+  font-family: var(--vf-font-display);
+  font-size: var(--vf-fs-xs);
+  font-weight: var(--vf-fw-bold);
+  line-height: 1;
+}
+.vf-shell-avatar::before { content: attr(data-ini); }
+.vf-shell-avatar.has-img { background: var(--vf-surface); }
+.vf-shell-avatar img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.vf-shell-avatar.has-img::after {
+  /* aro sobre a foto — fotos claras não somem no card branco */
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+.vf-shell-avatar.is-vazio {
+  background: var(--vf-surface-2);
+  box-shadow: inset 0 0 0 1px var(--vf-border);
+  color: var(--vf-text-placeholder);
+}
+.vf-shell-avatar--sm { width: 28px; height: 28px; font-size: var(--vf-fs-2xs); }
+.vf-shell-avatar--mini { width: 38px; height: 38px; }
+
+/* Card "Cliente atual": avatar | rótulo + nome + nº de operações | seta. */
+.vf-ctx-selector--cliente { flex-wrap: nowrap; column-gap: var(--vf-sp-2); padding-block: var(--vf-sp-3); }
+.vf-ctx-selector--cliente .vf-shell-avatar { width: 34px; height: 34px; }
+.vf-ctx-selector__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.vf-ctx-selector--cliente .vf-ctx-selector__label { flex: 0 0 auto; }
+.vf-ctx-selector--cliente .vf-ctx-selector__value {
+  /* nome longo quebra em até 2 linhas antes de cortar */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+  font-weight: var(--vf-fw-semibold);
+}
+.vf-ctx-selector__meta { font-size: var(--vf-fs-2xs); color: var(--vf-text-muted); }
+.vf-ctx-selector__chevron { flex: 0 0 auto; color: var(--vf-text-muted); transition: transform var(--vf-duration-fast) var(--vf-ease); }
+.vf-ctx-selector.is-open .vf-ctx-selector__chevron { transform: rotate(180deg); }
+
+/* Itens da lista de clientes com avatar. */
+.vf-menu__item--cliente { flex-wrap: nowrap; gap: var(--vf-sp-2); }
+.vf-menu__text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.vf-menu__name { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
+.vf-menu__text small { flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; }
+
+/* Rail: com foto, o atalho vira a própria foto (a bolinha de status fica). */
+.vf-shell__context-mini.has-img { padding: 0; border-radius: 50%; overflow: visible; }
+
 /* Status de integração (grant/base) no bloco de contexto, §17.3. */
 .vf-shell__integrations { margin-top: var(--vf-sp-2); display: flex; flex-direction: column; gap: 2px; }
 .vf-shell__integ { font-size: var(--vf-fs-2xs); color: var(--vf-text-muted); }

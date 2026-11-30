@@ -37,6 +37,7 @@ class FakeDb {
     this.sqls.push(q);
     if (q.startsWith("CREATE TABLE IF NOT EXISTS cliente_imagens")) return { rows: [] };
     if (q.includes("authz:PORTFOLIO_ADMIN_ALL")) return { rows: [] };
+    if (q === "SELECT id FROM clientes") return { rows: [1, 2, 3, 4].map((id) => ({ id })) };
     if (q.startsWith("SELECT cliente_id, imagem, atualizado_em FROM cliente_imagens WHERE cliente_id = ANY")) {
       const ids = params[0];
       return { rows: [...this.linhas.values()].filter((r) => ids.includes(r.cliente_id)) };
@@ -77,7 +78,9 @@ async function run() {
   ok("cliente inválido → 400", await rejeita(() => service.salvarImagem("abc", `data:image/png;base64,${PNG_1PX}`, 7, db), 400));
   ok("imagem inválida não chega ao banco", await rejeita(() => service.salvarImagem(3, "data:image/gif;base64,R0lGOD", 7, db), 400) && !db.linhas.has(3));
 
-  const admin = await service.listarImagens({ id: 1, role: "admin" }, db);
+  // Foto do ML fica fora daqui (fake sem fotos) — coberta na seção 2b.
+  const semFotosMl = { mlFotoService: { fotosMlPorCliente: async () => new Map(), revalidarEmSegundoPlano: () => {} } };
+  const admin = await service.listarImagens({ id: 1, role: "admin" }, db, semFotosMl);
   ok("admin lista todas as imagens", admin.length === 2);
 
   // Interno: a carteira vem de resolvePortfolioClientes. Com enforcement OFF
@@ -85,11 +88,65 @@ async function run() {
   const auth = require("../services/squads/authorizationService");
   const original = auth.resolvePortfolioClientes;
   auth.resolvePortfolioClientes = async () => [{ id: 2, slug: "b", nome: "B" }];
-  const interno = await service.listarImagens({ id: 9, role: "user" }, db);
+  const interno = await service.listarImagens({ id: 9, role: "user" }, db, semFotosMl);
   ok("interno só recebe imagens da própria carteira", interno.length === 1 && interno[0].cliente_id === 2);
   auth.resolvePortfolioClientes = async () => [];
-  ok("carteira vazia → nenhuma imagem", (await service.listarImagens({ id: 9, role: "user" }, db)).length === 0);
+  ok("carteira vazia → nenhuma imagem", (await service.listarImagens({ id: 9, role: "user" }, db, semFotosMl)).length === 0);
   auth.resolvePortfolioClientes = original;
+
+  // ── 2b. foto de perfil do Mercado Livre como padrão ─────────────────
+  const chamadasRevalidar = [];
+  const comFotosMl = {
+    mlFotoService: {
+      fotosMlPorCliente: async (ids) => new Map(ids.filter((id) => id === 2 || id === 3)
+        .map((id) => [id, { url: `https://http2.mlstatic.com/foto-${id}-O.jpg`, verificadoEm: new Date() }])),
+      revalidarEmSegundoPlano: (ids) => { chamadasRevalidar.push(ids); },
+    },
+  };
+  const mescladas = await service.listarImagens({ id: 1, role: "admin" }, db, comFotosMl);
+  const por = new Map(mescladas.map((r) => [Number(r.cliente_id), r]));
+  ok("cliente com imagem própria mantém a manual (vence o ML)", por.get(2).origem === "manual" && por.get(2).imagem.startsWith("data:image/png"));
+  ok("cliente sem imagem própria recebe a foto do ML", por.get(3).origem === "mercado_livre" && por.get(3).imagem.includes("mlstatic.com"));
+  ok("cliente sem nenhuma das duas fica de fora (sigla)", !por.has(4));
+  ok("só pede foto do ML para quem não tem manual", chamadasRevalidar.length === 1 && !chamadasRevalidar[0].includes(1) && !chamadasRevalidar[0].includes(2));
+  const mlQuebrado = { mlFotoService: { fotosMlPorCliente: async () => { throw new Error("tabela"); }, revalidarEmSegundoPlano: () => {} } };
+  const errOrig = console.error; console.error = () => {};
+  const semMl = await service.listarImagens({ id: 1, role: "admin" }, db, mlQuebrado);
+  console.error = errOrig;
+  ok("falha na foto do ML não derruba a listagem", semMl.length === 2 && semMl.every((r) => r.origem === "manual"));
+
+  const ml = require("../services/clienteImagens/mlFotoService");
+  ok("extrai picture_url e força https",
+    ml.extrairFotoUsuario({ thumbnail: { picture_url: "http://mla-s2-p.mlstatic.com/1-O.jpg" } }) === "https://mla-s2-p.mlstatic.com/1-O.jpg");
+  ok("sem thumbnail → null", ml.extrairFotoUsuario({ id: 1, logo: null }) === null);
+  ok("URL fora da CDN do ML é recusada", ml.extrairFotoUsuario({ thumbnail: { picture_url: "https://evil.example/x.jpg" } }) === null);
+  ok("javascript: é recusado", ml.extrairFotoUsuario({ thumbnail: { picture_url: "javascript:alert(1)" } }) === null);
+
+  const gravados = [];
+  const dbFoto = { async query(sql, params) { if (/INSERT INTO ml_usuario_fotos/.test(sql)) gravados.push(params); return { rows: [{}] }; } };
+  await ml.registrarFotoUsuario(48, { id: 123, nickname: "LOJA", thumbnail: undefined }, dbFoto);
+  ok("conta sem foto também é registrada (evita reconsultar o ML)", gravados[0][0] === "123" && gravados[0][2] === null);
+
+  const consultas = [];
+  const dbReval = {
+    async query(sql, params) {
+      if (/FROM ml_tokens t\s+LEFT JOIN ml_usuario_fotos/.test(sql)) return { rows: [{ cliente_id: 5, ml_user_id: "900" }, { cliente_id: 6, ml_user_id: "901" }] };
+      if (/INSERT INTO ml_usuario_fotos/.test(sql)) consultas.push(["grava", params[0], params[2]]);
+      return { rows: [] };
+    },
+  };
+  const mlFetchFake = async (cid, path, opts) => {
+    consultas.push(["ml", cid, path, opts.mlUserId]);
+    if (opts.mlUserId === "901") throw new Error("grant expirado");
+    return { ok: true, data: { id: 900, thumbnail: { picture_url: "https://http2.mlstatic.com/900-O.jpg" } } };
+  };
+  console.error = () => {};
+  await ml.revalidarEmSegundoPlano([5, 6], { db: dbReval, mlFetch: mlFetchFake });
+  console.error = errOrig;
+  ok("revalidação consulta /users/me da conta certa", consultas.some((c) => c[0] === "ml" && c[2] === "/users/me" && c[3] === "900"));
+  ok("revalidação grava a foto e segue mesmo com erro numa conta",
+    consultas.some((c) => c[0] === "grava" && c[1] === "900" && c[2] === "https://http2.mlstatic.com/900-O.jpg") &&
+    consultas.some((c) => c[0] === "ml" && c[3] === "901"));
 
   ok("remover apaga", (await service.removerImagem(1, db)).removida === true && !db.linhas.has(1));
   ok("remover o que não existe não quebra", (await service.removerImagem(1, db)).removida === false);

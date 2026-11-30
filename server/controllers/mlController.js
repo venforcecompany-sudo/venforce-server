@@ -4,6 +4,7 @@
 
 const pool = require("../config/database");
 const { mlFetch } = require("../utils/mlClient");
+const { registrarFotoUsuario } = require("../services/clienteImagens/mlFotoService");
 const {
   findGrantById,
   listGrantsByCliente,
@@ -77,6 +78,9 @@ async function testarConexaoMlController(req, res) {
     if (!ok) {
       return res.status(status).json({ ok: false, erro: data?.message || "Erro ao chamar ML.", status, data });
     }
+
+    // Aproveita a chamada para atualizar a foto (avatar padrão do cliente).
+    registrarFotoUsuario(clienteId, data).catch(() => {});
 
     res.json({ ok: true, status, usuario: data });
   } catch (err) {
@@ -312,6 +316,11 @@ async function callbackMlController(req, res) {
         const meResp = await mlFetch(cliente.id, "/users/me", { mlUserId });
         if (meResp.ok && meResp.data?.nickname) {
           await atualizarNicknameConta(contaResolvida.id, meResp.data.nickname);
+        }
+        // Foto de perfil do ML = avatar padrão do cliente (mlFotoService).
+        if (meResp.ok && meResp.data) {
+          await registrarFotoUsuario(cliente.id, meResp.data).catch((fotoErr) =>
+            console.error(JSON.stringify({ event: "ml_foto_registrar_falhou", cliente_id: cliente.id, error: fotoErr.message })));
         }
       } catch (nicknameErr) {
         console.error(JSON.stringify({ event: "ml_conta_nickname_falhou", cliente_conta_id: contaResolvida.id, error: nicknameErr.message }));
