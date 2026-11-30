@@ -91,7 +91,20 @@ const MOTIVO_TEXTO = Object.freeze({
   PRECO_HOJE_NAO_CONFIRMADO: "Não foi possível confirmar o preço de hoje do anúncio no Mercado Livre — nada foi comparado.",
 });
 
-const STATUS_ITEM_ORDEM = { recomendado: 0, escolha: 1, sem_ganho: 2, descartado: 3 };
+// piso = nenhuma promoção melhora, mas alguma mantém a margem no piso que o gestor aceitou
+// (ex.: o cliente trabalha com 12% e topa 10% em promoção com subsídio).
+const STATUS_ITEM_ORDEM = { recomendado: 0, escolha: 1, piso: 2, sem_ganho: 3, descartado: 4 };
+
+// Piso de margem aceito nas promoções (opcional, por análise): chega em % (ex.: 10 ou "10,5").
+const PISO_MARGEM_MAX_PERCENT = 90;
+function parseMargemMinima(bruto) {
+  if (bruto === undefined || bruto === null || bruto === "") return { ok: true, ratio: null };
+  const n = Number(String(bruto).replace(",", "."));
+  if (!Number.isFinite(n) || n <= 0 || n >= PISO_MARGEM_MAX_PERCENT) {
+    return { ok: false, codigo: "PISO_MARGEM_INVALIDO", motivo: `O piso de margem precisa ser um percentual maior que 0 e menor que ${PISO_MARGEM_MAX_PERCENT}.` };
+  }
+  return { ok: true, ratio: Math.round(n * 100) / 10000 };
+}
 
 // ─── Utilitários puros ───────────────────────────────────────────────────────
 
@@ -359,10 +372,16 @@ function melhorPor(lista, comparar) {
  *
  * @returns {{ status, candidatas: object[], sugestao: null|{porMargem, porLucro} }}
  */
-function classificarItem({ referencia, candidatas, criterio = "qualquer" }) {
+function classificarItem({ referencia, candidatas, criterio = "qualquer", margemMinima = null }) {
   const refM = num(referencia && referencia.margemRatio);
   const refL = centavos(referencia && referencia.lucro);
   const lista = (candidatas || []).filter((c) => num(c.margemRatio) !== null && centavos(c.lucro) !== null);
+  // Piso de margem (opcional): candidatas que NÃO melhoram, mas deixam a margem igual ou acima do
+  // piso aceito pelo cliente. Comparado em centésimos de p.p. (sem ruído de ponto flutuante).
+  const mcPiso = (r) => Math.round(r * 10000);
+  const piso = num(margemMinima);
+  const noPiso = (melhoram) => (piso === null || piso <= 0 ? [] : lista.filter((c) =>
+    !melhoram.some((m) => chaveCandidata(m) === chaveCandidata(c)) && mcPiso(c.margemRatio) >= mcPiso(piso)));
   let melhoram;
   let porMargem;
   let porLucro;
@@ -374,7 +393,7 @@ function classificarItem({ referencia, candidatas, criterio = "qualquer" }) {
     // margem = escolha do gestor. Lucro maior com margem menor não entra.
     const mc = (r) => Math.round(r * 10000);
     melhoram = lista.filter((c) => mc(c.margemRatio) > mc(refM));
-    if (!melhoram.length) return { status: "sem_ganho", candidatas: [], sugestao: null };
+    if (!melhoram.length) return classificarNoPiso(noPiso(melhoram), refM, refL);
     const ambas = melhoram.filter((c) => centavos(c.lucro) > refL);
     status = ambas.length ? "recomendado" : "escolha";
     const grupo = ambas.length ? ambas : melhoram;
@@ -382,7 +401,7 @@ function classificarItem({ referencia, candidatas, criterio = "qualquer" }) {
     porLucro = melhorPor(grupo, (a, b) => centavos(a.lucro) - centavos(b.lucro) || a.margemRatio - b.margemRatio);
   } else {
     melhoram = lista.filter((c) => c.margemRatio > refM || centavos(c.lucro) > refL);
-    if (!melhoram.length) return { status: "sem_ganho", candidatas: [], sugestao: null };
+    if (!melhoram.length) return classificarNoPiso(noPiso(melhoram), refM, refL);
     porMargem = melhorPor(melhoram, (a, b) => a.margemRatio - b.margemRatio || centavos(a.lucro) - centavos(b.lucro));
     porLucro = melhorPor(melhoram, (a, b) => centavos(a.lucro) - centavos(b.lucro) || a.margemRatio - b.margemRatio);
     const mesma = chaveCandidata(porMargem) === chaveCandidata(porLucro);
@@ -390,7 +409,28 @@ function classificarItem({ referencia, candidatas, criterio = "qualquer" }) {
     status = mesma && naoPiora(porMargem) ? "recomendado" : "escolha";
   }
 
-  const saida = melhoram
+  // Com ganho, as que só ficam no piso viram opções extras (marcadas `noPiso`) no fim da lista.
+  const extras = noPiso(melhoram);
+  const saida = serializarCandidatas(melhoram, { refM, refL, porMargem, porLucro })
+    .concat(serializarCandidatas(extras, { refM, refL, porMargem, porLucro, noPiso: true }));
+
+  return { status, candidatas: saida, sugestao: { porMargem: porMargem.id, porLucro: porLucro.id } };
+}
+
+/** Nenhuma melhora: com candidatas no piso o item vai para "piso"; senão, sem_ganho. */
+function classificarNoPiso(lista, refM, refL) {
+  if (!lista.length) return { status: "sem_ganho", candidatas: [], sugestao: null };
+  const porMargem = melhorPor(lista, (a, b) => a.margemRatio - b.margemRatio || centavos(a.lucro) - centavos(b.lucro));
+  const porLucro = melhorPor(lista, (a, b) => centavos(a.lucro) - centavos(b.lucro) || a.margemRatio - b.margemRatio);
+  return {
+    status: "piso",
+    candidatas: serializarCandidatas(lista, { refM, refL, porMargem, porLucro, noPiso: true }),
+    sugestao: { porMargem: porMargem.id, porLucro: porLucro.id },
+  };
+}
+
+function serializarCandidatas(lista, { refM, refL, porMargem, porLucro, noPiso = false }) {
+  return lista
     .slice()
     .sort((a, b) => b.margemRatio - a.margemRatio || centavos(b.lucro) - centavos(a.lucro))
     .map((c) => ({
@@ -412,15 +452,15 @@ function classificarItem({ referencia, candidatas, criterio = "qualquer" }) {
       estoqueMaximo: c.estoqueMaximo ?? null,
       inicio: c.inicio || null,
       fim: c.fim || null,
-      melhorMargem: chaveCandidata(c) === chaveCandidata(porMargem),
-      melhorLucro: chaveCandidata(c) === chaveCandidata(porLucro),
+      melhorMargem: !noPiso && chaveCandidata(c) === chaveCandidata(porMargem),
+      melhorLucro: !noPiso && chaveCandidata(c) === chaveCandidata(porLucro),
+      // true = reduz a margem de hoje, mas fica no piso aceito pelo gestor.
+      noPiso,
     }));
-
-  return { status, candidatas: saida, sugestao: { porMargem: porMargem.id, porLucro: porLucro.id } };
 }
 
 function resumir(itens) {
-  const resumo = { recomendado: 0, escolha: 0, sem_ganho: 0, descartado: 0 };
+  const resumo = { recomendado: 0, escolha: 0, piso: 0, sem_ganho: 0, descartado: 0 };
   for (const it of itens || []) if (Object.prototype.hasOwnProperty.call(resumo, it.status)) resumo[it.status] += 1;
   return resumo;
 }
@@ -872,6 +912,8 @@ async function iniciarAnalise({ cliente, contexto, body, user } = {}, deps = {})
   }
   const ids = validarItemIds(b.itemIds);
   if (!ids.ok) return { ...ids, httpStatus: 400 };
+  const pisoMargem = parseMargemMinima(b.margemMinima);
+  if (!pisoMargem.ok) return { ...falha(pisoMargem.codigo, pisoMargem.motivo), httpStatus: 400 };
   if (!contexto || !contexto.mlUserId) return falha("CONTA_SEM_GRANT_ML", "A conta não tem conexão do Mercado Livre vinculada.");
 
   await d.ensureSchema();
@@ -894,6 +936,8 @@ async function iniciarAnalise({ cliente, contexto, body, user } = {}, deps = {})
     }
     referenciaJob = { id: String(achada.id), tipo: achada.type, nome: achada.name || null };
   }
+  // O piso viaja no JSON da referência (sem coluna nova): o worker e a leitura do job o acham lá.
+  if (pisoMargem.ratio !== null) referenciaJob.margemMinima = pisoMargem.ratio;
 
   let jobId;
   try {
@@ -967,7 +1011,7 @@ function criarCotacaoDoItem(d, { clienteId, itemId, anuncio, mlUserId }) {
  * Avalia UM anúncio (I/O injetado): lê as promoções ao vivo, localiza a
  * referência, filtra candidatas, cota cada preço e classifica.
  */
-async function avaliarItem({ itemId, anuncio, naReferencia, referencia, custos, clienteId, mlUserId }, d) {
+async function avaliarItem({ itemId, anuncio, naReferencia, referencia, custos, clienteId, mlUserId, margemMinima = null }, d) {
   const base = {
     itemId,
     titulo: (anuncio && anuncio.titulo) || null,
@@ -1079,6 +1123,7 @@ async function avaliarItem({ itemId, anuncio, naReferencia, referencia, custos, 
     referencia: { margemRatio: mAtual.margemRatio, lucro: mAtual.lucro },
     candidatas: avaliadas,
     criterio: modoLoja ? "margem" : "qualquer",
+    margemMinima,
   });
   if (cls.status === "sem_ganho" && jaEmRebate) return { ...semGanhoRebate(), candidatasIgnoradas: ignoradas };
   return { ...base, status: cls.status, candidatas: cls.candidatas, sugestao: cls.sugestao, candidatasIgnoradas: ignoradas };
@@ -1153,6 +1198,7 @@ async function executarAnalise(jobId, deps = {}) {
             custos: custos instanceof Map ? (custos.get(itemId) || { erro: "o Motor de Margem não devolveu este anúncio." }) : custos,
             clienteId,
             mlUserId,
+            margemMinima: num(referencia.margemMinima),
           }, d);
         } catch (err) {
           r = {
@@ -1209,6 +1255,8 @@ function serializarJob(row) {
     referencia: { id: ref.id || null, tipo: ref.tipo || null, nome: ref.nome || null },
     // true = análise na loja toda, sem promoção de referência.
     modoLoja: !ref.id,
+    // Piso de margem aceito nas promoções (em %), ou null quando a análise não usou piso.
+    margemMinima: num(ref.margemMinima) !== null ? round2(num(ref.margemMinima) * 100) : null,
     progresso: {
       total: Number(row.progresso_total) || 0,
       processados: Number(row.progresso_processados) || 0,

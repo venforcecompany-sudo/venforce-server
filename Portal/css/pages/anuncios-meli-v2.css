@@ -5066,6 +5066,14 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
 .am-reb-campo .vf-select { width: 100%; max-width: 100%; }
 .am-reb-campo .vf-field__hint { margin: 0; }
 
+/* Piso de margem (opcional) no passo 1 do Radar. */
+.am-reb-piso { margin-top: var(--vf-sp-4); }
+.am-reb-piso__opc { font-weight: 400; color: var(--vf-text-muted); }
+.am-reb-piso__linha { display: inline-flex; align-items: center; gap: var(--vf-sp-2); }
+.am-reb-piso__input { width: 7rem; text-align: right; font-variant-numeric: tabular-nums; }
+.am-reb-piso__input[aria-invalid="true"] { border-color: var(--vf-danger); }
+.am-reb-piso__sufixo { color: var(--vf-text-muted); }
+
 .am-reb-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vf-sp-2); }
 
 .am-reb-progresso { display: flex; flex-direction: column; gap: var(--vf-sp-2); }

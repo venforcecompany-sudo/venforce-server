@@ -94,6 +94,18 @@ const RESULTADO = {
   ],
 };
 
+// Análise com piso de margem de 10%: nada melhora, uma promoção deixa a margem em 10,4%.
+const RESULTADO_PISO = {
+  resumo: { recomendado: 0, escolha: 0, piso: 1, sem_ganho: 0, descartado: 1 },
+  itens: [
+    { itemId: "MLB-P1", titulo: "Chaleira elétrica", thumbnail: null, status: "piso", motivo: null, motivoTexto: null,
+      referencia: REF_VAL, candidatas: [cand("P-PISO", "SMART", "Smart chaleira", 93, 10.4, 9.67, -1.9, -2.62, { noPiso: true })],
+      sugestao: { porMargem: "P-PISO", porLucro: "P-PISO" } },
+    { itemId: "MLB-D9", titulo: "Faqueiro", thumbnail: null, status: "descartado", motivo: "SEM_CUSTO", motivoTexto: null,
+      referencia: null, candidatas: [], sugestao: { porMargem: null, porLucro: null } },
+  ],
+};
+
 const SERVIDOR = {
   referencias: REFERENCIAS,
   padraoId: "C-VDX10",
@@ -109,7 +121,8 @@ const SERVIDOR = {
 };
 
 function jobJson(job) {
-  const base = { id: job.id, erro: null, referencia: { id: job.ref.id, tipo: job.ref.tipo, nome: "Vendex - Outubro" } };
+  const base = { id: job.id, erro: null, referencia: { id: job.ref.id, tipo: job.ref.tipo, nome: "Vendex - Outubro" }, margemMinima: job.piso ?? null };
+  if (job.piso != null) return Object.assign(base, { fase: "analise", status: "concluido", progresso: { total: 2, processados: 2 }, resultado: RESULTADO_PISO, execucao: null });
   if (job.exec) {
     job.exec.polls += 1;
     const fim = job.exec.polls > 3;
@@ -271,7 +284,7 @@ function wireInterception(cdp, excecoes) {
       SERVIDOR.analises.push(corpo);
       if (SERVIDOR.analiseOcupada) return respond({ ok: false, codigo: "ANALISE_EM_ANDAMENTO", motivo: "Já existe uma análise em andamento para este cliente." });
       const id = SERVIDOR.proximoJob++;
-      SERVIDOR.jobs[id] = { id, ref: corpo.referencia, polls: 0, exec: null };
+      SERVIDOR.jobs[id] = { id, ref: corpo.referencia, piso: corpo.margemMinima ?? null, polls: 0, exec: null };
       return respond({ ok: true, jobId: id });
     }
     const exec = pathname.match(/^\/anuncios-meli\/promocoes-rebate\/analises\/([^/]+)\/executar$/);
@@ -628,6 +641,41 @@ async function run() {
       for (let i = 0; i < 60 && SERVIDOR.familiasLidas === antes; i++) await sleep(50);
       assert.ok(SERVIDOR.familiasLidas > antes, "lista não recarregou");
       assert.strictEqual(await cdp.evaluate(`!!window.__confirmNativo || !!window.__alertNativo`), false);
+    });
+
+    // ── Piso de margem ───────────────────────────────────────────────────────
+    await check("PI — piso de margem: vai no POST, aba Acima do piso sem nada marcado, lembrado na conta", async () => {
+      await clicar(cdp, "#am-reb-abrir");
+      await waitFor(cdp, `${q("#am-reb-ref")} && ${q("#am-reb-ref")}.value === "C-VDX10"`, "referências não carregaram");
+      assert.strictEqual(await cdp.evaluate(`${q("#am-reb-piso")}.value`), "", "sem piso por padrão");
+      await foto(cdp, "rebate-09a-piso-campo");
+      await cdp.evaluate(`(() => { const i = ${q("#am-reb-piso")}; i.value = "abc"; i.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      const posts = SERVIDOR.analises.length;
+      await clicar(cdp, "#am-reb-analisar");
+      await waitFor(cdp, `/piso de margem precisa/.test(${texto(".am-reb-box")})`, "piso inválido não avisou");
+      assert.strictEqual(SERVIDOR.analises.length, posts, "piso inválido não chama a API");
+      await cdp.evaluate(`(() => { const i = ${q("#am-reb-piso")}; i.value = "10"; })()`);
+      await clicar(cdp, "#am-reb-analisar");
+      await waitFor(cdp, q("[data-reb-resumo]"), "prévia com piso não apareceu", 300);
+      assert.deepStrictEqual(SERVIDOR.analises[SERVIDOR.analises.length - 1], { clienteSlug: "n97", clienteContaId: "42", referencia: { id: "C-VDX10", tipo: "SELLER_CAMPAIGN" }, margemMinima: 10 });
+      assert.match(await cdp.evaluate(texto("[data-reb-resumo]")), /Acima do piso 1/);
+      assert.strictEqual(await cdp.evaluate(`${q('[data-reb-aba="piso"]')}.getAttribute("aria-selected")`), "true", "abre na aba Acima do piso");
+      assert.match(await cdp.evaluate(texto(".am-reb-sub")), /piso de margem 10,0%/);
+      assert.match(await cdp.evaluate(texto("[data-reb-piso-intro]")), /10,0%/);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll("[data-reb-marcar]:checked").length`), 0, "nada vem marcado no piso");
+      assert.ok(await cdp.evaluate(`!!document.querySelector('[data-reb-grupo-sec="piso"] [data-reb-margem] .am-reb-ganho.is-neg')`), "perda de margem em vermelho");
+      await foto(cdp, "rebate-09b-piso-aba");
+      await clicar(cdp, '[data-reb-todos="piso"]');
+      await waitFor(cdp, `${contador} === "1 participação selecionada"`, "selecionar todos do piso não marcou");
+      assert.match(await cdp.evaluate(texto(".am-reb-resumo-sel__det")), /1 acima do piso \(margem menor\)/);
+      await clicar(cdp, "#am-reb-fechar-prev");
+      await waitFor(cdp, `!${q(".am-reb-overlay")}`, "não fechou");
+      await clicar(cdp, "#am-reb-abrir");
+      await waitFor(cdp, q("#am-reb-piso"), "modal não reabriu");
+      assert.strictEqual(await cdp.evaluate(`${q("#am-reb-piso")}.value`), "10", "piso lembrado para a conta");
+      await cdp.evaluate(`localStorage.removeItem("vf-reb-piso:n97:42")`);
+      await clicar(cdp, "#am-reb-cancelar");
+      await waitFor(cdp, `!${q(".am-reb-overlay")}`);
     });
 
     // ── Lista vazia ──────────────────────────────────────────────────────────
