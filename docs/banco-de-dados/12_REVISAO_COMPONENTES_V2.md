@@ -267,3 +267,72 @@ Isso exige autorização de chamadas nessa conta.
   - a Central soma `porDia` de 01 a D quando a consulta é posterior ao fim do dia D (00:00 BRT) e marca o Full como `provisorio`;
   - para haver dado no mês corrente, o noturno chama o MESMO `obterFullDoFechamento` (mesmo cache) só para as contas com Full, uma vez por noite. O custo é a paginação do Billing, espaçada de ~14 s: ~30–45 s por conta.
 - **Depende de:** mudança aditiva no serviço do Financeiro, que precisa de autorização própria.
+
+## 11. Piloto de sync e armazenamento: variáveis, dependências e orçamento (27/11)
+
+**Dependência confirmada no código publicado:**
+- o reuso só acontece com a persistência enxuta ligada;
+- a escrita reusa quando: enxuta ligada, import vigente com manifesto, reuso habilitado para a conta e tabela de vínculos presente;
+- o vigente é o último import publicado da mesma conta, competência e fonte `orders_api`;
+- sem manifesto no vigente não há reuso, e o import grava o mês inteiro (e passa a ter manifesto).
+
+**Estado de produção em 27/11:**
+- nenhum import tem manifesto, nem nas contas do piloto. O último import de cada uma está em formato completo, inclusive um sync manual feito hoje. Ou seja, a enxuta está desligada;
+- a coleta de Payments do MP está desligada (o run registra `MP_PAYMENTS_COLETA_DESLIGADA`). Atenção: se a variável for removida, a coleta liga, porque ausente = ligada.
+
+| variável | estado conhecido | papel | depende de |
+|---|---|---|---|
+| `CENTRAL_VENDAS_SYNC_PERSISTENCIA_ENXUTA` | desligada | manifesto por import; pré-requisito do reuso. **Global**, sem lista de contas | — |
+| `CENTRAL_VENDAS_SYNC_REUSO_PEDIDOS` / `_CONTAS` | desligadas, 0 vínculos | reuso por conta | enxuta + manifesto no vigente |
+| `CENTRAL_VENDAS_NOTURNO_CONTAS` | ausente (= todas) | limita o noturno às contas do piloto | — |
+| `CENTRAL_VENDAS_NOTURNO_ENABLED` | ≠ true (boot) | liga o agendador | as três acima já configuradas |
+| `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED` | `false` (efeito observado) | manter **false** | — |
+| `SYNC_CENTRAL_CONCURRENCY` | desconhecido (padrão 3, máximo 10) | concorrência do noturno | — |
+| compactos, composição, Ads da janela, Full noturno | desligadas | fases seguintes | doc 11 |
+
+**Ordem de ativação:**
+1. `PERSISTENCIA_ENXUTA=true`. Vale para todo sync, inclusive os manuais. Os leitores não mudam (5 modos, 392 verificações).
+2. Preparação: um "Atualizar dados" em cada conta do piloto, ou a primeira noite. Grava o mês e cria o manifesto; ainda sem reuso.
+3. `REUSO_PEDIDOS=true` e `REUSO_CONTAS=<piloto>`.
+4. `NOTURNO_CONTAS=<piloto>` junto com `NOTURNO_ENABLED=true`, na mesma gravação. Nunca o agendador ligado sem a lista.
+
+Toda gravação de variável reinicia o serviço e derruba runs em andamento. Fazer fora do horário do sync.
+
+**Orçamento (medido em produção):**
+- cerca de 15,7 KB por pedido: pedido 3,5 KB, item 3,2 KB, ~6 componentes de 1,5 KB;
+- 4,6 GB livres de 10 GB;
+- carteira: 73 contas, ~2.500 pedidos/dia, ~75 mil pedidos por mês cheio (≈ 1,2 GB por cópia do mês).
+
+Piloto 21 + 41 + 248 (~67 pedidos/dia):
+
+| cenário | por noite | 3 noites |
+|---|---|---|
+| preparação (sem manifesto ainda) | ~1,8 mil pedidos ≈ 28 MB | 28 MB uma vez |
+| reuso funcionando (novos + alterados, 5–30% do mês) | 1–9 MB | ≤ 30 MB |
+| reuso falhando (regrava o mês) | ≈ 28–33 MB | ≈ 100 MB |
+| virada do mês (dias 2–5 reprocessam o mês anterior) | + mês anterior das contas do piloto (~32 MB sem reuso) | — |
+
+**Expansão gradual** (cada onda: 3 noites e critérios medidos antes da próxima):
+
+| onda | contas | pedidos/dia | preparação estimada |
+|---|---|---|---|
+| 1 | piloto (3) | ~67 | ~28 MB |
+| 2 | +10 contas medianas (~14 pedidos/dia) | +~150 | ~60 MB |
+| 3 | +~30 contas restantes, sem as 8 maiores | +~600 | ~250 MB |
+| 4 | 7 das 8 maiores (75–235 pedidos/dia) | +~800 | ~350 MB |
+| 5 | a maior (~490 pedidos/dia), sozinha | +~490 | ~210 MB |
+| 6 | `*` nas listas | — | — |
+
+A preparação de cada onda é mais barata no começo do mês (dias 6–10), porque o mês corrido é pequeno e o mês anterior já não é reprocessado.
+
+**Critérios para passar de onda:**
+- **armazenamento:** bytes por noite ≤ 1,5× o esperado; vínculos > 0 a partir da 2ª noite; `persistencia.gravados.pedidos` ≈ novos + alterados;
+- **precisão:** totais do mês por conta iguais aos de antes da onda (validador da conta, com a concessão B3 na etapa autorizada);
+- **cobertura:** todas as contas da onda `completed` + `complete`, sem `SYNC_DB_CONNECTION_LOST` novo;
+- **desempenho:** duração mediana da rodada ≤ 1,2× e nenhum run acima do prazo da unidade.
+
+**Rollback:**
+- `NOTURNO_ENABLED=false` para a noite;
+- tirar a conta de `REUSO_CONTAS`; os vínculos continuam legíveis;
+- a enxuta pode ser desligada; os manifestos ficam inertes;
+- retenção histórica continua adiada.

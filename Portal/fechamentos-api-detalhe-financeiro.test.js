@@ -1,6 +1,6 @@
 /* Portal/fechamentos-api-detalhe-financeiro.test.js
  *
- * Drawer "Extrato financeiro do pedido" com o detalhamento financeiro
+ * Modal "Extrato financeiro do pedido" com o detalhamento financeiro
  * (composicaoFinanceira de GET /read/orders/:rowId). Roda o arquivo REAL da
  * página num vm.Context (mesmo padrão de fechamentos-api.test.js) e alimenta
  * o drawer com a composição gerada pelo BACKEND REAL (motor → contrato →
@@ -41,8 +41,8 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(`${src}\n;globalThis.__T__ = { buildOrderDrawerBody };`, sandbox, { filename: "fechamentos-api.js" });
-const { buildOrderDrawerBody } = sandbox.__T__;
+vm.runInContext(`${src}\n;globalThis.__T__ = { buildOrderDrawerBody, buildOrderModalHead };`, sandbox, { filename: "fechamentos-api.js" });
+const { buildOrderDrawerBody, buildOrderModalHead } = sandbox.__T__;
 
 let checks = 0;
 function ok(label, cond) { assert.ok(cond, `FALHOU: ${label}`); checks += 1; console.log(`  ✓ ${label}`); }
@@ -66,35 +66,34 @@ function montar(composicao) {
 
 {
   const { p } = montar(null);
-  const antes = buildOrderDrawerBody(p, null);
-  ok("sem composicaoFinanceira o drawer é idêntico ao de antes", antes === buildOrderDrawerBody(p, null, null) && !antes.includes("Preço e descontos"));
+  const html = buildOrderDrawerBody(p, null);
+  ok("sem composição: indicadores, composição e auditoria; promoções dizem 'não coletado' sem inventar rebate",
+    html.includes("Receita da venda") && html.includes("Lucro de contribuição") && html.includes("Margem de contribuição")
+    && html.includes("Composição financeira") && html.includes("Evidências e auditoria") && html.includes("ainda não foram coletados") && !html.includes("Comissão bruta"));
+  ok("um sinal só: nunca '− R$ -'", !/− R\$ -/.test(html) && html.includes("− R$ 5,47"));
 }
 
 {
   const { m, p } = montar({ clienteContaId: 41, sellerId: SELLER, evidenciasPorPedido: evid });
   const cf = detalharPedido(p, { variacoes: new Map([[m.itens[0].itemId, "555"]]), composicaoColetada: true, composicaoDoPedido: m.pedidos[0].composicaoPromocional,
     baseCustos: compararAssinatura({ baseId: "1", n: 1, hash: "a" }, { baseId: "1", n: 1, hash: "a" }) });
-  const html = buildOrderDrawerBody(p, null, JSON.parse(JSON.stringify(cf)));
-  for (const sec of ["Preço e descontos", "Comissão e rebate", "Como o resultado foi calculado", "Cancelamentos, reembolsos e ajustes", "Origem dos valores e conciliação"]) {
-    ok(`seção "${sec}" presente`, html.includes(sec));
-  }
-  ok("preço cheio e quem financiou (vendedor e ML)", html.includes("R$ 78,00") && html.includes("R$ 19,31") && html.includes("R$ 1,15"));
-  ok("comissão bruta e líquida comprovadas e rebate já incorporado", html.includes("R$ 6,62") && html.includes("Comprovado") && html.includes("Sim (comprovado)"));
-  ok("conciliação comprovada e base igual", html.includes("Comissão comprovada no Billing") && html.includes("Base de custos igual à usada no cálculo"));
-  ok("identidade do resultado declarada", html.includes("a soma dos componentes fecha com o resultado gravado"));
-  ok("coluna de variação na tabela de itens", html.includes(">Variação<") && html.includes(">555<"));
-  ok("ledger mostra os informativos com rótulo próprio", html.includes("Preço cheio (informativo)") && html.includes("Rebate do Mercado Livre (conciliação)"));
-  ok("texto do backend é escapado", !html.includes("<b>1</b>") && html.includes("SKU-&lt;b&gt;1&lt;/b&gt;"));
-  ok("nenhum undefined/NaN no HTML", !/undefined|NaN/.test(html));
-}
-
-{
-  const { p } = montar(null);
-  const cf = detalharPedido(p, {});
-  const html = buildOrderDrawerBody(p, null, JSON.parse(JSON.stringify(cf)));
-  ok("composição não coletada: 'Não coletado' e pendência explicada, sem desconto R$ 0,00 inventado",
-    html.includes("Não coletado") && html.includes("Composição promocional não coletada") && html.includes("composição promocional não coletada neste import")
-    && !/Desconto total<\/dt><dd>R\$ 0,00/.test(html));
+  const cfj = JSON.parse(JSON.stringify(cf));
+  const html = buildOrderDrawerBody(p, null, cfj);
+  const head = buildOrderModalHead(p, cfj, { MLB100: "http://http2.mlstatic.com/foto.jpg" });
+  ok("cabeçalho: pedido, MLB, SKU escapado, variação, quantidade, logística, promoção e foto", head.includes("5000001") && head.includes("MLB100")
+    && head.includes("SKU-&lt;b&gt;1&lt;/b&gt;") && !head.includes("<b>1</b>") && head.includes("var. <span class=\"vf-mono\">555</span>") && head.includes("Promoção") && head.includes("foto.jpg"));
+  ok("sem foto ⇒ sigla (nunca imagem quebrada)", !buildOrderModalHead(p, cfj, {}).includes("<img"));
+  ok("composição: preço cheio, desconto (explicativo) e preço efetivo", html.includes("Preço cheio") && html.includes("R$ 78,00") && html.includes("Preço efetivo (receita da venda)") && html.includes("R$ 57,54"));
+  ok("comissão cobrada = líquida (5,47); rebate só explica, nunca soma ao lucro",
+    html.includes("Comissão cobrada") && html.includes("− R$ 5,47") && html.includes("Comissão bruta R$ 6,62 − rebate R$ 1,15 = líquida R$ 5,47") && html.includes("nunca é somado ao lucro"));
+  ok("promoções: desconto do vendedor e do ML", html.includes("R$ 19,31") && html.includes("R$ 1,15"));
+  ok("confiança do cálculo separada da conciliação comprovada", html.includes("Cálculo completo") && html.includes("Comissão conciliada no Billing"));
+  ok("base de custos só na auditoria, sem o rótulo 'fora diag'", html.includes("Base de custos igual à usada no cálculo") && !html.includes("fora diag"));
+  ok("ledger técnico dentro da auditoria expansível", html.indexOf("<details") < html.indexOf("Ledger financeiro") && html.includes("Preço cheio (informativo)"));
+  ok("composição aparece uma vez (sem tabela repetida)", (html.match(/Composição financeira</g) || []).length === 1 && !html.includes("Como o resultado foi calculado"));
+  ok("um sinal só no ledger", !/− R\$ -|\+ R\$ -/.test(html));
+  ok("informativos sem sinal no ledger (rebate nunca aparece como '+')", !html.includes("+ R$ 1,15") && !html.includes("+ R$ 6,62") && html.includes("− R$ 5,47"));
+  ok("nenhum undefined/NaN no HTML", !/undefined|NaN/.test(html + head));
 }
 
 {
@@ -102,9 +101,17 @@ function montar(composicao) {
   const cf = detalharPedido({ ...p, resultado: 1 }, { composicaoColetada: true, composicaoDoPedido: { estado: "DIVERGENTE", divergencias: ["sale_fee_pedido_difere_do_net"] },
     baseCustos: compararAssinatura({ baseId: "1", n: 1, hash: "a" }, { baseId: "1", n: 1, hash: "b" }) });
   const html = buildOrderDrawerBody(p, null, JSON.parse(JSON.stringify(cf)));
-  ok("divergências financeiras em destaque", html.includes("Divergências financeiras") && html.includes("Comissão do pedido diferente da tarifa líquida do Billing") && html.includes("Resultado gravado difere"));
+  ok("divergências contadas no resumo da auditoria e listadas", html.includes("divergência(s)") && html.includes("Comissão do pedido diferente da tarifa líquida do Billing") && html.includes("Resultado gravado difere"));
   ok("base alterada vira pendência explicada", html.includes("Base de custos alterada desde o cálculo") && html.includes("nada é recalculado automaticamente"));
+  ok("divergência na conciliação aparece como selo", html.includes("Divergência Orders × Billing"));
   ok("m existe (motor rodou)", m.pedidos.length === 1);
+}
+
+{
+  const { p } = montar(null);
+  const semResultado = { ...p, resultado: null, margem: null, confianca: "bloqueado" };
+  const html = buildOrderDrawerBody(semResultado, null);
+  ok("resultado ausente: LC e MC '—', nunca R$ 0,00", html.includes("sem dados suficientes") && !/Lucro de contribuição<\/span>\s*<span class="vf-kpi__value">R\$ 0,00/.test(html));
 }
 
 console.log(`\nfechamentos-api-detalhe-financeiro.test.js: ${checks} verificações OK`);

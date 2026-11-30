@@ -148,21 +148,23 @@
     </main>
   </div>
 
-  <!-- 6. DRAWER DO PEDIDO -->
-  <div class="vf-drawer-backdrop" id="fapi-drawer-backdrop"></div>
-  <aside class="vf-drawer vf-drawer--lg vf-fapi-order-drawer" id="fapi-order-drawer" role="dialog" aria-modal="true" aria-labelledby="fapi-drawer-title" tabindex="-1">
-    <header class="vf-drawer__header">
-      <h2 class="vf-drawer__title" id="fapi-drawer-title">Extrato financeiro do pedido</h2>
-      <div class="vf-cluster">
-        <span id="fapi-drawer-conf"></span>
+  <!-- 6. MODAL DO PEDIDO (extrato financeiro da venda) — mesmos ids do
+       antigo drawer: a ligação de eventos (abrir, fechar, Esc, foco) não muda. -->
+  <div class="vf-overlay vf-fapi-order-overlay" id="fapi-drawer-backdrop">
+    <section class="vf-modal vf-fapi-order-modal" id="fapi-order-drawer" role="dialog" aria-modal="true" aria-labelledby="fapi-drawer-title" tabindex="-1">
+      <header class="vf-modal__header vf-fapi-order-modal__header">
+        <div class="vf-fapi-order-modal__heading">
+          <h2 class="vf-visually-hidden" id="fapi-drawer-title">Extrato financeiro do pedido</h2>
+          <div id="fapi-drawer-conf"></div>
+        </div>
         <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm vf-btn--icon" id="fapi-drawer-close" aria-label="Fechar detalhe do pedido">✕</button>
-      </div>
-    </header>
-    <div class="vf-drawer__body" id="fapi-drawer-body"></div>
-    <footer class="vf-drawer__footer">
-      <button type="button" class="vf-btn vf-btn--secondary" id="fapi-drawer-close-footer">Fechar</button>
-    </footer>
-  </aside>
+      </header>
+      <div class="vf-modal__body vf-fapi-order-modal__body" id="fapi-drawer-body"></div>
+      <footer class="vf-modal__footer">
+        <button type="button" class="vf-btn vf-btn--secondary" id="fapi-drawer-close-footer">Fechar</button>
+      </footer>
+    </section>
+  </div>
 
   <!-- F2.2 — Shell V3 por padrão (a comparação lado a lado de F0.7 já
        provou que ele não regride a tela; a flag ?shell=v3 não é mais

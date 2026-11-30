@@ -208,9 +208,17 @@ function avaliarFull({ periodo, clienteContaId, fontesFull = [] }) {
     const f = doEscopo.find((x) => x.mes === seg.mes) || null;
     if (!f) return { seg, f, situacao: "indisponivel", codigo: "SEM_FONTE" };
     if (f.disponivel === false) return { seg, f, situacao: "indisponivel", codigo: f.codigo || "SEM_FONTE" };
-    if (!seg.mesInteiro) return { seg, f, situacao: "incompativel", motivo: "periodo_parcial_com_fonte_mensal" };
+    if (!seg.mesInteiro) {
+      // Janela parcial: só com o detalhe por dia do MESMO cache (porDia) e
+      // consultado depois do fim da janela. Lançamento atrasado pode chegar
+      // depois ⇒ sempre provisório.
+      const valores = valoresDaJanela(f, seg);
+      if (!valores) return { seg, f, situacao: "incompativel", motivo: "periodo_parcial_com_fonte_mensal" };
+      if (!consultadoDepois(f.consultadoEm, fimDaJanela(seg.dateTo))) return { seg, f, situacao: "incompativel", motivo: "fonte_consultada_antes_do_fim_da_janela" };
+      return { seg, f, situacao: "provisorio", valores, tipoFonte: "janela_por_dia" };
+    }
     if (!cobreOMesInteiro(f.consultadoEm, seg.mes)) return { seg, f, situacao: "incompativel", motivo: "fonte_consultada_antes_do_fim_do_mes" };
-    return { seg, f, situacao: f.definitivo === true ? "consolidado" : "provisorio" };
+    return { seg, f, situacao: f.definitivo === true ? "consolidado" : "provisorio", valores: valoresDoMes(f), tipoFonte: "mes" };
   });
   const situacao = situacaoGeral(pedacos);
   const compativel = situacao === "consolidado" || situacao === "provisorio";
@@ -219,7 +227,7 @@ function avaliarFull({ periodo, clienteContaId, fontesFull = [] }) {
     "estornos_nao_abatidos: só lançamentos CHARGE entram; um estorno (BONUS) de armazenagem não é descontado",
     "frete_full_excluido: CFFE/CFFI ficam de fora porque já estão no frete_seller de cada venda",
     "competencia_por_data_do_lancamento: sobras que caem na fatura M+2 ficam fora",
-    "sem_janela_parcial: o Billing do Full só existe por mês no Financeiro; mês aberto ⇒ Full fora do resultado",
+    "janela_parcial_por_dia: no mês aberto o Full é a soma dos lançamentos por dia do cache do Financeiro na janela das vendas (provisório; lançamento atrasado pode chegar depois)",
   ];
   const base = {
     compativel,
@@ -228,25 +236,51 @@ function avaliarFull({ periodo, clienteContaId, fontesFull = [] }) {
     subtiposExcluidos: SUBTIPOS_FRETE_FULL_EXCLUIDOS,
     limitacoes,
     cobertura: pedacos.map((p) => (!p.f ? { mes: p.seg.mes, estado: "sem_fonte", situacao: "indisponivel" }
-      : { mes: p.seg.mes, estado: p.f.disponivel === false ? "indisponivel" : (p.f.definitivo ? "consolidado" : "observado_faturas_abertas"), situacao: p.situacao, codigo: p.codigo || p.f.codigo || null, consultadoEm: p.f.consultadoEm ?? null })),
+      : { mes: p.seg.mes, dateFrom: p.seg.dateFrom, dateTo: p.seg.dateTo, tipoFonte: p.tipoFonte || null, estado: p.f.disponivel === false ? "indisponivel" : (p.f.definitivo ? "consolidado" : "observado_faturas_abertas"), situacao: p.situacao, codigo: p.codigo || p.f.codigo || null, consultadoEm: p.f.consultadoEm ?? null })),
   };
   if (situacao === "indisponivel") {
     // Sem fonte ⇒ indisponível, mesmo sem venda Full no período: a armazenagem é
     // cobrada pelo estoque parado, não pela venda.
     return { ...base, disponivel: false, estado: "indisponivel", codigos: [...new Set(pedacos.filter((p) => p.situacao === "indisponivel").map((p) => p.codigo))], total: { centavos: null }, componentes: null };
   }
+  // Pedaço incompatível mas com valor (referência): soma do mês, como antes.
+  const valoresDe = (p) => p.valores || valoresDoMes(p.f);
   const componentes = GRUPOS_FULL.map((grupo) => {
     let centavos = 0;
     let lancamentos = 0;
-    for (const { f } of pedacos) {
-      const g = (f.componentes || []).find((x) => x.grupo === grupo);
-      if (g) { centavos += cent(g.valor) || 0; lancamentos += Number(g.lancamentos) || 0; }
+    for (const p of pedacos) {
+      const v = valoresDe(p)[grupo];
+      if (v) { centavos += v.centavos; lancamentos += v.lancamentos ?? 0; }
     }
     return { grupo, centavos, lancamentos };
   });
   const total = componentes.reduce((s, x) => s + x.centavos, 0);
-  const consolidado = pedacos.every((p) => p.f.definitivo === true);
+  const consolidado = pedacos.every((p) => p.situacao === "consolidado");
   return { ...base, disponivel: true, estado: total === 0 ? "zero_observado" : consolidado ? "consolidado" : "observado_faturas_abertas", total: { centavos: total }, componentes };
+}
+
+// Valores do Full por grupo: mês inteiro (valor) ou só os dias da janela (porDia).
+function valoresDoMes(f) {
+  const out = {};
+  for (const g of f.componentes || []) out[g.grupo] = { centavos: cent(g.valor) || 0, lancamentos: Number(g.lancamentos) || 0 };
+  return out;
+}
+function valoresDaJanela(f, seg) {
+  const comps = f.componentes || [];
+  if (!comps.length || !comps.every((g) => g.porDia && typeof g.porDia === "object")) return null;
+  const out = {};
+  for (const g of comps) {
+    let c = 0;
+    for (const [dia, v] of Object.entries(g.porDia)) if (dia >= seg.dateFrom && dia <= seg.dateTo) c += cent(v) || 0;
+    out[g.grupo] = { centavos: c, lancamentos: null };
+  }
+  return out;
+}
+// Fim do dia D com folga: os lançamentos do Billing usam -04:00; 04:00 UTC de D+1
+// é depois de 23:59 em -04:00 e em Brasília.
+function fimDaJanela(dateTo) {
+  const [a, m, d] = dateTo.split("-").map(Number);
+  return Date.UTC(a, m - 1, d + 1, 4, 0, 0);
 }
 
 // ─── Resultado operacional ─────────────────────────────────────────────────────────────

@@ -309,6 +309,23 @@ async function run() {
     if (linha) {
       await cdp.evaluate("document.querySelector('#fapi-panel-pedidos tr[data-row-id]').click()");
       await waitFor(cdp, "document.getElementById('fapi-order-drawer').classList.contains('is-open')", "drawer não abriu");
+      await sleep(400);
+      // Modal centralizado: overlay visível, caixa dentro da viewport e sem rolagem horizontal (largo e estreito).
+      const medir = `(() => { const m = document.getElementById('fapi-order-drawer'); const b = document.getElementById('fapi-drawer-body');
+        const o = document.getElementById('fapi-drawer-backdrop'); const r = m.getBoundingClientRect();
+        return { overlay: getComputedStyle(o).visibility, dentro: r.left >= 0 && r.right <= window.innerWidth + 0.5,
+          semRolagemX: b.scrollWidth <= b.clientWidth + 1 && document.documentElement.scrollWidth <= window.innerWidth + 1, centro: Math.abs((r.left + r.right) / 2 - window.innerWidth / 2) < 2 }; })()`;
+      await check("modal do pedido centralizado, dentro da tela e sem rolagem horizontal (largo)", async () => {
+        assert.deepStrictEqual(await cdp.evaluate(medir), { overlay: "visible", dentro: true, semRolagemX: true, centro: true });
+      });
+      await cdp.send("Emulation.setDeviceMetricsOverride", { width: 420, height: 820, deviceScaleFactor: 1, mobile: false });
+      await sleep(250);
+      await check("modal do pedido sem rolagem horizontal (420 px)", async () => {
+        const r = await cdp.evaluate(medir);
+        assert.ok(r.dentro && r.semRolagemX, JSON.stringify(r));
+      });
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+      await sleep(150);
     }
 
     bootstrapCallLog = [];

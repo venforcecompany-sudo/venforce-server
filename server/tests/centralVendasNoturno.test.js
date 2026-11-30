@@ -563,6 +563,36 @@ async function run() {
   }
 
   // =========================================================================
+  // 12c. Full noturno (flag): mesmo serviço do Financeiro, só contas
+  //      habilitadas e publicadas, teto por rodada, falha isolada
+  // =========================================================================
+  {
+    const rows = [1, 2, 3].map((id) => contaRow({ contaId: id, clienteId: 10 + id, slug: `c${id}` }));
+    const { deps } = makeDeps({ rows });
+    const chamadasFull = [];
+    deps.obterFullDoFechamento = async (p) => { chamadasFull.push(p); if (p.clienteContaIdRaw === "2") throw new Error("ML lento"); return { disponivel: true, custoFull: 1, definitivo: false }; };
+    deps.fullNoturnoConfig = () => ({ ligado: true, todas: false, ids: new Set([1, 2]), maxContas: 10 });
+    const resumo = await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full: só as contas habilitadas, mesmo serviço do Financeiro com atualizar=1 e a competência do grupo",
+      chamadasFull.map((c) => [c.clienteContaIdRaw, c.periodoRaw, c.atualizarRaw]).sort(), [["1", "2026-09", "1"], ["2", "2026-09", "1"]]);
+    eq("full: falha numa conta não muda a rodada", [resumo.sucesso, resumo.falha], [3, 0]);
+  }
+  {
+    const rows = [1, 2, 3].map((id) => contaRow({ contaId: id, clienteId: 10 + id, slug: `c${id}` }));
+    const { deps } = makeDeps({ rows });
+    const chamadasFull = [];
+    deps.obterFullDoFechamento = async (p) => { chamadasFull.push(p.clienteContaIdRaw); return { disponivel: true }; };
+    deps.fullNoturnoConfig = () => ({ ligado: true, todas: true, ids: new Set(), maxContas: 1 });
+    deps.contasComHistoricoFull = async () => new Set([2, 3]);
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full '*': só contas com histórico de Full, e o teto da rodada vale", chamadasFull.length === 1 && ["2", "3"].includes(chamadasFull[0]), true);
+    deps.fullNoturnoConfig = () => ({ ligado: false, todas: false, ids: new Set([1]), maxContas: 10 });
+    chamadasFull.length = 0;
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full desligado ⇒ nenhuma chamada", chamadasFull.length, 0);
+  }
+
+  // =========================================================================
   // 13. Nenhuma ingestão Orders API fora do worker
   // =========================================================================
   {
