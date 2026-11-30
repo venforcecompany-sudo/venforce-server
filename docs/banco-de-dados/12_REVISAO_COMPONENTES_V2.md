@@ -423,7 +423,20 @@ Manter `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED=false` (ausente = ligada).
 - **reuso:** com ele, a noite grava só os pedidos novos e os alterados (41: 2 de 257, em 5 s);
 - **duração:** ~30 ms por pedido, dominado pelo frete (Shipments). As 3 contas levaram 61 s.
 
-**Projeção para a carteira** (72 contas e 54.297 pedidos em out/2026; maior conta 3.501, mediana 339):
+**Contas elegíveis para o noturno (30/11, mesma regra de `classificarContas`):**
+
+| contas | situação |
+|---|---|
+| 162 | cadastradas |
+| 75 | elegíveis: ML, cliente e conta ativos, seller conectado |
+| 65 | outro marketplace |
+| 13 | conta inativa |
+| 7 | ML sem conexão |
+| 2 | cliente inativo |
+
+Das 75 elegíveis, 69 têm import de out (53.335 pedidos) e 6 são novas, sem out (51, 246, 248, 253, 255, 257). A primeira projeção falava em 72 contas porque contou os imports de out, incluindo 3 contas hoje inativas.
+
+**Projeção para a carteira** (75 contas elegíveis, 53.335 pedidos em out/2026; maior conta 3.501, mediana 339):
 - **sem reuso:** o mês inteiro é regravado toda noite, ~138 MB por noite no fim do mês (a causa do crescimento de nov);
 - **com reuso:** ~1.750 pedidos novos por dia + alterados ⇒ ~5–7 MB por noite, mais os índices. São ~150–200 MB por mês de crescimento real, e o banco tem ~4,6 GB livres;
 - **duração:** ~27 min por noite com concorrência 1 (a leitura do ML não muda com o reuso: o frete é relido). Cabe na janela que começa às 03:00.
@@ -434,7 +447,7 @@ Manter `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED=false` (ausente = ligada).
 |---|---|---|
 | G0 | 21, 41, 248 (piloto) | 1.982 pedidos (01–29/11) |
 | G1 | as 8 maiores: 98, 31, 81, 25, 66, 30, 35, 16 | 22.641 (42%) |
-| G2 | `*` (carteira) | 54.297 |
+| G2 | `*` (as 75 elegíveis) | 53.335 |
 
 A expansão de G0 para G1 e de G1 para G2 pede a autorização do usuário. O que se exige é evidência, não espera: com os critérios atendidos, avança-se no dia seguinte.
 
@@ -460,3 +473,15 @@ Nenhum dado histórico é apagado.
 - **paridade:** Σ por tipo relida dos arrays = `totaisPorTipo`;
 - **armazenamento:** bytes por pedido, formato antigo × compacto;
 - **desempenho:** `totalMs` do log de leitura da Central, antes e depois, para a conta 41.
+
+**Variáveis exatas de cada fase** (uma gravação por fase, fora de 02:30–05:00; `HORA` fica em 03:00):
+- **G1:**
+  ```
+  CENTRAL_VENDAS_NOTURNO_CONTAS=21,41,248,98,31,81,25,66,30,35,16
+  CENTRAL_VENDAS_SYNC_REUSO_CONTAS=21,41,248,98,31,81,25,66,30,35,16
+  CENTRAL_VENDAS_ADS_JANELA_CONTAS=21,41,248,98,31,81,25,66,30,35,16
+  CENTRAL_VENDAS_FULL_NOTURNO_CONTAS=*
+  ```
+  `*` no Full = só as contas da rodada com histórico de Full, com teto de 10 por rodada em rodízio e respeitando a pausa `billing_429`. Na primeira noite de cada conta nova não há manifesto anterior, então o mês é gravado inteiro: ~58 MB para as 8 contas. O reuso aparece a partir da segunda noite.
+- **G2:** as mesmas quatro variáveis com `*`.
+- **Coleta de Discounts/Billing:** segue por conta (`_CONTAS`). Ela entra numa conta da fase depois que o reuso daquela conta estiver comprovado, porque a primeira coleta regrava o pedido uma vez para guardar a evidência.
