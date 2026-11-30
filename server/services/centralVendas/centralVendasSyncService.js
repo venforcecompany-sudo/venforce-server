@@ -467,6 +467,10 @@ function getCost(costMap, mlb) {
 // Mesmo contrato que processMeliForCentralVendas, para o GET ler igual.
 // ---------------------------------------------------------------------------
 
+// Devolução parcial com o pedido no resultado: quem bancou não é comprovado (ver o motor).
+const PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO = "reembolso_parcial_nao_atribuido";
+const OBS_REEMBOLSO_NAO_ATRIBUIDO = "Devolucao parcial ao comprador. O pedido segue no Resultado Parcial com a receita cheia: quem bancou (vendedor x Mercado Livre) nao foi comprovado, entao nada foi abatido nem presumido.";
+
 // Reembolso efetivado do pedido — Orders API, `order.payments[]`.
 // Usa somente `transaction_amount_refunded`, que é o valor já devolvido ao
 // comprador. Nada é derivado de total_paid_amount, shipping_cost ou
@@ -852,9 +856,20 @@ function buildMotorFromOrders({
     // O valor NÃO é somado ao Resultado Parcial — quando o pedido sai do
     // resultado, a receita já foi excluída; descontar o reembolso de novo seria
     // dupla contagem. Fica persistido para a visão de conciliação financeira.
+    //
+    // Devolução PARCIAL (o pedido continua no resultado, com a receita cheia): o valor devolvido
+    // ao comprador é FATO, mas quem bancou (vendedor × Mercado Livre) não vem na Orders API.
+    // Nada é presumido: o resultado não muda (nem abatido, nem tratado como ML), o pedido deixa
+    // de ser "confiável" (parcial) e ganha a pendência PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO até
+    // haver evidência de quem financiou.
     const reembolso = extrairReembolso(order);
     if (reembolso !== null) {
       pedido.reembolso = round2(reembolso);
+      const continuaNoResultado = pedidoEntraNoResultado(pedido);
+      if (continuaNoResultado) {
+        if (!pedido.pendencias.includes(PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO)) pedido.pendencias.push(PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO);
+        if (pedido.confianca === "confiavel") pedido.confianca = "parcial";
+      }
       componentes.push(
         buildComponent({
           pedidoId,
@@ -863,7 +878,9 @@ function buildMotorFromOrders({
           valor: -Math.abs(reembolso),
           fonte: "orders_api_payments",
           confianca: "real",
-          obs: "Reembolso efetivado ao comprador. Fora do Resultado Parcial (a receita do pedido ja e excluida) — usar apenas na conciliacao financeira.",
+          obs: continuaNoResultado
+            ? OBS_REEMBOLSO_NAO_ATRIBUIDO
+            : "Reembolso efetivado ao comprador. Fora do Resultado Parcial (a receita do pedido ja e excluida) — usar apenas na conciliacao financeira.",
         })
       );
     }

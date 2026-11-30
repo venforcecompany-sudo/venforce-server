@@ -174,6 +174,7 @@ const PENDENCIA_LBL = {
   comissao_nao_conciliada: 'comissão ainda não conferida com o Billing',
   base_custos_alterada_desde_o_calculo: 'base de custos alterada desde o cálculo',
   base_custos_trocada_desde_o_calculo: 'base de custos trocada desde o cálculo',
+  reembolso_parcial_nao_atribuido: 'devolução parcial: quem bancou não foi comprovado',
 };
 const PENDENCIA_IMPACTO = {
   produto_ausente: 'impede atribuir custo/base e calcular resultado do item',
@@ -186,6 +187,7 @@ const PENDENCIA_IMPACTO = {
   comissao_nao_conciliada: 'a comissão do pedido continua valendo; rebate e comissão bruta ficam não verificados',
   base_custos_alterada_desde_o_calculo: 'o custo/imposto deste pedido pode estar desatualizado; nada é recalculado automaticamente',
   base_custos_trocada_desde_o_calculo: 'a conta usa outra base hoje; o resultado foi calculado com a anterior',
+  reembolso_parcial_nao_atribuido: 'parte do valor voltou ao comprador; o resultado segue com a receita cheia e nada foi abatido até haver prova de quem financiou',
 };
 function pendenciaLabel(code) { return PENDENCIA_LBL[code] || String(code || '').replace(/_/g, ' '); }
 function pendenciaImpacto(code) { return PENDENCIA_IMPACTO[code] || ''; }
