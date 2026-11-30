@@ -336,3 +336,63 @@ A preparação de cada onda é mais barata no começo do mês (dias 6–10), por
 - tirar a conta de `REUSO_CONTAS`; os vínculos continuam legíveis;
 - a enxuta pode ser desligada; os manifestos ficam inertes;
 - retenção histórica continua adiada.
+
+## 12. Execução do piloto: estado de 30/11, passos exatos e validação
+
+**Produção em 30/11 (leitura):**
+- banco com 5,34 GB, cerca de 4,6 GB livres. Disco de 10 GB sem autoscaling, plano 0.5c-1g, sem réplica nem HA;
+- nenhuma variável mudou desde 27/11 (nenhum deploy por env). O scheduler segue desligado no boot;
+- 0 manifestos, 0 vínculos, a tabela de vínculos existe e a tabela compacta não existe (migration 20261126 não aplicada);
+- desde 27/11 houve só syncs manuais, todos completos, nenhum das contas 21 e 248.
+
+**Linha de base do piloto (import publicado de nov):**
+
+| conta | import | cobertura | pedidos | receita | LC |
+|---|---|---|---|---|---|
+| 21 | 5020 | 01–09/11 | 103 | 10.630,81 | 2.049,39 |
+| 41 | 5124 | 01–27/11 | 245 | 14.874,02 | 3.398,79 |
+| 248 | 5118 | 01–26/11 | 1.211 | 190.306,70 | 32.340,41 |
+
+Na conta 21, o sync de preparação vai cobrir o mês inteiro, então os totais vão crescer por cobertura, não por erro. A comparação válida é entre o sync de preparação e o sync de reuso logo depois.
+
+**Validador de paridade (SQL de leitura, mesma regra de status do motor):** reproduz os critérios C1 (pedidos lidos = `pedidosTotal`, sem repetição) e C2 (Σ componentes por tipo, relida = `resumo_json.totaisPorTipo`) do `central-vendas-validar-conta.js`. Em 30/11, na conta 41 (import 5124): 245 = 245 e os 6 tipos iguais ao centavo.
+
+```sql
+WITH ped AS (SELECT p.id, p.status FROM central_vendas_pedidos p WHERE p.import_id = :import
+             UNION ALL SELECT v.pedido_row_id, p.status FROM central_vendas_import_pedidos v
+               JOIN central_vendas_pedidos p ON p.id = v.pedido_row_id WHERE v.import_id = :import),
+ soma AS (SELECT c.tipo, round(sum(c.valor), 2) v FROM central_vendas_componentes c JOIN ped ON ped.id = c.pedido_row_id
+           WHERE lower(coalesce(ped.status, '')) !~ '(cancel|devolu|reembolso|problema|media)' GROUP BY 1)
+SELECT (SELECT count(*) FROM ped) lidos, (SELECT count(DISTINCT id) FROM ped) distintos,
+       (SELECT resumo_json->>'pedidosTotal' FROM central_vendas_imports WHERE id = :import) motor,
+       (SELECT json_object_agg(tipo, v) FROM soma) relidos,
+       (SELECT resumo_json->'totaisPorTipo' FROM central_vendas_imports WHERE id = :import) totais_motor;
+```
+
+Com os componentes compactos ligados, o C2 passa a valer pelo leitor da aplicação (`central-vendas-validar-conta.js`, no Shell), porque esta query só lê as linhas antigas.
+
+**Passos (cada um com autorização própria; toda gravação reinicia o `venforce-server`, então fazer fora de 02:30–05:00 BRT):**
+
+| passo | variáveis | verificação antes do próximo |
+|---|---|---|
+| P1 | `CENTRAL_VENDAS_SYNC_PERSISTENCIA_ENXUTA=true` | boot limpo; nenhum sync roda sozinho (scheduler desligado) |
+| P2 | — "Atualizar dados" nas contas 21, 41 e 248 | 3 imports com `payload_json->>'formato' = 'cv_sync_manifesto_v1'`; C1/C2 iguais; bytes gravados ≈ 28 MB |
+| P3 | `CENTRAL_VENDAS_SYNC_REUSO_PEDIDOS=true` e `CENTRAL_VENDAS_SYNC_REUSO_CONTAS=21,41,248` | — |
+| P4 | — segundo "Atualizar dados" nas 3 contas | vínculos > 0; pedidos gravados ≈ novos e alterados; totais iguais aos do P2 (com os dias novos somados); C1/C2 iguais |
+| P5 | `CENTRAL_VENDAS_NOTURNO_CONTAS=21,41,248` **e** `CENTRAL_VENDAS_NOTURNO_ENABLED=true`, na mesma gravação | 1ª noite: só 3 runs, completos; bytes da noite 1–9 MB; nenhuma outra conta tocada |
+| P6 (opcional, junto do P5) | `CENTRAL_VENDAS_ADS_JANELA=true`, `CENTRAL_VENDAS_ADS_JANELA_CONTAS=21,41,248`, `CENTRAL_VENDAS_FULL_NOTURNO=true`, `CENTRAL_VENDAS_FULL_NOTURNO_CONTAS=248` | `adsDaJanela` no run com a mesma janela; `porDia` no cache Full da 248; soma dos dias = total do mês consultado |
+| P7 (depois de 3 noites limpas) | migration 20261126 + `CENTRAL_VENDAS_COMPONENTES_COMPACTOS=true`, `_CONTAS=41` | paridade compacta (`central-vendas-componentes-paridade.js`) e validador da conta pelo Shell |
+| P8 | `CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL=true` e `CENTRAL_VENDAS_COMPOSICAO_COLETA=true`, ambas com `_CONTAS=41` | chamadas ≤ 60 por conta e noite; nenhum 429; estados da Central = os do Sentinel nos pedidos em comum |
+
+Manter `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED=false` (ausente = ligada).
+
+**Coleta de Discounts/Billing (E8) no piloto:**
+- cada pedido novo custa ~1 chamada de `/discounts` mais 1/60 de Billing; o pedido já coletado custa 0 (carry-over);
+- na conta 41, os descontos que o Sentinel já guardou cobrem 155 pedidos sem chamada nova;
+- com 60 chamadas por noite, a 248 (~46 pedidos/dia) mantém em dia só os pedidos novos (mais recente primeiro). O acumulado de nov fica `NAO_VERIFICADO`, sem efeito no resultado;
+- armazenamento: ~1 KB por pedido no payload, cerca de 2 MB por mês nas 3 contas.
+
+**Backup e rollback:**
+- o MCP do Render não lista backups; o plano pago do Postgres tem recuperação gerenciada pelo Render, a conferir na aba Recovery do painel antes do P7 (a única etapa com migration);
+- P1–P6 e P8 só mudam variáveis e são revertidos desligando-as. Os leitores entendem manifesto, vínculo e evidência em qualquer combinação (392 + 29 + 25 verificações PG);
+- P7: antes de gravar no formato compacto, o rollback é o DROP das duas tabelas novas; depois, só desligar a flag (os leitores entendem os dois formatos).
