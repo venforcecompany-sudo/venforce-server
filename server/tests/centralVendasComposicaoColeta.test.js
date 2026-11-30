@@ -76,7 +76,7 @@ test("pedidos novos: 1 Billing em lote + 1 /discounts por pedido; rebate incorpo
   const ch = [];
   const orders = ["101", "102"].map((id) => pedido(id));
   const r = await coletar({ db: dbFalso(), orders, mlFetchBase: mlFalso([["/billing", billingDe("101", "102")], ["/orders/", { ok: true, status: 200, data: descontosResp }]], ch) });
-  assert.deepEqual(r.estat.chamadas, { billing: 1, discounts: 2, total: 3, maximo: 60 });
+  assert.deepEqual(r.estat.chamadas, { billing: 1, discounts: 2, total: 3, maximo: 20 }, "orçamento = piso (demanda 3 < 20)");
   assert.equal(r.evidenciasPorPedido.size, 2);
   for (const o of orders) {
     const comp = compor(o, r.evidenciasPorPedido.get(o.id));
@@ -245,4 +245,52 @@ test("fila: mais recente primeiro — com orçamento curto, o pedido novo é col
     mlFetchBase: mlFalso([["/billing", billingDe("1801", "1802")], ["/orders/", { ok: true, status: 200, data: descontosResp }]], ch) });
   assert.ok(r.evidenciasPorPedido.has("1802"));
   assert.equal(r.evidenciasPorPedido.has("1801"), false);
+});
+
+test("prioridade: alterado/evento > promoção > recente > acumulado > cancelado (mesma data no acumulado)", () => {
+  const cfg = c.configuracao(ENV);
+  const semPromo = (id, o = {}) => pedido(id, { order_items: [{ item: { id: "MLB100" }, quantity: 1, unit_price: 50, sale_fee: 5 }], ...o });
+  const orders = [
+    semPromo("1", { date_closed: "2026-11-05T10:00:00Z" }), // acumulado
+    semPromo("2", { date_closed: "2026-11-05T10:00:00Z", status: "cancelled" }),
+    semPromo("3", { date_closed: "2026-11-29T10:00:00Z" }), // recente (< 72 h)
+    pedido("4", { date_closed: "2026-11-04T10:00:00Z" }), // promoção (gross_price > unit_price)
+    semPromo("5", { date_closed: "2026-11-03T10:00:00Z", payments: [{ id: 5, status: "approved", transaction_amount: 50, transaction_amount_refunded: 10 }] }), // evento
+    semPromo("6", { date_closed: "2026-11-02T10:00:00Z" }), // alterado (hash do registro anterior difere)
+  ];
+  const anteriores = new Map([["6", { v: 1, h: "outro", b: null, be: "2026-11-03T00:00:00Z", d: null, de: null, od: null }]]);
+  const { fila } = c.planejar({ orders, anteriores, sentinel: new Map(), agoraMs: AGORA, cfg });
+  assert.deepEqual(fila.map((f) => [f.id, c.PRIORIDADES[f.prioridade]]), [
+    ["5", "alterado_ou_evento"], ["6", "alterado_ou_evento"], ["4", "promocao"], ["3", "recente_ou_reconsulta"], ["1", "acumulado"], ["2", "cancelado"],
+  ]);
+});
+
+test("orçamento proporcional ao volume: conta pequena drena tudo; conta grande mantém os novos e drena o acumulado em ~7 noites", () => {
+  const cfg = c.configuracao(ENV);
+  const item = (prioridade) => ({ prioridade, precisaBilling: true, precisaDescontos: true });
+  // pequena: 12 pedidos acumulados ⇒ custo 13 < piso 20 ⇒ 20 (drena tudo)
+  assert.equal(c.orcamentoDaConta(Array.from({ length: 12 }, () => item(3)), cfg), 20);
+  // grande: 46 novos (custo 47) + 1.200 acumulados (custo 1.220 ⇒ /7 = 175) ⇒ 222, abaixo do teto 250
+  const grande = [...Array.from({ length: 46 }, () => item(2)), ...Array.from({ length: 1200 }, () => item(3))];
+  assert.equal(c.orcamentoDaConta(grande, cfg), 47 + Math.ceil(1220 / 7));
+  // teto vale sempre
+  assert.equal(c.orcamentoDaConta(grande, c.configuracao({ CENTRAL_VENDAS_COMPOSICAO_COLETA_MAX_CHAMADAS: "100" })), 100);
+});
+
+test("retomada e idempotência: a 2ª coleta do mesmo conjunto só busca o que ficou de fora (nada repetido)", async () => {
+  const ids = Array.from({ length: 30 }, (_, i) => String(3000 + i));
+  const orders = ids.map((id) => pedido(id));
+  const rotas = (ch) => mlFalso([["/billing", billingDe(...ids)], ["/orders/", { ok: true, status: 200, data: descontosResp }]], ch);
+  const ch1 = [];
+  const env = { ...ENV, CENTRAL_VENDAS_COMPOSICAO_COLETA_MAX_CHAMADAS: "12" };
+  const r1 = await coletar({ db: dbFalso(), env, orders, mlFetchBase: rotas(ch1) });
+  assert.equal(r1.estat.parada, "orcamento");
+  const feitos = [...r1.evidenciasPorPedido.entries()].filter(([, ev]) => ev.descontos);
+  const anteriores = Object.fromEntries(feitos.map(([id, ev]) => [id, ev.registro]));
+  const ch2 = [];
+  const r2 = await coletar({ db: dbFalso({ anteriores }), env, orders, mlFetchBase: rotas(ch2) });
+  const discounts2 = ch2.filter((p) => p.includes("/discounts")).map((p) => p.split("/")[2]);
+  assert.ok(discounts2.length > 0);
+  assert.ok(discounts2.every((id) => !anteriores[id]), "nenhum pedido já concluído é consultado de novo");
+  assert.ok(r2.evidenciasPorPedido.size > r1.evidenciasPorPedido.size);
 });

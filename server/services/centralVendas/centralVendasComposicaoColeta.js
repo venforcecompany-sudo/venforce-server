@@ -58,9 +58,13 @@ function isColetaHabilitada({ clienteContaId }, env = process.env) {
 
 function configuracao(env = process.env) {
   return {
-    // piso 2: 1 Billing + 1 /discounts é o mínimo para concluir um pedido novo
-    maxChamadas: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_MAX_CHAMADAS, 60, 2, 400),
-    prazoMs: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_PRAZO_MS, 90000, 1000, 600000),
+    // TETO por conta e sync (piso 2: 1 Billing + 1 /discounts conclui um pedido novo). O gasto real é o
+    // orçamento da conta (orcamentoDaConta): demanda prioritária + uma fração do acumulado, nunca acima do teto.
+    maxChamadas: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_MAX_CHAMADAS, 250, 2, 1000),
+    // piso do orçamento (conta pequena também drena o acumulado) e em quantos dias o acumulado é drenado
+    pisoChamadas: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_PISO_CHAMADAS, 20, 1, 1000),
+    diasAcumulado: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_DIAS_ACUMULADO, 7, 1, 60),
+    prazoMs: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_PRAZO_MS, 180000, 1000, 600000),
     intervaloMs: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_INTERVALO_MS, 300, 0, 10000),
     // cobranças aparecem ~1 h depois da venda; antes disso o Billing não tem o pedido
     maturidadeHoras: inteiro(env.CENTRAL_VENDAS_COMPOSICAO_COLETA_MATURIDADE_HORAS, 6, 0, 24 * 7),
@@ -242,13 +246,63 @@ function planejar({ orders, anteriores, sentinel, agoraMs, cfg }) {
     const maduro = dt !== null && agoraMs - dt >= cfg.maturidadeHoras * HORA_MS;
     if (!precisaBilling && descontos) { prontas.set(id, reg); continue; }
     if (billingVisto || descontos) prontas.set(id, reg); // parcial: melhor que nada (o conciliador diz o que falta)
-    if (maduro) fila.push({ id, order, reg, precisaBilling, precisaDescontos: !descontos, dt });
+    if (maduro) {
+      const prioridade = prioridadeDoPedido(order, { alterado: registroValido(ant) && ant.h !== hash, reconsulta: billingVelho, dt, agoraMs });
+      fila.push({ id, order, reg, precisaBilling, precisaDescontos: !descontos, dt, prioridade });
+    }
   }
-  // MAIS RECENTE primeiro (lição do Sentinel S1.5: mais antigo primeiro esgota o orçamento no acumulado e o
-  // pedido novo nunca é conciliado). O acumulado fica NAO_VERIFICADO e é coberto com o orçamento que sobrar.
-  // Dentro da mesma data, quem só precisa do Billing (descontos já em mãos, custo ~0) vem antes.
-  fila.sort((a, b) => b.dt - a.dt || (a.precisaDescontos === b.precisaDescontos ? 0 : a.precisaDescontos ? 1 : -1) || (a.id < b.id ? -1 : 1));
+  // Por PRIORIDADE (PRIORIDADES), e dentro dela o MAIS RECENTE primeiro (lição do Sentinel S1.5: mais antigo
+  // primeiro esgota o orçamento no acumulado e o pedido novo nunca é conciliado). Na mesma data, quem só
+  // precisa do Billing (descontos em mãos, custo ~1/60) vem antes.
+  fila.sort((a, b) => a.prioridade - b.prioridade || b.dt - a.dt
+    || (a.precisaDescontos === b.precisaDescontos ? 0 : a.precisaDescontos ? 1 : -1) || (a.id < b.id ? -1 : 1));
   return { prontas, fila };
+}
+
+// Prioridade da coleta (menor = antes). Só sinais da própria Orders API e do registro anterior:
+//   0 alterado/evento — o pedido mudou desde a última evidência (hash), ou tem reembolso, mediação,
+//                       cancelamento pendente: o resultado pode mudar, a evidência precisa acompanhar;
+//   1 promoção        — preço cheio > preço pago (full_unit_price/gross_price) ou cupom: é onde há rebate
+//                       e subsídio a comprovar;
+//   2 recente/reconsulta — pedido das últimas 72 h, ou documento do Billing ainda PROCESSING;
+//   3 acumulado       — pedido antigo ainda sem evidência (drenado aos poucos: orcamentoDaConta);
+//   4 cancelado       — fora do resultado: só para a conciliação, por último.
+const PRIORIDADES = ["alterado_ou_evento", "promocao", "recente_ou_reconsulta", "acumulado", "cancelado"];
+const RECENTE_MS = 72 * HORA_MS;
+function prioridadeDoPedido(order, { alterado, reconsulta, dt, agoraMs }) {
+  const status = String(order?.status || "").toLowerCase();
+  if (status === "cancelled" || status === "invalid") return 4;
+  const pags = Array.isArray(order?.payments) ? order.payments : [];
+  const reembolso = pags.some((p) => Number(p?.transaction_amount_refunded) > 0);
+  const mediacao = Array.isArray(order?.mediations) && order.mediations.length > 0;
+  if (alterado || reembolso || mediacao || status === "partially_refunded" || status === "pending_cancel") return 0;
+  const itens = Array.isArray(order?.order_items) ? order.order_items : [];
+  const promo = itens.some((oi) => {
+    const pago = Number(oi?.unit_price);
+    const cheio = Math.max(Number(oi?.full_unit_price) || 0, Number(oi?.gross_price) || 0);
+    return Number.isFinite(pago) && cheio > pago + 0.009;
+  }) || Number(order?.coupon?.amount) > 0;
+  if (promo) return 1;
+  if (reconsulta || (dt !== null && agoraMs - dt <= RECENTE_MS)) return 2;
+  return 3;
+}
+
+// Custo em chamadas de uma lista da fila: Billing em lotes de 60 + 1 /discounts por pedido sem descontos.
+function custoDaFila(itens) {
+  let billing = 0;
+  let discounts = 0;
+  for (const it of itens) { if (it.precisaBilling) billing += 1; if (it.precisaDescontos) discounts += 1; }
+  return Math.ceil(billing / LOTE_MAX_ML) + discounts;
+}
+
+// Orçamento da conta NESTE sync, proporcional ao volume real: toda a demanda prioritária (alterados,
+// eventos, promoções, recentes) + 1/diasAcumulado do acumulado, com piso e teto. Conta pequena drena
+// tudo em uma noite; conta grande mantém os novos em dia e esgota o acumulado em ~diasAcumulado noites.
+function orcamentoDaConta(fila, cfg) {
+  const prioritaria = custoDaFila(fila.filter((f) => f.prioridade <= 2));
+  const acumulado = custoDaFila(fila.filter((f) => f.prioridade > 2));
+  const piso = Math.min(cfg.pisoChamadas, cfg.maxChamadas);
+  return Math.min(cfg.maxChamadas, Math.max(piso, prioritaria + Math.ceil(acumulado / cfg.diasAcumulado)));
 }
 
 // Quantos pedidos da fila cabem no orçamento: Billing em lotes de 60 + 1 /discounts por pedido sem descontos
@@ -307,7 +361,10 @@ async function coletarEvidencias(deps) {
     if (pausaAte && pausaAte > inicio) { estat.parada = "pausa_429_vigente"; return fechar(prontas); }
 
     const { classificar, compactarDescontos, pedidosDosErros } = coletorSentinel();
-    const escopo = criarEscopoMl({ maxChamadas: cfg.maxChamadas });
+    const orcamento = orcamentoDaConta(plano.fila, cfg);
+    estat.chamadas.maximo = orcamento;
+    estat.fila = Object.fromEntries(PRIORIDADES.map((nome, i) => [nome, plano.fila.filter((f) => f.prioridade === i).length]));
+    const escopo = criarEscopoMl({ maxChamadas: orcamento });
     const fetchSentinel = criarMlFetchSentinel({ ...(mlFetchBase ? { base: mlFetchBase } : {}), escopo });
     let parada = null;
     let primeira = true;
@@ -325,7 +382,7 @@ async function coletarEvidencias(deps) {
       return { classe, resp };
     };
 
-    const selecionados = caberNoOrcamento(plano.fila, cfg.maxChamadas);
+    const selecionados = caberNoOrcamento(plano.fila, orcamento);
     const agoraIso = () => new Date(agora()).toISOString();
 
     // 1) Billing em lotes de até 60 (só quem precisa)
@@ -402,6 +459,9 @@ module.exports = {
   lerEvidenciasAnteriores,
   lerDescontosDoSentinel,
   planejar,
+  prioridadeDoPedido,
+  orcamentoDaConta,
+  PRIORIDADES,
   caberNoOrcamento,
   coletarEvidencias,
 };
