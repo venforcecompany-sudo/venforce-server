@@ -105,7 +105,8 @@ const CONTAS_POR_CLIENTE = new Map(); // slug -> { estado: 'carregando'|'ok'|'er
 let SELECIONADO = null;               // slug do cliente aberto no painel
 let FILTRO = "todos";                 // 'todos' | 'atencao' | 'sem_contas'
 let RECARREGAR_AO_VOLTAR = null;      // slug cujo grant pode ter mudado numa aba de conexão ML
-const IMAGENS = new Map();            // cliente.id -> data URL da miniatura
+const IMAGENS = new Map();            // cliente.id -> data URL da miniatura (ou URL da foto do ML)
+const IMAGENS_ORIGEM = new Map();     // cliente.id -> "manual" | "mercado_livre"
 let IMAGENS_DISPONIVEL = false;       // backend já tem /cliente-imagens?
 let IMAGEM_ENVIANDO = false;
 
@@ -754,8 +755,12 @@ async function carregarImagens() {
   try {
     const data = await apiFetch("/cliente-imagens");
     IMAGENS.clear();
+    IMAGENS_ORIGEM.clear();
     (Array.isArray(data.imagens) ? data.imagens : []).forEach((i) => {
-      if (i && i.clienteId && i.imagem) IMAGENS.set(Number(i.clienteId), i.imagem);
+      if (i && i.clienteId && i.imagem) {
+        IMAGENS.set(Number(i.clienteId), i.imagem);
+        IMAGENS_ORIGEM.set(Number(i.clienteId), i.origem || "manual");
+      }
     });
     IMAGENS_DISPONIVEL = true;
   } catch (err) {
@@ -768,6 +773,16 @@ async function carregarImagens() {
 
 function imagemDoCliente(c) {
   return c && c.id != null ? IMAGENS.get(Number(c.id)) || null : null;
+}
+
+// Sem imagem própria, o backend devolve a foto de perfil da conta ML.
+function imagemDoMercadoLivre(c) {
+  return !!(c && c.id != null && IMAGENS_ORIGEM.get(Number(c.id)) === "mercado_livre");
+}
+
+// A sidebar (vf-shell) mostra o avatar do cliente atual — avisa a troca.
+function avisarImagensAlteradas() {
+  try { window.dispatchEvent(new CustomEvent("vf:cliente-imagens-alteradas")); } catch { /* só visual */ }
 }
 
 function avatarHtml(c, extra = "") {
@@ -795,6 +810,15 @@ function avatarEditavelHtml(c) {
 function acoesImagemHtml(c) {
   if (!IMAGENS_DISPONIVEL) return "";
   const img = imagemDoCliente(c);
+  // Foto do ML: não há o que remover (é a padrão); subir uma imagem a substitui.
+  if (img && imagemDoMercadoLivre(c)) {
+    return `
+    <div class="vf-cli-imagem-acoes">
+      <span class="vf-cli-imagem-origem">Foto do Mercado Livre</span>
+      <span class="vf-cli-sep" aria-hidden="true">·</span>
+      <button type="button" class="vf-cli-link" data-acao="trocar-imagem">Usar outra imagem</button>
+    </div>`;
+  }
   return `
     <div class="vf-cli-imagem-acoes">
       <button type="button" class="vf-cli-link" data-acao="trocar-imagem">${img ? "Trocar imagem" : "Adicionar imagem"}</button>
@@ -858,6 +882,8 @@ async function enviarImagemCliente(file) {
       body: JSON.stringify({ imagem: dataUrl }),
     });
     IMAGENS.set(Number(c.id), data?.imagem?.imagem || dataUrl);
+    IMAGENS_ORIGEM.set(Number(c.id), "manual");
+    avisarImagensAlteradas();
     setClientesFeedback(`Imagem de "${c.nome}" atualizada.`, "success");
   } catch (err) {
     setClientesFeedback(`Não foi possível salvar a imagem: ${err.message}`, "danger");
@@ -875,7 +901,10 @@ async function removerImagemCliente() {
   try {
     await apiFetch(`/cliente-imagens/${encodeURIComponent(c.slug)}`, { method: "DELETE" });
     IMAGENS.delete(Number(c.id));
+    IMAGENS_ORIGEM.delete(Number(c.id));
     setClientesFeedback(`Imagem de "${c.nome}" removida.`, "success");
+    // Recarrega: sem a manual, a foto do Mercado Livre (se houver) volta.
+    carregarImagens().then(avisarImagensAlteradas);
   } catch (err) {
     setClientesFeedback(`Não foi possível remover a imagem: ${err.message}`, "danger");
   } finally {

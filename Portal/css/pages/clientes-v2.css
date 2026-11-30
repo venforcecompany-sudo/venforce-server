@@ -237,6 +237,12 @@
   margin-top: 2px;
 }
 
+/* Origem da foto padrão (perfil da conta Mercado Livre). */
+.vf-page-clientes .vf-cli-imagem-origem {
+  font-size: var(--vf-fs-xs);
+  color: var(--vf-text-muted);
+}
+
 /* Ação textual discreta (Adicionar/Trocar/Remover imagem). */
 .vf-page-clientes .vf-cli-link {
   appearance: none;
