@@ -220,7 +220,7 @@ async function registrarPausa(db, { ateMs, agoraMs }) {
 // ── planejamento (puro) ──────────────────────────────────────────────────────────────────────
 const dataDoPedido = (o) => Date.parse(o?.date_closed || o?.date_created || "") || null;
 
-// Para cada pedido: o que reaproveitar e o que falta. Retorna a fila (mais antigo primeiro) e as evidências prontas.
+// Para cada pedido: o que reaproveitar e o que falta. Retorna a fila (mais recente primeiro) e as evidências prontas.
 function planejar({ orders, anteriores, sentinel, agoraMs, cfg }) {
   const prontas = new Map();
   const fila = [];
@@ -244,7 +244,10 @@ function planejar({ orders, anteriores, sentinel, agoraMs, cfg }) {
     if (billingVisto || descontos) prontas.set(id, reg); // parcial: melhor que nada (o conciliador diz o que falta)
     if (maduro) fila.push({ id, order, reg, precisaBilling, precisaDescontos: !descontos, dt });
   }
-  fila.sort((a, b) => a.dt - b.dt || (a.id < b.id ? -1 : 1));
+  // MAIS RECENTE primeiro (lição do Sentinel S1.5: mais antigo primeiro esgota o orçamento no acumulado e o
+  // pedido novo nunca é conciliado). O acumulado fica NAO_VERIFICADO e é coberto com o orçamento que sobrar.
+  // Dentro da mesma data, quem só precisa do Billing (descontos já em mãos, custo ~0) vem antes.
+  fila.sort((a, b) => b.dt - a.dt || (a.precisaDescontos === b.precisaDescontos ? 0 : a.precisaDescontos ? 1 : -1) || (a.id < b.id ? -1 : 1));
   return { prontas, fila };
 }
 

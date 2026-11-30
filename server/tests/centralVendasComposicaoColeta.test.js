@@ -236,3 +236,13 @@ test("compactar o Billing não muda a conclusão: cru × compacto ⇒ composiç�
     assert.deepEqual(b, a, `pedido ${o.id}`);
   }
 });
+
+test("fila: mais recente primeiro — com orçamento curto, o pedido novo é coletado e o antigo fica para depois", async () => {
+  const ch = [];
+  const antigo = pedido("1801", { date_closed: "2026-11-02T10:00:00Z" });
+  const novo = pedido("1802", { date_closed: "2026-11-29T10:00:00Z" });
+  const r = await coletar({ db: dbFalso(), env: { ...ENV, CENTRAL_VENDAS_COMPOSICAO_COLETA_MAX_CHAMADAS: "2" }, orders: [antigo, novo],
+    mlFetchBase: mlFalso([["/billing", billingDe("1801", "1802")], ["/orders/", { ok: true, status: 200, data: descontosResp }]], ch) });
+  assert.ok(r.evidenciasPorPedido.has("1802"));
+  assert.equal(r.evidenciasPorPedido.has("1801"), false);
+});
