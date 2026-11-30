@@ -118,6 +118,9 @@
   letter-spacing: 0.02em;
   transition: opacity var(--vf-duration) var(--vf-ease), transform var(--vf-duration) var(--vf-ease);
 }
+/* Expandida: só o nome "Venforce", sem o quadrado "VF" ao lado. O "VF" fica
+   apenas no rail, onde o nome some e o logo ficaria vazio sem ele. */
+.vf-shell__sidebar:not(.is-rail) .vf-shell__brand-mark { display: none; }
 .vf-shell__brand-text {
   font-size: var(--vf-fs-md);
   color: var(--vf-text);
@@ -331,7 +334,46 @@
 .vf-ctx-selector.is-open .vf-ctx-selector__chevron { transform: rotate(180deg); }
 
 /* Itens da lista de clientes com avatar. */
-.vf-menu__item--cliente { flex-wrap: nowrap; gap: var(--vf-sp-2); }
+.vf-menu__item--cliente,
+.vf-menu__item--operacao { flex-wrap: nowrap; gap: var(--vf-sp-2); }
+
+/* ── Logo da plataforma da operação (Mercado Livre, Shopee…) ─────────────
+   Tile neutro com o SVG oficial; o estado da conexão é um selo no canto
+   (.vf-status reaproveitado: ● ok, ◇ alerta, ○ sem dado). */
+.vf-op-logo {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--vf-radius-sm);
+  background: #fff; /* os logos foram feitos para fundo claro, inclusive no modo escuro */
+  box-shadow: inset 0 0 0 1px var(--vf-border);
+}
+.vf-op-logo img { width: 22px; height: 22px; object-fit: contain; }
+.vf-op-logo__ini { font-family: var(--vf-font-display); font-weight: var(--vf-fw-bold); font-size: var(--vf-fs-xs); color: #1b1d28; }
+.vf-op-logo__status {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 13px;
+  height: 13px;
+  gap: 0;
+  border-radius: 50%;
+  background: var(--vf-surface);
+}
+.vf-op-logo__status::before { width: 7px; height: 7px; }
+.vf-menu__item--operacao .vf-op-logo { width: 28px; height: 28px; }
+.vf-menu__item--operacao .vf-op-logo img { width: 20px; height: 20px; }
+
+/* Gatilho de Operação: rótulo em cima; logo | nome + ID | seta embaixo. */
+.vf-ctx-selector--operacao { column-gap: var(--vf-sp-2); }
+.vf-ctx-selector--operacao .vf-ctx-selector__body { flex: 1 1 0; }
+.vf-ctx-selector--operacao .vf-ctx-selector__value { display: block; font-weight: var(--vf-fw-semibold); }
+.vf-ctx-selector--operacao .vf-ctx-selector__sub { flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vf-menu__text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .vf-menu__name { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .vf-menu__text small { flex: 0 0 auto; overflow: hidden; text-overflow: ellipsis; }

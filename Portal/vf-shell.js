@@ -286,6 +286,12 @@ export function gruposNavPara(role) {
 }
 
 export const MARKETPLACE_LABEL = { meli: "Mercado Livre", shopee: "Shopee", tiktok: "TikTok Shop" };
+// Logos oficiais (os mesmos de Clientes e Bases) usados no seletor de operação.
+export const MARKETPLACE_ICON = {
+  meli: "assets/marketplaces/mercado-livre.svg",
+  shopee: "assets/marketplaces/shopee.svg",
+  tiktok: "assets/marketplaces/tiktok-shop.svg",
+};
 
 /* ── linkParams — recuperação de navegação (VENFORCE_AUDITORIA_FORENSE_
    RECUPERACAO_TELAS.md) ─────────────────────────────────────────────────
@@ -584,6 +590,22 @@ export function createVfShell(options = {}) {
     return (
       `<span class="vf-shell-avatar${src ? " has-img" : ""}${extra}" data-ini="${ini}" aria-hidden="true">` +
       (src ? `<img src="${fmt.escapeHTML(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : "") +
+      "</span>"
+    );
+  }
+
+  // Logo da plataforma da operação com o estado da conexão como selo no canto.
+  // O selo reaproveita .vf-status: mesma forma por estado (● ◇ ○) e o rótulo
+  // fica para leitor de tela — o estado nunca depende só da cor.
+  function logoOperacao(marketplace, st) {
+    const src = MARKETPLACE_ICON[marketplace];
+    const nome = MARKETPLACE_LABEL[marketplace] || marketplace || "";
+    return (
+      `<span class="vf-op-logo" title="${fmt.escapeHTML(nome)}">` +
+      (src
+        ? `<img src="${src}" alt="" decoding="async">`
+        : `<span class="vf-op-logo__ini" aria-hidden="true">${fmt.escapeHTML(nome.charAt(0) || "?")}</span>`) +
+      `<span class="vf-status is-${st.tone} vf-op-logo__status"><span class="vf-visually-hidden">${fmt.escapeHTML(st.label)}</span></span>` +
       "</span>"
     );
   }
@@ -1058,15 +1080,16 @@ export function createVfShell(options = {}) {
       // ainda não existe — não inventamos um (§ "regra visual do ID"). Com
       // grant, mostra normalmente (comportamento de antes, inalterado).
       const semGrant = meta.status.code === "sem_grant";
+      btnO.classList.add("vf-ctx-selector--operacao");
       btnO.innerHTML =
         rotuloOperacao +
-        `<span class="vf-ctx-selector__value"><span class="vf-status is-${meta.status.tone}">` +
-        '<span aria-hidden="true"></span></span>' +
-        fmt.escapeHTML(meta.nome) +
-        '</span><span aria-hidden="true">▾</span>' +
+        logoOperacao(meta.marketplace, meta.status) +
+        '<span class="vf-ctx-selector__body">' +
+        `<span class="vf-ctx-selector__value">${fmt.escapeHTML(meta.nome)}</span>` +
         (semGrant
           ? `<small class="vf-ctx-selector__sub">${fmt.escapeHTML(meta.status.label)}</small>`
-          : `<small class="vf-ctx-selector__sub">${fmt.escapeHTML(meta.externalAccountLabel)}</small>`);
+          : `<small class="vf-ctx-selector__sub">${fmt.escapeHTML(meta.externalAccountLabel)}</small>`) +
+        '</span><span class="vf-ctx-selector__chevron" aria-hidden="true">▾</span>';
       btnO.disabled = contas.length === 1; // 1 ativa: nada a escolher (precedente fechamentos-api.js:820)
     } else {
       btnO.innerHTML = rotuloOperacao + '<span class="vf-ctx-selector__value is-empty">Selecione a operação…</span><span aria-hidden="true">▾</span>';
@@ -1153,7 +1176,7 @@ export function createVfShell(options = {}) {
     contas.forEach((c) => {
       const st = statusOperacao(c);
       const inativa = c.ativo === false;
-      const it = el("button", "vf-menu__item" + (inativa ? " is-disabled" : ""));
+      const it = el("button", "vf-menu__item vf-menu__item--operacao" + (inativa ? " is-disabled" : ""));
       it.type = "button";
       it.setAttribute("role", "option");
       const sel = atual && atual.clienteContaId === c.id;
@@ -1164,14 +1187,14 @@ export function createVfShell(options = {}) {
       // inventado (mesma regra aplicada ao gatilho fechado, blocoContexto()).
       const semGrant = st.code === "sem_grant";
       it.innerHTML =
-        `<span class="vf-status is-${st.tone}"><span aria-hidden="true"></span>` +
-        `<span class="vf-visually-hidden">${fmt.escapeHTML(st.label)}</span></span>` +
-        fmt.escapeHTML(c.nome) +
-        (inativa ? " (inativa)" : "") +
-        (sel ? ' <span class="vf-menu__check" aria-hidden="true">✓</span>' : "") +
+        logoOperacao(c.marketplace, st) +
+        '<span class="vf-menu__text">' +
+        `<span class="vf-menu__name">${fmt.escapeHTML(c.nome)}${inativa ? " (inativa)" : ""}</span>` +
         (semGrant
           ? `<small>${fmt.escapeHTML(st.label)}</small>`
-          : `<small>${fmt.escapeHTML(rotuloExterno(c))} · ${fmt.escapeHTML(st.label)}</small>`);
+          : `<small>${fmt.escapeHTML(rotuloExterno(c))} · ${fmt.escapeHTML(st.label)}</small>`) +
+        "</span>" +
+        (sel ? ' <span class="vf-menu__check" aria-hidden="true">✓</span>' : "");
       if (!inativa) {
         it.addEventListener("click", () => {
           abrirDropdown(null);
