@@ -271,6 +271,7 @@ function defaultDeps() {
     adsDaJanelaHabilitado: (c) => adsJanela.isAdsDaJanelaHabilitado(c),
     fullNoturnoConfig: () => fullNoturno.configuracao(),
     contasComHistoricoFull: (db) => fullNoturno.contasComHistoricoFull(db),
+    ultimaConsultaFull: (db, p) => fullNoturno.ultimaConsultaFull(db, p),
     obterFullDoFechamento: (p) => require("../financeiroFullService").obterFullDoFechamento(p),
     gravarAdsDaJanela: adsJanela.gravarAdsDaJanela,
     reconstruirSnapshotMensal: adapter.reconstruirSnapshotMensal,
@@ -327,6 +328,7 @@ async function atualizarFullDoGrupo(grupo, rotulo, fullCtx, deps) {
     if (!r || !r.publicado) continue;
     const id = Number(r.clienteContaId);
     if (!(cfg.ids.has(id) || (cfg.todas && fullCtx.elegiveis?.has(id)))) continue;
+    if (fullCtx.selecionadas && !fullCtx.selecionadas.has(id)) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: fora do rodízio desta rodada (cache mais recente que o das selecionadas)`); continue; }
     if (!fullCtx.orcamento.tentar()) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: orçamento da rodada esgotado (${cfg.maxContas} contas)`); continue; }
     try {
       const resp = await comPrazo(deps.obterFullDoFechamento({ clienteSlugRaw: grupo.cliente.slug, clienteContaIdRaw: String(id), periodoRaw: grupo.competencia, atualizarRaw: "1" }),
@@ -633,6 +635,23 @@ async function executarRodada(opts, depsOverride = {}) {
   // configuração e um orçamento de contas para a rodada inteira.
   const fullCtx = { cfg: deps.fullNoturnoConfig(), orcamento: null, elegiveis: null };
   fullCtx.orcamento = fullNoturno.criarOrcamento(fullCtx.cfg);
+  // Rodízio: escolhe AGORA, entre as contas da rodada habilitadas para o Full,
+  // as `maxContas` com o cache mais antigo. Falha na leitura ⇒ ordem de chegada (como antes).
+  if (fullCtx.cfg.ligado && typeof deps.ultimaConsultaFull === "function") {
+    try {
+      if (fullCtx.cfg.todas) fullCtx.elegiveis = await deps.contasComHistoricoFull(deps.db);
+      const candidatos = [...new Set(unidadesPreparadas.filter(Boolean).map((u) => Number(u.conta.clienteContaId)))]
+        .filter((id) => fullCtx.cfg.ids.has(id) || (fullCtx.cfg.todas && fullCtx.elegiveis?.has(id)));
+      if (candidatos.length > fullCtx.cfg.maxContas) {
+        const ultima = await deps.ultimaConsultaFull(deps.db, { contaIds: candidatos, competencias: [...new Set(unidadesPreparadas.filter(Boolean).map((u) => u.periodo.competencia))] });
+        fullCtx.selecionadas = fullNoturno.selecionarRodizio(candidatos, ultima, fullCtx.cfg.maxContas);
+        deps.logger.log(`${LOG} full: rodízio ${fullCtx.selecionadas.size}/${candidatos.length} contas nesta rodada (mais desatualizadas primeiro): ${[...fullCtx.selecionadas].join(",")}`);
+      }
+    } catch (err) {
+      deps.logger.warn(`${LOG} full: rodízio indisponível (${resumirErro(err).message}) — ordem de chegada`);
+      fullCtx.selecionadas = null;
+    }
+  }
 
   async function fecharGrupoSePronto(grupo) {
     if (grupo.pendentes > 0) return;

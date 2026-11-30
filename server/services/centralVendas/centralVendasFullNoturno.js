@@ -14,6 +14,7 @@
 //     histórico de Full no cache do Financeiro nos últimos 3 meses)
 //   CENTRAL_VENDAS_FULL_NOTURNO_MAX_CONTAS (padrão 10) — teto por rodada: cada
 //     conta custa ~2–6 chamadas ao Billing, espaçadas de ~14 s pelo serviço.
+//     O teto é distribuído em rodízio (selecionarRodizio), não por ordem de chegada.
 // Falha (ML lento, 429, sem permissão) só fica no log: nunca afeta a
 // publicação dos pedidos, que já aconteceu antes.
 
@@ -44,10 +45,35 @@ async function contasComHistoricoFull(db) {
   return new Set(rows.map((r) => Number(r.cliente_conta_id)));
 }
 
+// Rodízio justo do teto por rodada: o teto (MAX_CONTAS) vai para as contas com
+// o Full MAIS DESATUALIZADO no mês da rodada (nunca consultado primeiro, depois
+// consultado_em mais antigo). A conta atualizada hoje vai para o fim da fila e
+// a que ficou de fora é a primeira amanhã: nenhuma fica desatualizada para sempre.
+async function ultimaConsultaFull(db, { contaIds, competencias }) {
+  const ids = [...new Set((contaIds || []).map(Number).filter(Number.isFinite))];
+  const comps = [...new Set((competencias || []).filter((c) => /^\d{4}-\d{2}$/.test(String(c))))];
+  const out = new Map();
+  if (!ids.length || !comps.length) return out;
+  const { rows } = await db.query(
+    `SELECT cliente_conta_id, min(consultado_em) AS em FROM financeiro_full_cache
+      WHERE cliente_conta_id = ANY($1::bigint[]) AND mes_ref = ANY($2::text[]) GROUP BY 1`,
+    [ids, comps]
+  ).catch((err) => (err?.code === "42P01" ? { rows: [] } : Promise.reject(err)));
+  for (const r of rows) out.set(Number(r.cliente_conta_id), r.em ? new Date(r.em).getTime() : null);
+  return out;
+}
+
+function selecionarRodizio(candidatos, ultima, max) {
+  const ids = [...new Set((candidatos || []).map(Number))];
+  const chave = (id) => (ultima.has(id) && ultima.get(id) !== null ? ultima.get(id) : -Infinity);
+  ids.sort((a, b) => chave(a) - chave(b) || a - b);
+  return new Set(ids.slice(0, Math.max(0, max)));
+}
+
 // Orçamento da rodada: contador compartilhado entre os grupos.
 function criarOrcamento(cfg) {
   let usadas = 0;
   return { tentar() { if (usadas >= cfg.maxContas) return false; usadas += 1; return true; }, get usadas() { return usadas; } };
 }
 
-module.exports = { ENV, ENV_CONTAS, ENV_MAX, configuracao, contasComHistoricoFull, criarOrcamento };
+module.exports = { ENV, ENV_CONTAS, ENV_MAX, configuracao, contasComHistoricoFull, criarOrcamento, ultimaConsultaFull, selecionarRodizio };
