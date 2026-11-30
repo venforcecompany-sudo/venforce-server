@@ -38,7 +38,7 @@ router.get("/", authMiddleware, requireAutomacoesAccess, async (req, res) => {
     const rows = await service.listarImagens(req.user || {});
     return res.json({
       ok: true,
-      imagens: rows.map((r) => ({ clienteId: Number(r.cliente_id), imagem: r.imagem, atualizadoEm: r.atualizado_em })),
+      imagens: rows.map((r) => ({ clienteId: Number(r.cliente_id), imagem: r.imagem, origem: r.origem || "manual", atualizadoEm: r.atualizado_em })),
     });
   } catch (err) {
     return erro(res, err);

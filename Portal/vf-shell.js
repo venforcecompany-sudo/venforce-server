@@ -33,6 +33,7 @@ import { loadUnificacaoAccess } from "./clientes-unificacao-access.js";
 const TOKEN_KEY = "vf-token";
 const USER_KEY = "vf-user";
 const COLLAPSE_KEY = "vf-sidebar-collapsed"; // preferência de UI (§9.2) — localStorage é correto AQUI
+const AVATARES_KEY = "vf-shell-avatares"; // cache da aba (sessionStorage) dos avatares de cliente
 
 /* ── Modelo de navegação (MASTER_SPEC §9.5) ──────────────────────────────
    30 links em 5 grupos incoerentes → 8 módulos contextuais + globais +
@@ -359,6 +360,14 @@ function safeLocalStorage() {
   }
 }
 
+function safeSessionStorage() {
+  try {
+    return typeof sessionStorage !== "undefined" ? sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 /* ── Adaptador padrão de API (real) para vf-context.init({ api }) ────────
    C1 (maratona Pessoa 1) — a carteira do shell passa a vir de
    GET /me/context (server/routes/meRoutes.js + services/meService.js), a
@@ -495,6 +504,63 @@ export function createVfShell(options = {}) {
   }
   let ultimoAnuncio = null;
 
+  /* ── Avatar do cliente ────────────────────────────────────────────────────
+     Mesma fonte de Clientes e Contas (GET /cliente-imagens): imagem própria
+     ou, sem ela, a foto de perfil da conta Mercado Livre. Só identificação
+     visual — sem imagem (ou sem acesso à rota) ficam as iniciais. A última
+     lista fica no sessionStorage para a próxima página já nascer com a foto,
+     sem piscar as iniciais enquanto a rota responde. */
+  const carregarAvatares = typeof options.carregarAvatares === "function" ? options.carregarAvatares : null;
+  const sessao = options.sessionStorage !== undefined ? options.sessionStorage : safeSessionStorage();
+  const avatares = new Map(); // clienteId -> src
+  function aplicarAvatares(lista) {
+    avatares.clear();
+    (Array.isArray(lista) ? lista : []).forEach((i) => {
+      if (i && i.clienteId && typeof i.imagem === "string" && /^(https:|data:image\/)/.test(i.imagem)) {
+        avatares.set(Number(i.clienteId), i.imagem);
+      }
+    });
+  }
+  if (carregarAvatares) {
+    try {
+      const salvo = sessao ? sessao.getItem(AVATARES_KEY) : null;
+      if (salvo) aplicarAvatares(JSON.parse(salvo));
+    } catch {
+      /* cache inválido — a rota repõe */
+    }
+  }
+  function recarregarAvatares() {
+    if (!carregarAvatares) return;
+    Promise.resolve()
+      .then(() => carregarAvatares())
+      .then((data) => {
+        const lista = (data && data.imagens) || [];
+        aplicarAvatares(lista);
+        try {
+          sessao && sessao.setItem(AVATARES_KEY, JSON.stringify(lista.map((i) => ({ clienteId: i.clienteId, imagem: i.imagem }))));
+        } catch {
+          /* cota cheia — segue só em memória */
+        }
+        // Com a lista de clientes aberta, não redesenha (perderia a busca
+        // digitada); as fotos entram no próximo render.
+        if (dropdownAberto !== "cliente") render(ctxStore.getSnapshot());
+      })
+      .catch(() => {
+        /* sem acesso ou rota fora: ficam as iniciais */
+      });
+  }
+  // Iniciais via data-ini + ::before (CSS): o avatar não entra no textContent
+  // do item/gatilho — leitores de tela e buscas por nome seguem só com o nome.
+  function avatarCliente(c, extra = "") {
+    const src = c && c.id != null ? avatares.get(Number(c.id)) : null;
+    const ini = fmt.escapeHTML(c ? fmt.iniciais(c.nome) : "?");
+    return (
+      `<span class="vf-shell-avatar${src ? " has-img" : ""}${extra}" data-ini="${ini}" aria-hidden="true">` +
+      (src ? `<img src="${fmt.escapeHTML(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : "") +
+      "</span>"
+    );
+  }
+
   let dropdownAberto = null; // "cliente" | "operacao" | null
   let colapsada = false;
   try {
@@ -513,6 +579,7 @@ export function createVfShell(options = {}) {
     try {
       storage && storage.removeItem(TOKEN_KEY);
       storage && storage.removeItem(USER_KEY);
+      sessao && sessao.removeItem(AVATARES_KEY);
     } catch {
       /* ignora — o redirect ainda acontece */
     }
@@ -662,10 +729,13 @@ export function createVfShell(options = {}) {
     // superior (contextoNaBarra), então o atalho não faz falta ali.
     if (colapsada && !contextoNaBarra()) {
       const clienteAtual = ctxStore.getClienteAtual();
-      const mini = el("button", "vf-shell__context-mini" + (meta ? ` is-${meta.status.tone}` : ""));
+      const fotoMini = clienteAtual && avatares.has(Number(clienteAtual.id));
+      const mini = el("button", "vf-shell__context-mini" + (meta ? ` is-${meta.status.tone}` : "") + (fotoMini ? " has-img" : ""));
       mini.type = "button";
       mini.innerHTML =
-        `<span class="vf-shell__context-mini-initials">${fmt.escapeHTML(clienteAtual ? fmt.iniciais(clienteAtual.nome) : "?")}</span>` +
+        (fotoMini
+          ? avatarCliente(clienteAtual, " vf-shell-avatar--mini")
+          : `<span class="vf-shell__context-mini-initials">${fmt.escapeHTML(clienteAtual ? fmt.iniciais(clienteAtual.nome) : "?")}</span>`) +
         '<span class="vf-shell__context-mini-dot" aria-hidden="true"></span>';
       const rotuloMini = clienteAtual
         ? `${clienteAtual.nome}${meta ? " · " + meta.nome : ""} — trocar`
@@ -907,7 +977,7 @@ export function createVfShell(options = {}) {
     // continua sendo filho DIRETO de `.vf-shell__context` — nenhuma div
     // nova entra entre os dois, então o modo `contextbar` (§19.1, Bug B já
     // corrigido) não muda de comportamento: só o conteúdo do botão mudou.
-    const btnC = el("button", "vf-ctx-selector" + (dropdownAberto === "cliente" ? " is-open" : ""));
+    const btnC = el("button", "vf-ctx-selector vf-ctx-selector--cliente" + (dropdownAberto === "cliente" ? " is-open" : ""));
     btnC.type = "button";
     btnC.id = "vf-cliente-trigger";
     btnC.setAttribute("aria-haspopup", "listbox");
@@ -917,11 +987,23 @@ export function createVfShell(options = {}) {
       btnC.innerHTML = rotuloCliente + '<span class="vf-skeleton vf-skeleton--row" style="width:100%;height:14px"></span>';
       btnC.disabled = true;
     } else {
+      // Card do cliente: avatar à esquerda, rótulo/nome/operações empilhados
+      // no meio, seta à direita. Ao lado do avatar não cabe o selo "contexto
+      // ativo" na linha do rótulo — ele desce para a linha de baixo.
+      const nOps = cliente && typeof cliente.contasAtivas === "number" ? cliente.contasAtivas : null;
+      const meta = [];
+      if (nOps != null) meta.push(`${nOps} operaç${nOps === 1 ? "ão" : "ões"}`);
+      if (escopoPagina === "global") meta.push('<span class="vf-shell__context-flag">contexto ativo</span>');
       btnC.innerHTML =
-        rotuloCliente +
+        avatarCliente(cliente, cliente ? "" : " is-vazio") +
+        '<span class="vf-ctx-selector__body">' +
+        '<span class="vf-ctx-selector__label">Cliente atual</span>' +
         `<span class="vf-ctx-selector__value${cliente ? "" : " is-empty"}">` +
         fmt.escapeHTML(cliente ? cliente.nome : "Selecione um cliente") +
-        '</span><span aria-hidden="true">▾</span>';
+        "</span>" +
+        (meta.length ? `<small class="vf-ctx-selector__meta">${meta.join(" · ")}</small>` : "") +
+        '</span><span class="vf-ctx-selector__chevron" aria-hidden="true">▾</span>';
+      if (cliente) btnC.title = cliente.nome;
     }
     btnC.addEventListener("click", () => abrirDropdown(dropdownAberto === "cliente" ? null : "cliente"));
     bloco.appendChild(btnC);
@@ -1008,7 +1090,7 @@ export function createVfShell(options = {}) {
 
     const atual = ctxStore.getContext();
     lista.forEach((c) => {
-      const it = el("button", "vf-menu__item");
+      const it = el("button", "vf-menu__item vf-menu__item--cliente");
       it.type = "button";
       it.setAttribute("role", "option");
       it.dataset.busca = `${c.nome} ${c.slug}`;
@@ -1016,9 +1098,12 @@ export function createVfShell(options = {}) {
       it.setAttribute("aria-selected", selecionado ? "true" : "false");
       const subOperacoes = typeof c.contasAtivas === "number" ? ` · ${c.contasAtivas} operaç${c.contasAtivas === 1 ? "ão" : "ões"}` : "";
       it.innerHTML =
-        fmt.escapeHTML(c.nome) +
-        (selecionado ? ' <span class="vf-menu__check" aria-hidden="true">✓</span>' : "") +
-        `<small>${fmt.escapeHTML(c.slug)}${subOperacoes}</small>`;
+        avatarCliente(c, " vf-shell-avatar--sm") +
+        '<span class="vf-menu__text">' +
+        `<span class="vf-menu__name">${fmt.escapeHTML(c.nome)}</span>` +
+        `<small>${fmt.escapeHTML(c.slug)}${subOperacoes}</small>` +
+        "</span>" +
+        (selecionado ? ' <span class="vf-menu__check" aria-hidden="true">✓</span>' : "");
       it.addEventListener("click", () => {
         abrirDropdown(null);
         ctxStore.setCliente(c.slug); // I1 — zera conta, revalida cardinalidade
@@ -1217,7 +1302,31 @@ export function createVfShell(options = {}) {
     });
   }
 
+  // Foto que não carrega (URL do ML expirada, offline): volta às iniciais.
+  // `error` não borbulha — captura no documento (o bloco de contexto pode
+  // estar na contextbar, fora de `host`).
+  if (doc && typeof doc.addEventListener === "function") {
+    doc.addEventListener(
+      "error",
+      (e) => {
+        const img = e.target;
+        if (!img || img.tagName !== "IMG" || !img.parentElement || !img.parentElement.classList.contains("vf-shell-avatar")) return;
+        const span = img.parentElement;
+        span.classList.remove("has-img");
+        span.removeChild(img);
+        const mini = span.closest && span.closest(".vf-shell__context-mini");
+        if (mini) mini.classList.remove("has-img");
+      },
+      true
+    );
+  }
+  // Clientes e Contas avisa quando uma imagem é trocada/removida.
+  if (win && typeof win.addEventListener === "function") {
+    win.addEventListener("vf:cliente-imagens-alteradas", recarregarAvatares);
+  }
+
   const unsubscribe = ctxStore.subscribe((snap) => render(snap));
+  recarregarAvatares();
 
   return {
     setUnificacaoUiEnabled(value) {
@@ -1297,7 +1406,7 @@ function bootProduction() {
   loadDebugClientIfSafe();
   const scope = document.body ? document.body.dataset.vfScope || "global" : "global";
 
-  const shell = createVfShell({ getUser: readUser });
+  const shell = createVfShell({ getUser: readUser, carregarAvatares: () => vfApi.get("/cliente-imagens") });
   if (!shell) return null; // abortou: .vf-sidebar já presente (layout.js)
 
   vfContext.init({ api: createProductionContextApi(vfApi), user, scope });

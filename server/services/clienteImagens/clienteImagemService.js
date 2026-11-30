@@ -17,6 +17,7 @@ const pool = require("../../config/database");
 // Referência ao módulo (não desestruturada): a regra de carteira é resolvida
 // na hora da chamada — mesma fonte que GET /me/portfolio.
 const authz = require("../squads/authorizationService");
+const mlFotoService = require("./mlFotoService");
 
 // Miniatura 256×256 em WebP/PNG fica em poucas dezenas de KB. O teto é folga
 // para PNG com transparência — e impede usar a rota como depósito de arquivo.
@@ -74,22 +75,47 @@ function ensureTabela(db = pool) {
 
 // Admin: todas as imagens (a tela do admin lista inclusive clientes inativos).
 // Demais: só os clientes da carteira (mesma regra de GET /me/portfolio).
-async function listarImagens(user = {}, db = pool) {
+//
+// Cliente sem imagem própria cai na foto de perfil da conta Mercado Livre
+// (mlFotoService) — origem "mercado_livre", imagem = URL da CDN do ML. A
+// imagem manual sempre vence. Contas sem foto registrada (ou com registro
+// velho) são revalidadas em segundo plano; a resposta não espera o ML.
+async function listarImagens(user = {}, db = pool, deps = {}) {
+  const fotosMl = deps.mlFotoService || mlFotoService;
   await ensureTabela(db);
+  let ids;
+  let manuais;
   if (authz.ehAdmin(user)) {
-    const { rows } = await db.query(
+    ({ rows: manuais } = await db.query(
       "SELECT cliente_id, imagem, atualizado_em FROM cliente_imagens ORDER BY cliente_id"
-    );
-    return rows;
+    ));
+    ids = (await db.query("SELECT id FROM clientes")).rows.map((r) => Number(r.id));
+  } else {
+    const carteira = await authz.resolvePortfolioClientes(user, db);
+    ids = carteira.map((c) => Number(c.id)).filter(Number.isInteger);
+    if (!ids.length) return [];
+    ({ rows: manuais } = await db.query(
+      "SELECT cliente_id, imagem, atualizado_em FROM cliente_imagens WHERE cliente_id = ANY($1::int[]) ORDER BY cliente_id",
+      [ids]
+    ));
   }
-  const carteira = await authz.resolvePortfolioClientes(user, db);
-  const ids = carteira.map((c) => Number(c.id)).filter(Number.isInteger);
-  if (!ids.length) return [];
-  const { rows } = await db.query(
-    "SELECT cliente_id, imagem, atualizado_em FROM cliente_imagens WHERE cliente_id = ANY($1::int[]) ORDER BY cliente_id",
-    [ids]
-  );
-  return rows;
+
+  const resultado = manuais.map((r) => ({ ...r, origem: "manual" }));
+  const comManual = new Set(manuais.map((r) => Number(r.cliente_id)));
+  const semManual = ids.filter((id) => !comManual.has(id));
+  if (semManual.length) {
+    try {
+      const mapa = await fotosMl.fotosMlPorCliente(semManual, db);
+      for (const [clienteId, foto] of mapa) {
+        resultado.push({ cliente_id: clienteId, imagem: foto.url, atualizado_em: foto.verificadoEm, origem: "mercado_livre" });
+      }
+      fotosMl.revalidarEmSegundoPlano(semManual);
+    } catch (err) {
+      // Só avatar: sem a foto do ML, a tela segue com as siglas.
+      console.error("[cliente-imagens] foto do ML indisponível:", err.message);
+    }
+  }
+  return resultado.sort((a, b) => Number(a.cliente_id) - Number(b.cliente_id));
 }
 
 async function salvarImagem(clienteId, dataUrl, userId, db = pool) {
