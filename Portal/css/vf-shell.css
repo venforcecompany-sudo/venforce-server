@@ -238,6 +238,17 @@
   overflow-y: auto;
   box-shadow: var(--vf-shadow-popover); /* sombra é resposta a estado, nunca repouso */
 }
+/* Na sidebar o menu SOBREPÕE o que vem abaixo (card de Operação, navegação)
+   em vez de empurrar tudo para baixo. Sem `top`: em fluxo de bloco a
+   posição estática é logo abaixo do gatilho — e o containing block é o
+   .vf-shell__context (sticky). Na contextbar (≤1200px) vale a regra própria
+   de lá, com top/left explícitos (Bug B). */
+.vf-shell__sidebar .vf-shell__dropdown {
+  position: absolute;
+  left: var(--vf-sp-4);
+  right: var(--vf-sp-4);
+  z-index: 20;
+}
 .vf-shell__dropdown-search { padding: var(--vf-sp-2); border-bottom: 1px solid var(--vf-border); }
 .vf-shell__dropdown-search .vf-input { width: 100%; }
 
