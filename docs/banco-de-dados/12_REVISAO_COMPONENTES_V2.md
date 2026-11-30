@@ -410,3 +410,53 @@ Manter `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED=false` (ausente = ligada).
 **Virada de mês (não confundir com falha de reuso):**
 - 01/12, 03:00: o período é só nov completo (01–30). O reuso compara com o import de 01–29 e grava só os pedidos de 30/11 e os alterados;
 - 02/12 a 05/12: entra a competência 2026-12. É o primeiro import do mês, sem manifesto anterior, e grava todos os pedidos de dezembro. Isso é esperado. O reuso de dezembro aparece a partir do segundo dia.
+
+**Ads e Full na janela, 14:55 BRT (env de 30/11: `ADS_JANELA` 21,41,248 e `FULL_NOTURNO` 41,248):**
+- **Ads:** `adsDaJanela` foi gravado nos runs 3797–3799 com a janela do run (01–29/11) e os mesmos valores do Financeiro;
+- **Full 248:** R$ 151,65. A soma do `porDia` é igual ao total do mês e à soma dos grupos; o valor está provisório (`definitivo=false`);
+- **Full 41:** o cache tem R$ 2,01, com `porDia` fechando no total. A atualização noturna recebeu 429 (embrulhado em 400) no `/monthly/periods`. Desde então, o Full respeita e registra a pausa global `billing_429`.
+
+## 14. Critérios objetivos de expansão do sync noturno (do piloto para a carteira)
+
+**Medido no piloto (30/11):**
+- **armazenamento:** ~2,55 KB por pedido em linhas próprias (pedido + itens + componentes, sem índices), igual nas 3 contas (21: 2,59; 41: 2,53; 248: 2,54);
+- **reuso:** com ele, a noite grava só os pedidos novos e os alterados (41: 2 de 257, em 5 s);
+- **duração:** ~30 ms por pedido, dominado pelo frete (Shipments). As 3 contas levaram 61 s.
+
+**Projeção para a carteira** (72 contas e 54.297 pedidos em out/2026; maior conta 3.501, mediana 339):
+- **sem reuso:** o mês inteiro é regravado toda noite, ~138 MB por noite no fim do mês (a causa do crescimento de nov);
+- **com reuso:** ~1.750 pedidos novos por dia + alterados ⇒ ~5–7 MB por noite, mais os índices. São ~150–200 MB por mês de crescimento real, e o banco tem ~4,6 GB livres;
+- **duração:** ~27 min por noite com concorrência 1 (a leitura do ML não muda com o reuso: o frete é relido). Cabe na janela que começa às 03:00.
+
+**Fases:**
+
+| fase | contas | volume (out) |
+|---|---|---|
+| G0 | 21, 41, 248 (piloto) | 1.982 pedidos (01–29/11) |
+| G1 | as 8 maiores: 98, 31, 81, 25, 66, 30, 35, 16 | 22.641 (42%) |
+| G2 | `*` (carteira) | 54.297 |
+
+A expansão de G0 para G1 e de G1 para G2 pede a autorização do usuário. O que se exige é evidência, não espera: com os critérios atendidos, avança-se no dia seguinte.
+
+**Critérios para avançar de fase (todos, nas contas da fase):**
+1. **Estabilidade:** 2 noites seguidas com todos os runs `completed` (0 `failed`, 0 `partial` sem causa conhecida), e uma delas mudando de competência. Para G0: 01/12 (nov completo) e 02/12 (primeiro import de dezembro).
+2. **Paridade:** C1 e C2 exatos (SQL do §12) em todos os imports publicados da fase.
+3. **Reuso:** numa noite sem troca de competência, linhas próprias gravadas ≤ novos + alterados (`diff`), vinculados ≥ 90% dos pedidos do import anterior e `removidos` = 0, ou explicados por cancelamento.
+4. **Armazenamento:** crescimento da noite ≤ 2 × (pedidos gravados × 2,6 KB) e banco com mais de 3 GB livres.
+5. **Banco e API:**
+   - sem crash-recovery do PG (`stats_reset` inalterado);
+   - pool sem `waiting` no boot;
+   - nenhum pico de 5xx;
+   - pausa `billing_429` registrada pela Central no máximo uma vez, e recuperada na noite seguinte.
+6. **Duração:** cada unidade em menos de 10 min e a rodada em menos de 45 min.
+
+**Rollback por fase:**
+- voltar `CENTRAL_VENDAS_NOTURNO_CONTAS` à lista anterior, ou desligar `CENTRAL_VENDAS_NOTURNO_ENABLED`;
+- `CENTRAL_VENDAS_SYNC_REUSO_PEDIDOS=false` volta a regravar o mês sem perder nada: os leitores entendem vínculo e linha própria.
+
+Nenhum dado histórico é apagado.
+
+**Componentes compactos (P7, depois do reuso comprovado nas 3 contas e do backup confirmado):** migration 20261126 (só cria 2 tabelas vazias; `lock_timeout` de 5 s), e em seguida `CENTRAL_VENDAS_COMPONENTES_COMPACTOS=true` com `_CONTAS=41`. A validação mede:
+- **paridade:** Σ por tipo relida dos arrays = `totaisPorTipo`;
+- **armazenamento:** bytes por pedido, formato antigo × compacto;
+- **desempenho:** `totalMs` do log de leitura da Central, antes e depois, para a conta 41.
