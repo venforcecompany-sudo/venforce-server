@@ -87,9 +87,9 @@ body { font-size: 15px; letter-spacing: -0.006em; }
    --------------------------------------------------------------------------- */
 .vf-sidebar {
   width: 248px;
-  background: linear-gradient(180deg, #ffffff 0%, #fcfcfe 100%);
+  background: linear-gradient(180deg, var(--vf-surface) 0%, var(--vf-surface-2) 100%);
   border-right: 1px solid var(--vf-border);
-  box-shadow: 1px 0 0 rgba(18, 22, 45, 0.02);
+  box-shadow: var(--vf-shadow-xs);
 }
 .vf-main-with-sidebar { margin-left: 248px; }
 
@@ -126,7 +126,7 @@ body { font-size: 15px; letter-spacing: -0.006em; }
    --------------------------------------------------------------------------- */
 .vf-app-topbar {
   height: 48px;
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--legacy-glass-82);
   backdrop-filter: saturate(180%) blur(8px);
   -webkit-backdrop-filter: saturate(180%) blur(8px);
   border-bottom: 1px solid var(--vf-border);
@@ -445,10 +445,10 @@ body { font-size: 15px; letter-spacing: -0.006em; }
   animation: fadeUp 0.45s ease-out both;
 }
 .vf-banner svg { flex-shrink: 0; width: 20px; height: 20px; }
-.vf-banner.is-warning { background: var(--vf-warning-bg); border-color: rgba(var(--vf-warning-rgb), 0.25); color: #7a4100; }
-.vf-banner.is-danger  { background: var(--vf-danger-bg);  border-color: rgba(var(--vf-danger-rgb), 0.25);  color: #8c1d1d; }
-.vf-banner.is-info    { background: var(--vf-info-bg);    border-color: rgba(var(--vf-info-rgb), 0.22);    color: #154a92; }
-.vf-banner.is-success { background: var(--vf-success-bg); border-color: rgba(var(--vf-success-rgb), 0.22); color: #0a5638; }
+.vf-banner.is-warning { background: var(--vf-warning-bg); border-color: rgba(var(--vf-warning-rgb), 0.25); color: var(--vf-warning-strong); }
+.vf-banner.is-danger  { background: var(--vf-danger-bg);  border-color: rgba(var(--vf-danger-rgb), 0.25);  color: var(--vf-danger-strong); }
+.vf-banner.is-info    { background: var(--vf-info-bg);    border-color: rgba(var(--vf-info-rgb), 0.22);    color: var(--vf-info-strong); }
+.vf-banner.is-success { background: var(--vf-success-bg); border-color: rgba(var(--vf-success-rgb), 0.22); color: var(--vf-success-strong); }
 .vf-banner__action { margin-left: auto; }
 
 /* ---------------------------------------------------------------------------
@@ -505,7 +505,7 @@ body { font-size: 15px; letter-spacing: -0.006em; }
   color: #fff;
   background: var(--vf-primary);
   background-image: linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0) 55%);
-  box-shadow: 0 1px 2px rgba(18,22,45,0.1), 0 6px 16px -6px rgba(var(--vf-primary-rgb), 0.5);
+  box-shadow: var(--vf-shadow-xs), 0 6px 16px -6px rgba(var(--vf-primary-rgb), 0.5);
 }
 .vf-btn--primary:hover { background-color: var(--vf-primary-hover); transform: translateY(-1px); }
 
@@ -654,7 +654,7 @@ body { font-size: 15px; letter-spacing: -0.006em; }
    16. LOADING / SKELETON
    --------------------------------------------------------------------------- */
 .vf-skel {
-  background: linear-gradient(90deg, var(--vf-bg-2) 25%, #f3f4f9 37%, var(--vf-bg-2) 63%);
+  background: linear-gradient(90deg, var(--vf-bg-2) 25%, var(--vf-surface-hover) 37%, var(--vf-bg-2) 63%);
   background-size: 400% 100%;
   border-radius: 7px;
   animation: vfShimmer 1.4s ease infinite;
@@ -741,4 +741,10 @@ body { font-size: 15px; letter-spacing: -0.006em; }
 
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important; }
+}
+
+/* Glass follows the surface palette while retaining transparency in light mode. */
+:root { --legacy-glass-82: rgba(255,255,255,0.82); }
+@media screen {
+  :root[data-theme="dark"] { --legacy-glass-82: rgba(25,27,36,0.82); }
 }

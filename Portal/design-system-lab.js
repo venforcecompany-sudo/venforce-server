@@ -95,20 +95,36 @@
     document.body.style.setProperty(name, value);
   }
 
+  function applyPalette() {
+    const names = ["primary", "primary-hover", "primary-active", "primary-strong",
+      "primary-soft", "primary-soft-hover", "primary-border", "primary-rgb"];
+    // The default palette must inherit the active theme, including print colors.
+    if (settings.primary.toLowerCase() === DEFAULTS.primary) {
+      names.forEach((name) => document.body.style.removeProperty(`--vf-${name}`));
+      return;
+    }
+
+    const dark = document.documentElement.dataset.theme === "dark" && window.matchMedia("screen").matches;
+    const theme = getComputedStyle(document.documentElement);
+    const paper = dark ? theme.getPropertyValue("--vf-bg").trim() : "#ffffff";
+    const ink = dark ? theme.getPropertyValue("--vf-text").trim() : "#000000";
+    const primaryRgb = hexToRgb(settings.primary);
+    setToken("--vf-primary", settings.primary);
+    setToken("--vf-primary-hover", mix(settings.primary, ink, 0.15));
+    setToken("--vf-primary-active", mix(settings.primary, "#000000", 0.29));
+    setToken("--vf-primary-strong", mix(settings.primary, ink, dark ? 0.75 : 0.22));
+    setToken("--vf-primary-soft", mix(settings.primary, paper, dark ? 0.85 : 0.92));
+    setToken("--vf-primary-soft-hover", mix(settings.primary, paper, dark ? 0.78 : 0.86));
+    setToken("--vf-primary-border", mix(settings.primary, paper, dark ? 0.60 : 0.76));
+    setToken("--vf-primary-rgb", `${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}`);
+  }
+
   function applySettings(options = {}) {
     const { persist = true, syncControls = true } = options;
-    const primaryRgb = hexToRgb(settings.primary);
     const typeScale = settings.fontSize / DEFAULTS.fontSize;
     const spacingScale = settings.spacingScale / 100;
 
-    setToken("--vf-primary", settings.primary);
-    setToken("--vf-primary-hover", mix(settings.primary, "#000000", 0.15));
-    setToken("--vf-primary-active", mix(settings.primary, "#000000", 0.29));
-    setToken("--vf-primary-strong", mix(settings.primary, "#000000", 0.22));
-    setToken("--vf-primary-soft", mix(settings.primary, "#ffffff", 0.92));
-    setToken("--vf-primary-soft-hover", mix(settings.primary, "#ffffff", 0.86));
-    setToken("--vf-primary-border", mix(settings.primary, "#ffffff", 0.76));
-    setToken("--vf-primary-rgb", `${primaryRgb.r}, ${primaryRgb.g}, ${primaryRgb.b}`);
+    applyPalette();
 
     const typeTokens = {
       "--vf-fs-2xs": 11,
@@ -400,6 +416,10 @@
   if (!enforceAccess()) return;
   if (typeof window.initLayout === "function") window.initLayout();
   applySettings({ persist: false });
+  new MutationObserver(applyPalette).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["data-theme"],
+  });
+  window.matchMedia("screen").addEventListener("change", applyPalette);
   bindTokenControls();
   bindToolbar();
   bindSearch();

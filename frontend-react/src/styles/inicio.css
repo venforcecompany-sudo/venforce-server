@@ -165,6 +165,13 @@
 .vf-inicio-cartao--destaque .vf-inicio-variacao--sobe .vf-inicio-num { color: #c8f5da; }
 .vf-inicio-cartao--destaque .vf-inicio-variacao--desce .vf-inicio-num { color: #ffd0d0; }
 
+@media screen {
+  [data-theme="dark"] .vf-inicio-cartao.vf-inicio-cartao--destaque dd.vf-inicio-negativo,
+  [data-theme="dark"] .vf-inicio-cartao--destaque .vf-inicio-variacao--desce .vf-inicio-num {
+    color: color-mix(in srgb, var(--vf-danger-strong) 25%, var(--vf-text-on-primary));
+  }
+}
+
 /* ── Blocos e pares de blocos ─────────────────────────────────────────── */
 .vf-inicio-bloco {
   display: grid;
@@ -734,8 +741,15 @@
 }
 
 .vf-inicio-lider__requisitos li.is-falta i {
-  color: #fff;
+  color: var(--vf-text-on-primary);
   background: var(--vf-danger);
+}
+
+@media screen {
+  [data-theme="dark"] .vf-inicio-lider__requisitos li.is-falta i {
+    color: var(--vf-danger-strong);
+    background: var(--vf-danger-bg);
+  }
 }
 
 .vf-inicio-lider__requisitos li.is-falta b {

@@ -952,7 +952,7 @@ function renderContaMlPicker() {
   ).join('');
   return `
     <div class="c360-conta-ml-picker" style="margin-bottom:12px;">
-      <label style="font-size:13px;color:var(--muted,#666);margin-right:8px;">Conta Mercado Livre</label>
+      <label style="font-size:13px;color:var(--vf-text-muted);margin-right:8px;">Conta Mercado Livre</label>
       <select onchange="onContaMlChange360(this.value)">
         <option value="">Selecione a conta</option>
         ${opcoes}

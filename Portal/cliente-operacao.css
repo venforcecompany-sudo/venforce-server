@@ -8,7 +8,7 @@
    1. TOKENS
    ---------------------------------------------------------------- */
 .vfop-body {
-  background: #f3f4f6;
+  background: var(--vf-bg);
 }
 
 .vfop-page,
@@ -18,27 +18,42 @@
 
 .vfop-page {
   /* Superfícies */
-  --vfop-bg:            #f3f4f6;
-  --vfop-surface:       #ffffff;
-  --vfop-subtle:        #f8f9fb;
+  --vfop-bg:            var(--vf-bg);
+  --vfop-surface:       var(--vf-surface);
+  --vfop-subtle:        var(--vf-surface-2);
 
   /* Bordas */
-  --vfop-border:        #dde1e8;
-  --vfop-border-strong: #c8cdd8;
+  --vfop-border:        var(--vf-border);
+  --vfop-border-strong: var(--vf-border-strong);
 
   /* Texto */
-  --vfop-text:          #111827;
-  --vfop-muted:         #5a6578;
-  --vfop-soft:          #8c96a6;
+  --vfop-text:          var(--vf-text);
+  --vfop-muted:         var(--vf-text-secondary);
+  --vfop-soft:          var(--vf-text-muted);
 
   /* Primária */
-  --vfop-primary:       #4b267a;
+  --vfop-primary:       var(--vf-primary);
 
   /* Semânticas — sóbrias */
-  --vfop-success:       #1a7a45;
-  --vfop-warning:       #855100;
-  --vfop-danger:        #9b1c1c;
-  --vfop-info:          #1e4068;
+  --vfop-success:       var(--vf-success);
+  --vfop-warning:       var(--vf-warning-strong);
+  --vfop-danger:        var(--vf-danger-strong);
+  --vfop-info:          var(--vf-info-strong);
+
+  --vfop-success-bg: var(--vf-success-bg);
+  --vfop-warning-bg: var(--vf-warning-bg);
+  --vfop-primary-dim: var(--vf-primary-soft);
+  --vfop-surface-alt: var(--vf-surface-2);
+  --vfop-ok-bg: var(--vf-success-bg);
+  --vfop-ok: var(--vf-success);
+  --vfop-warn-bg: var(--vf-warning-bg);
+  --vfop-warn: var(--vf-warning-strong);
+  --vfop-err-bg: var(--vf-danger-bg);
+  --vfop-err: var(--vf-danger-strong);
+  --vfop-text-muted: var(--vf-text-secondary);
+  --vfop-info-bg: var(--vf-info-bg);
+  --vfop-border-soft: var(--vf-border);
+  --vfop-border-deep: var(--vf-border-strong);
 
   /* Layout */
   width: 100%;
@@ -221,7 +236,7 @@
 .vfop-action--ghost {
   background: transparent;
   border-color: transparent;
-  color: var(--vfop-primary);
+  color: var(--vf-primary-strong);
   padding-left: 7px;
   padding-right: 7px;
 }
@@ -1063,8 +1078,7 @@ header.topbar {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 1px 2px rgba(20,16,28,.04),
-              0 10px 26px -18px rgba(20,16,28,.18);
+  box-shadow: var(--vf-shadow-hover);
 }
 
 .vfop-canal-head {
@@ -1098,7 +1112,7 @@ header.topbar {
 
 .vfop-canal-icon--outro {
   background: var(--vfop-primary-dim, #ede8f5);
-  color: var(--vfop-primary);
+  color: var(--vf-primary-strong);
 }
 
 .vfop-canal-name {
@@ -1216,19 +1230,19 @@ header.topbar {
 .vfop-badge-ok {
   background: var(--vfop-ok-bg, #eef7f2);
   color: var(--vfop-ok, #1a7a45);
-  border-color: #cce8da;
+  border-color: var(--vf-success-border);
 }
 
 .vfop-badge-warn {
   background: var(--vfop-warn-bg, #fdf2e3);
   color: var(--vfop-warn, #855100);
-  border-color: #ecdcae;
+  border-color: var(--vf-warning-border);
 }
 
 .vfop-badge-crit {
   background: var(--vfop-err-bg, #fef1f0);
   color: var(--vfop-err, #9b1c1c);
-  border-color: #f2c8c3;
+  border-color: var(--vf-danger-border);
 }
 
 .vfop-badge-neutral {
@@ -1239,8 +1253,8 @@ header.topbar {
 
 .vfop-badge-brand {
   background: var(--vfop-primary-dim, #ede8f5);
-  color: var(--vfop-primary, #4b267a);
-  border-color: #e3d6f3;
+  color: var(--vf-primary-strong);
+  border-color: var(--vf-primary-border);
 }
 
 /* ── CHECKLIST v2 (caixinhas) ────────────────────────────── */
@@ -1507,7 +1521,7 @@ header.topbar {
   height: 26px;
   border-radius: 6px;
   background: var(--vfop-primary-dim, #ede8f5);
-  color: var(--vfop-primary);
+  color: var(--vf-primary-strong);
   display: grid;
   place-items: center;
   font-size: 10px;
@@ -1575,7 +1589,7 @@ header.topbar {
 .vfop-quick-chip-v2--active {
   background: var(--vfop-primary-dim, #ede8f5);
   border-color: var(--vfop-primary);
-  color: var(--vfop-primary);
+  color: var(--vf-primary-strong);
 }
 
 .vfop-quick-chip-v2-ic {
@@ -1583,7 +1597,7 @@ header.topbar {
   height: 18px;
   border-radius: 4px;
   background: var(--vfop-primary-dim);
-  color: var(--vfop-primary);
+  color: var(--vf-primary-strong);
   display: grid;
   place-items: center;
   font-size: 8px;
@@ -1787,4 +1801,12 @@ header.topbar {
   height: 30px !important;
   font-size: 11px !important;
   border-radius: 7px !important;
+}
+
+/* Marketplace identities retain their light palette; dark surfaces need brighter ink. */
+@media screen {
+  [data-theme="dark"] .vfop-canal-icon--meli { background: #302910; color: #f2d66b; }
+  [data-theme="dark"] .vfop-canal-icon--shopee { background: #351f19; color: #ffac94; }
+  [data-theme="dark"] .vfop-check-v2-box--done { background: var(--vf-success-strong); border-color: var(--vf-success-strong); color: var(--vf-bg); }
+  [data-theme="dark"] .vfop-check-v2-box--done::after { border-color: var(--vf-bg); }
 }

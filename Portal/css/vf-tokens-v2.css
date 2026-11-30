@@ -277,6 +277,109 @@
 }
 
 /* ============================================================
+ * 13b. TEMA ESCURO
+ * Ativado por <html data-theme="dark"> (vf-theme.js aplica antes
+ * da primeira pintura). Só tokens de cor e sombra mudam — nenhum
+ * componente é duplicado. Seletor :root[data-theme] (0,2,0) vence
+ * o :root (0,1,0) de style.css/venforce-ui-v2.css (geração V1),
+ * independente da ordem de carga.
+ * Dentro de @media screen: impressão/PDF sai sempre no tema claro.
+ *
+ * Regra para código novo: nunca usar cor literal (#fff, white,
+ * #f5f5f5...) para fundo/texto/borda — sempre um token deste
+ * arquivo; o tema escuro só funciona onde há token.
+ * ============================================================ */
+
+@media screen {
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+
+    /* Marca — roxo mais claro para manter contraste sobre fundo escuro */
+    --vf-primary: #7b4cc0;
+    --vf-primary-hover: #8a5cd0;
+    --vf-primary-active: #6a3eab;
+    --vf-primary-strong: #c9a8f0;
+    --vf-primary-soft: #2a2140;
+    --vf-primary-soft-hover: #33284e;
+    --vf-primary-border: #46376b;
+    --vf-primary-rgb: 123, 76, 192;
+
+    /* Neutros */
+    --vf-bg: #111219;
+    --vf-bg-2: #0b0c12;
+    --vf-surface: #191b24;
+    --vf-surface-2: #1e202a;
+    --vf-surface-hover: #252835;
+    --vf-text: #e7e8ef;
+    --vf-text-secondary: #aab0c2;
+    --vf-text-muted: #8d93a7;
+    --vf-text-placeholder: #646a7e;
+    --vf-text-disabled: #5b6072;
+    --vf-text-on-primary: #ffffff;
+    --vf-border: #2a2d3b;
+    --vf-border-strong: #383c4d;
+    --vf-border-hover: #4a4f63;
+    --vf-disabled-bg: #22242f;
+
+    /* Semânticas */
+    --vf-success: #4cc38a;
+    --vf-success-bg: #12291f;
+    --vf-success-border: #1f4a36;
+    --vf-success-strong: #7fdcae;
+
+    --vf-warning: #f0a447;
+    --vf-warning-bg: #2e2213;
+    --vf-warning-border: #5a4020;
+    --vf-warning-strong: #f7c27e;
+
+    --vf-danger: #f26d6d;
+    --vf-danger-bg: #311a1d;
+    --vf-danger-border: #5c2a2f;
+    --vf-danger-strong: #ff9e9e;
+
+    --vf-info: #6aa5f0;
+    --vf-info-bg: #15233a;
+    --vf-info-border: #25416b;
+    --vf-info-strong: #a0c6f8;
+
+    --vf-neutral: #a0a6b8;
+    --vf-neutral-bg: #22242f;
+    --vf-neutral-border: #383c4d;
+    --vf-neutral-strong: #cdd1dc;
+
+    --vf-success-bg-hover: #173528;
+    --vf-warning-bg-hover: #3a2b17;
+    --vf-danger-bg-hover: #3d2024;
+    --vf-info-bg-hover: #1b2c49;
+
+    /* Sombras — no escuro a profundidade vem mais de borda/fundo */
+    --vf-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
+    --vf-shadow-hover: 0 4px 14px rgba(0, 0, 0, 0.45);
+    --vf-shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.55);
+    --vf-shadow-modal: 0 14px 40px rgba(0, 0, 0, 0.65);
+
+    --vf-focus-ring-danger: 0 0 0 3px rgba(242, 109, 109, 0.3);
+
+    /* [compat] tokens V1 redefinidos por style.css / venforce-ui-v2.css */
+    --vf-text-m: #aab0c2;
+    --vf-text-l: #8d93a7;
+    --vf-primary-l: #2a2140;
+    --vf-primary-l2: #33284e;
+    --vf-hover-rgb: 168, 128, 230;
+    --vf-success-dot: #4cc38a;
+    --vf-success-ring: rgba(76, 195, 138, 0.25);
+    --vf-success-rgb: 76, 195, 138;
+    --vf-warning-rgb: 240, 164, 71;
+    --vf-danger-rgb: 242, 109, 109;
+    --vf-info-rgb: 106, 165, 240;
+    --vf-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --vf-shadow-card-hover: 0 4px 20px rgba(0, 0, 0, 0.45);
+    --vf-shadow-nav: 0 1px 0 rgba(255, 255, 255, 0.04);
+    --vf-shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.65);
+  }
+}
+
+/* ============================================================
  * 14. RESET MÍNIMO SEGURO
  * ============================================================ */
 

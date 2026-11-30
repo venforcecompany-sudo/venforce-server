@@ -225,7 +225,34 @@ const UI_ICONS = {
   admin: '<path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"></path><circle cx="12" cy="11" r="2.5"></circle>',
   chevron: '<path d="m6 9 6 6 6-6"></path>',
   sair: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path>',
+  lua: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>',
+  sol: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
 };
+
+// Tema claro/escuro — vf-theme.js (carregado no <head>) expõe window.vfTheme.
+function temaAtual() {
+  const api = typeof window !== "undefined" ? window.vfTheme : null;
+  return api && typeof api.get === "function" ? api.get() : "light";
+}
+function botaoTema() {
+  const btn = el("button", "vf-shell__logout vf-shell__theme");
+  btn.type = "button";
+  function pintar() {
+    const escuro = temaAtual() === "dark";
+    const rotulo = escuro ? "Usar tema claro" : "Usar tema escuro";
+    btn.innerHTML = svgIcone(escuro ? UI_ICONS.sol : UI_ICONS.lua, "vf-shell__theme-icon", 16);
+    btn.dataset.tip = rotulo;
+    btn.setAttribute("aria-label", rotulo);
+    btn.setAttribute("aria-pressed", escuro ? "true" : "false");
+  }
+  btn.addEventListener("click", () => {
+    const api = window.vfTheme;
+    if (api && typeof api.toggle === "function") api.toggle();
+    pintar();
+  });
+  pintar();
+  return btn;
+}
 function svgIcone(paths, cls, tam = 18) {
   return '<svg class="' + cls + '" width="' + tam + '" height="' + tam + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
 }
@@ -850,6 +877,7 @@ export function createVfShell(options = {}) {
     sair.dataset.tip = "Sair";
     sair.setAttribute("aria-label", "Sair");
     sair.addEventListener("click", () => onCommand("logout"));
+    if (typeof window !== "undefined" && window.vfTheme) footer.appendChild(botaoTema());
     footer.appendChild(sair);
     host.appendChild(footer);
 
