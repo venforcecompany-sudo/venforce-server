@@ -93,6 +93,9 @@ function estadoFinanceiro(p, { pagamento, devolucao }) {
   const status = String(p?.status || "").toLowerCase();
   const bruto = String(p?.statusOriginal || "").trim().toLowerCase();
   const motivos = [];
+  if (status === "cancelado" && bruto === "pending_cancel") {
+    return { codigo: "provisorio", rotulo: "Resultado provisório", provisorio: true, motivos: ["cancelamento pendente no Mercado Livre: fora do resultado até confirmar"] };
+  }
   if (status === "cancelado") {
     return { codigo: "fora_do_resultado", rotulo: "Fora do resultado", provisorio: false, motivos: [devolucao.codigo === "devolucao_concluida" ? "devolução concluída: a receita não entra no resultado" : "pedido cancelado: a receita não entra no resultado"] };
   }

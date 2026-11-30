@@ -53,8 +53,11 @@ test("devolução parcial com quantidades e cancelamento pendente ⇒ provisóri
   const e = estadosDoPedido({ ...base, posVendaTipo: "devolucao_parcial", posVendaQuantidadeComprada: 3, posVendaQuantidadeDevolvida: 1 });
   assert.equal(e.devolucao.rotulo, "Devolução parcial (1 de 3 un.)");
   assert.equal(e.financeiro.codigo, "provisorio");
-  assert.equal(estadosDoPedido({ ...base, statusOriginal: "pending_cancel" }).comercial.rotulo, "Cancelamento pendente");
-  assert.equal(estadosDoPedido({ ...base, statusOriginal: "pending_cancel" }).financeiro.codigo, "provisorio");
+  // a leitura normaliza "pending_cancel" para "cancelado" (fora do resultado); o estado diz que ainda pode mudar
+  const pc = estadosDoPedido({ ...base, status: "cancelado", statusOriginal: "pending_cancel" });
+  assert.equal(pc.comercial.rotulo, "Cancelamento pendente");
+  assert.equal(pc.financeiro.codigo, "provisorio");
+  assert.match(pc.financeiro.motivos[0], /fora do resultado até confirmar/);
 });
 
 test("pagamento não aprovado ou componente sem valor ⇒ Aguardando confirmação financeira", () => {
