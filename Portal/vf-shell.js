@@ -969,8 +969,6 @@ export function createVfShell(options = {}) {
     const bloco = el("div", "vf-shell__context" + (escopoPagina === "global" ? " is-muted" : ""));
     const cliente = ctxStore.getClienteAtual();
 
-    const rotuloEscopo = escopoPagina === "global" ? '<span class="vf-shell__context-flag">contexto ativo</span>' : "";
-
     // Redesign do Shell V3 (artboards aprovados) — o rótulo ("Cliente
     // atual"/"Operação") passa a viver DENTRO do próprio card do seletor,
     // como primeira linha (§ "cards de contexto"). `.vf-ctx-selector`
@@ -982,9 +980,11 @@ export function createVfShell(options = {}) {
     btnC.id = "vf-cliente-trigger";
     btnC.setAttribute("aria-haspopup", "listbox");
     btnC.setAttribute("aria-expanded", dropdownAberto === "cliente" ? "true" : "false");
-    const rotuloCliente = `<span class="vf-ctx-selector__label">Cliente atual${rotuloEscopo}</span>`;
+    // Sem rótulo "Cliente atual": o avatar + nome (ou "Selecione seu
+    // cliente") já dizem o que é o card. O nome acessível vem do aria-label.
+    btnC.setAttribute("aria-label", cliente ? `Cliente: ${cliente.nome} — trocar` : "Selecione seu cliente");
     if (carregando && !cliente) {
-      btnC.innerHTML = rotuloCliente + '<span class="vf-skeleton vf-skeleton--row" style="width:100%;height:14px"></span>';
+      btnC.innerHTML = '<span class="vf-skeleton vf-skeleton--row" style="width:100%;height:14px"></span>';
       btnC.disabled = true;
     } else {
       // Card do cliente: avatar à esquerda, rótulo/nome/operações empilhados
@@ -997,9 +997,8 @@ export function createVfShell(options = {}) {
       btnC.innerHTML =
         avatarCliente(cliente, cliente ? "" : " is-vazio") +
         '<span class="vf-ctx-selector__body">' +
-        '<span class="vf-ctx-selector__label">Cliente atual</span>' +
         `<span class="vf-ctx-selector__value${cliente ? "" : " is-empty"}">` +
-        fmt.escapeHTML(cliente ? cliente.nome : "Selecione um cliente") +
+        fmt.escapeHTML(cliente ? cliente.nome : "Selecione seu cliente") +
         "</span>" +
         (meta.length ? `<small class="vf-ctx-selector__meta">${meta.join(" · ")}</small>` : "") +
         '</span><span class="vf-ctx-selector__chevron" aria-hidden="true">▾</span>';
