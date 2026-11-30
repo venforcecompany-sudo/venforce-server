@@ -114,4 +114,24 @@ function montar(composicao) {
   ok("resultado ausente: LC e MC '—', nunca R$ 0,00", html.includes("sem dados suficientes") && !/Lucro de contribuição<\/span>\s*<span class="vf-kpi__value">R\$ 0,00/.test(html));
 }
 
+{
+  // Estados do pedido: conciliado × reembolso parcial (provisório, valor devolvido visível, nada presumido).
+  const { p } = montar(null);
+  const head = buildOrderModalHead(p, null, {});
+  const html = buildOrderDrawerBody(p, null);
+  ok("pedido pago completo: Situação do pedido com os quatro estados e 'Resultado conciliado'",
+    html.includes("Situação do pedido") && html.includes("Devolução / reclamação") && html.includes("Sem devolução") && head.includes("Resultado conciliado"));
+  const partial = { ...order, status: "partially_refunded", payments: [{ id: 7001, status: "approved", transaction_amount: 57.54, transaction_amount_refunded: 20 }] };
+  const m2 = buildMotorFromOrders({ orders: [partial], costMap, freteMap, clienteSlug: "loja", competencia: "2026-11" });
+  const p2 = buildPedidoContrato({ ...m2.pedidos[0], payload_json: { statusOriginal: "partially_refunded" } }, m2.itens, m2.componentes);
+  const cf2 = JSON.parse(JSON.stringify(detalharPedido(p2, {})));
+  const html2 = buildOrderDrawerBody(p2, null, cf2);
+  const head2 = buildOrderModalHead(p2, cf2, {});
+  ok("reembolso parcial: selo 'Reembolso parcial', 'Resultado provisório' e o valor devolvido",
+    head2.includes("Reembolso parcial") && head2.includes("Resultado provisório") && html2.includes("R$ 20,00 devolvidos ao comprador"));
+  ok("reembolso parcial: diz que quem bancou não foi comprovado e que nada foi abatido",
+    html2.includes("quem bancou ainda não foi comprovado") && p2.resultado === p.resultado);
+  ok("estados sem undefined/NaN", !/undefined|NaN/.test(html2 + head2));
+}
+
 console.log(`\nfechamentos-api-detalhe-financeiro.test.js: ${checks} verificações OK`);

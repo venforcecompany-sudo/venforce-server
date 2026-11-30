@@ -1,4 +1,5 @@
 const pool = require("../../config/database");
+const { estadosDoPedido } = require("./centralVendasEstadosPedido");
 
 function getRepository() {
   return require("./centralVendasRepository");
@@ -258,7 +259,7 @@ function buildPedidoContrato(pedido, itens, componentes, indices = null) {
 
   const status = normalizePedidoStatus(rowValue(pedido, "status", "status"));
 
-  return {
+  const linha = {
     id: pedidoId,
     pedidoId,
     // M7 — identificador não ambíguo da LINHA (pedido_row_id), nunca o
@@ -350,6 +351,9 @@ function buildPedidoContrato(pedido, itens, componentes, indices = null) {
       incluidoNoResultado: rowValue(component, "incluidoNoResultado", "incluido_no_resultado") ?? null,
     })),
   };
+  // Estados comercial/pagamento/devolução/financeiro: derivados na leitura (nada novo gravado).
+  linha.estados = estadosDoPedido(linha);
+  return linha;
 }
 
 function buildEmptyPayload(cliente, competencia) {
