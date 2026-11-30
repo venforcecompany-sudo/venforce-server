@@ -156,6 +156,33 @@ Para chegar a **comprovado**, o motor já aceita `evidenciasPorPedido` (Discount
 
 Fica para depois porque as chamadas reais e o comportamento de 429 precisam de autorização.
 
+### 5.2 Coleta por prioridade e orçamento por volume (30/11)
+
+O teto fixo de 60 chamadas e a fila só por data foram trocados por:
+- **prioridade** (`prioridadeDoPedido`):
+  1. alterado ou com evento (hash mudou, reembolso, mediação, cancelamento pendente);
+  2. promoção (preço cheio > pago, cupom);
+  3. recente (72 h) ou reconsulta de documento PROCESSING;
+  4. acumulado;
+  5. cancelado.
+
+  Dentro de cada prioridade, o pedido mais recente vem primeiro;
+- **orçamento da conta** (`orcamentoDaConta`): toda a demanda prioritária + 1/7 do custo do acumulado, com piso 20 e teto 250 (`_MAX_CHAMADAS`, agora o teto; `_PISO_CHAMADAS` e `_DIAS_ACUMULADO` ajustam). A conta pequena drena tudo numa noite. A conta de ~1.200 pedidos/mês gasta ~220 chamadas, mantém os novos em dia e drena o acumulado em ~7 noites;
+- **retomada e idempotência**: o registro por pedido (hash) faz a noite seguinte buscar só o que faltou. O Billing vai em lote de 60, então reaproveitar o Billing do Sentinel economizaria ~1/60 de chamada por pedido; por isso só os descontos do Sentinel (1 chamada por pedido) são reaproveitados.
+
+### 5.3 Estados do pedido (30/11)
+
+`centralVendasEstadosPedido`: os eixos comercial, pagamento, devolução e financeiro são derivados na leitura do que o motor já grava. Não há campo novo no payload, então o reuso não regrava nada por causa disto. A evolução é automática: o sync relê o pedido e o estado é recalculado. Um pedido conciliado que recebe um evento volta a "Resultado provisório".
+
+| estado financeiro | quando |
+|---|---|
+| Resultado conciliado | no resultado, todos os componentes com valor real e nenhum evento em aberto |
+| Resultado provisório | reembolso parcial, devolução parcial, mediação ou devolução em andamento, cancelamento pendente |
+| Aguardando confirmação financeira | pagamento não aprovado, ou componente sem valor comprovado (ex.: sem custo) |
+| Fora do resultado | cancelado ou devolução concluída |
+
+Nas 3 contas piloto (01–29/11, 1.980 pedidos): 1.662 conciliados, 95 aguardando confirmação (sem custo), 39 provisórios (10 com reembolso parcial, 16 em mediação, 13 com devolução em andamento) e 184 fora do resultado.
+
 ## 6. Pendências explícitas (não comprovadas)
 
 Atualizado em 27/11 com a validação real (doc 12 §7):

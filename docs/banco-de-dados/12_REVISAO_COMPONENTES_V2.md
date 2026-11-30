@@ -382,17 +382,31 @@ Com os componentes compactos ligados, o C2 passa a valer pelo leitor da aplicaç
 | P5 | `CENTRAL_VENDAS_NOTURNO_CONTAS=21,41,248` **e** `CENTRAL_VENDAS_NOTURNO_ENABLED=true`, na mesma gravação | 1ª noite: só 3 runs, completos; bytes da noite 1–9 MB; nenhuma outra conta tocada |
 | P6 (opcional, junto do P5) | `CENTRAL_VENDAS_ADS_JANELA=true`, `CENTRAL_VENDAS_ADS_JANELA_CONTAS=21,41,248`, `CENTRAL_VENDAS_FULL_NOTURNO=true`, `CENTRAL_VENDAS_FULL_NOTURNO_CONTAS=248` | `adsDaJanela` no run com a mesma janela; `porDia` no cache Full da 248; soma dos dias = total do mês consultado |
 | P7 (depois de 3 noites limpas) | migration 20261126 + `CENTRAL_VENDAS_COMPONENTES_COMPACTOS=true`, `_CONTAS=41` | paridade compacta (`central-vendas-componentes-paridade.js`) e validador da conta pelo Shell |
-| P8 | `CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL=true` e `CENTRAL_VENDAS_COMPOSICAO_COLETA=true`, ambas com `_CONTAS=41` | chamadas ≤ 60 por conta e noite; nenhum 429; estados da Central = os do Sentinel nos pedidos em comum |
+| P8 | `CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL=true` e `CENTRAL_VENDAS_COMPOSICAO_COLETA=true`, ambas com `_CONTAS=41` | chamadas ≤ orçamento da conta (teto 250); nenhum 429; estados da Central = os do Sentinel nos pedidos em comum |
 
 Manter `CENTRAL_VENDAS_MP_PAYMENTS_COLETA_ENABLED=false` (ausente = ligada).
 
 **Coleta de Discounts/Billing (E8) no piloto:**
 - cada pedido novo custa ~1 chamada de `/discounts` mais 1/60 de Billing; o pedido já coletado custa 0 (carry-over);
 - na conta 41, os descontos que o Sentinel já guardou cobrem 155 pedidos sem chamada nova;
-- com 60 chamadas por noite, a 248 (~46 pedidos/dia) mantém em dia só os pedidos novos (mais recente primeiro). O acumulado de nov fica `NAO_VERIFICADO`, sem efeito no resultado;
+- (revisto em 30/11, doc 13 §5.2) o orçamento é por prioridade e volume: na 248, ~220 chamadas por noite mantêm os novos em dia e drenam o acumulado de nov em ~7 noites. O que ainda não foi coletado fica `NAO_VERIFICADO`, sem efeito no resultado;
 - armazenamento: ~1 KB por pedido no payload, cerca de 2 MB por mês nas 3 contas.
 
 **Backup e rollback:**
 - o MCP do Render não lista backups; o plano pago do Postgres tem recuperação gerenciada pelo Render, a conferir na aba Recovery do painel antes do P7 (a única etapa com migration);
 - P1–P6 e P8 só mudam variáveis e são revertidos desligando-as. Os leitores entendem manifesto, vínculo e evidência em qualquer combinação (392 + 29 + 25 verificações PG);
 - P7: antes de gravar no formato compacto, o rollback é o DROP das duas tabelas novas; depois, só desligar a flag (os leitores entendem os dois formatos).
+
+## 13. Execução do piloto em 30/11 (contas 21, 41 e 248)
+
+**Como os syncs foram disparados sem shell nem clique manual:** o scheduler interno roda a MESMA rodada do job noturno (`executarRodadaNoturna`), e `CENTRAL_VENDAS_NOTURNO_CONTAS=21,41,248` limita a rodada às contas piloto. Com `CENTRAL_VENDAS_NOTURNO_HORA` alguns minutos à frente do boot, cada gravação de variável vira um sync de preparação ou de prova, sem tocar as demais contas. Depois da prova, a hora volta para 03:00.
+
+**P1+P2, 14:20 BRT (runs 3797–3799, janela 01–29/11):**
+- 3 runs completos em 61 s; 87 contas ignoradas pelo filtro do piloto e nenhuma outra tocada;
+- os 3 imports em `cv_sync_manifesto_v1` (5128, 5129, 5130): C1 (lidos = `pedidosTotal`, sem repetição) e C2 (7 tipos de componente) iguais ao centavo;
+- armazenamento das linhas próprias: ~1,0 MB (21, 379 pedidos), ~3,4 MB (248, 1.348 pedidos) e ~0,6 MB (41, 255 pedidos). São ~5 MB no total, contra a estimativa de 28 MB; o banco seguiu em 5,34 GB;
+- Ads por cliente na janela 01–29/11 = valor gravado no Financeiro (`ads_resumos_mensais`) pelo mesmo run, ao centavo nas 3 contas. Cada cliente tem uma conta, então Ads da conta = Ads do cliente.
+
+**Virada de mês (não confundir com falha de reuso):**
+- 01/12, 03:00: o período é só nov completo (01–30). O reuso compara com o import de 01–29 e grava só os pedidos de 30/11 e os alterados;
+- 02/12 a 05/12: entra a competência 2026-12. É o primeiro import do mês, sem manifesto anterior, e grava todos os pedidos de dezembro. Isso é esperado. O reuso de dezembro aparece a partir do segundo dia.
