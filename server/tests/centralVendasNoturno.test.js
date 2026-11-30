@@ -611,6 +611,24 @@ async function run() {
     await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
     eq("full rodízio: leitura falhou ⇒ ordem de chegada, teto mantido", chamadasFull.length, 2);
   }
+  {
+    // 429 do Billing (embrulhado em 400): registra a pausa global e para o Full do resto da rodada;
+    // pausa vigente (do Sentinel ou da coleta) ⇒ nenhuma chamada de Full.
+    const rows = [1, 2, 3].map((id) => contaRow({ contaId: id, clienteId: 10 + id, slug: `c${id}` }));
+    const { deps } = makeDeps({ rows });
+    const chamadasFull = [];
+    const pausas = [];
+    deps.obterFullDoFechamento = async (p) => { chamadasFull.push(p.clienteContaIdRaw); return { disponivel: false, codigo: "ML_BILLING_API_ERROR", motivo: "Faturamento do ML retornou HTTP 400 (periods): {\"message\":\"Http status error with code 429\"}" }; };
+    deps.fullNoturnoConfig = () => ({ ligado: true, todas: false, ids: new Set([1, 2, 3]), maxContas: 10 });
+    deps.lerPausaBilling = async () => null;
+    deps.registrarPausaBilling = async (_db, p) => { pausas.push(p); };
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full 429: 1 chamada, pausa registrada, demais contas para a próxima rodada", [chamadasFull.length, pausas.length], [1, 1]);
+    chamadasFull.length = 0;
+    deps.lerPausaBilling = async () => Date.now() + 600000;
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full: pausa de 429 vigente ⇒ nenhuma chamada", chamadasFull.length, 0);
+  }
 
   // =========================================================================
   // 13. Nenhuma ingestão Orders API fora do worker

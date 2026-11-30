@@ -41,8 +41,8 @@ const sandbox = {
 };
 sandbox.globalThis = sandbox;
 vm.createContext(sandbox);
-vm.runInContext(`${src}\n;globalThis.__T__ = { buildOrderDrawerBody, buildOrderModalHead };`, sandbox, { filename: "fechamentos-api.js" });
-const { buildOrderDrawerBody, buildOrderModalHead } = sandbox.__T__;
+vm.runInContext(`${src}\n;globalThis.__T__ = { buildOrderDrawerBody, buildOrderModalHead, money };`, sandbox, { filename: "fechamentos-api.js" });
+const { buildOrderDrawerBody, buildOrderModalHead, money } = sandbox.__T__;
 
 let checks = 0;
 function ok(label, cond) { assert.ok(cond, `FALHOU: ${label}`); checks += 1; console.log(`  ✓ ${label}`); }
@@ -119,8 +119,10 @@ function montar(composicao) {
   const { p } = montar(null);
   const head = buildOrderModalHead(p, null, {});
   const html = buildOrderDrawerBody(p, null);
-  ok("pedido pago completo: Situação do pedido com os quatro estados e 'Resultado conciliado'",
-    html.includes("Situação do pedido") && html.includes("Devolução / reclamação") && html.includes("Sem devolução") && head.includes("Resultado conciliado"));
+  ok("pedido pago completo sem conferência financeira: 'Cálculo completo', nunca 'Resultado conciliado'",
+    html.includes("Situação do pedido") && html.includes("Devolução / reclamação: Sem devolução") && html.includes("Cálculo completo") && !html.includes("Resultado conciliado"));
+  ok("situação financeira só uma vez (não repetida no cabeçalho) e auditoria recolhida",
+    !head.includes("Cálculo completo") && (html.match(/— todos os componentes com valor real; aguardando conferência no Billing/g) || []).length === 1 && /<details class="vf-fapi-modal__auditoria">/.test(html) && !/<details[^>]*\bopen\b/.test(html));
   const partial = { ...order, status: "partially_refunded", payments: [{ id: 7001, status: "approved", transaction_amount: 57.54, transaction_amount_refunded: 20 }] };
   const m2 = buildMotorFromOrders({ orders: [partial], costMap, freteMap, clienteSlug: "loja", competencia: "2026-11" });
   const p2 = buildPedidoContrato({ ...m2.pedidos[0], payload_json: { statusOriginal: "partially_refunded" } }, m2.itens, m2.componentes);
@@ -128,10 +130,20 @@ function montar(composicao) {
   const html2 = buildOrderDrawerBody(p2, null, cf2);
   const head2 = buildOrderModalHead(p2, cf2, {});
   ok("reembolso parcial: selo 'Reembolso parcial', 'Resultado provisório' e o valor devolvido",
-    head2.includes("Reembolso parcial") && head2.includes("Resultado provisório") && html2.includes("R$ 20,00 devolvidos ao comprador"));
+    head2.includes("Reembolso parcial") && html2.includes("Resultado provisório") && html2.includes("R$ 20,00 devolvidos ao comprador"));
   ok("reembolso parcial: diz que quem bancou não foi comprovado e que nada foi abatido",
     html2.includes("quem bancou ainda não foi comprovado") && p2.resultado === p.resultado);
   ok("estados sem undefined/NaN", !/undefined|NaN/.test(html2 + head2));
+  const { m: m3 } = montar({ clienteContaId: 41, sellerId: SELLER, evidenciasPorPedido: evid });
+  const p3 = buildPedidoContrato({ ...m3.pedidos[0], payload_json: { statusOriginal: "paid", composicaoPromocional: m3.pedidos[0].composicaoPromocional } }, m3.itens, m3.componentes);
+  ok("comissão conferida no Billing (CONCILIADO) ⇒ 'Resultado conciliado'",
+    m3.pedidos[0].composicaoPromocional?.estado === "CONCILIADO" && buildOrderDrawerBody(p3, null).includes("Resultado conciliado"));
+  // Pedido em mediação: LC/MC calculados para o pedido, explicitamente fora do consolidado.
+  const med = { ...p, status: "com_problema", entraNoResultado: false, posVendaTipo: "mediacao" };
+  med.estados = { ...p.estados, devolucao: { codigo: "em_mediacao", rotulo: "Em mediação" }, financeiro: { codigo: "provisorio", rotulo: "Resultado provisório", provisorio: true, motivos: ["em mediação: fora do resultado até a resolução"] } };
+  const htmlMed = buildOrderDrawerBody(med, null);
+  ok("mediação: LC e MC do pedido marcados 'fora do consolidado' (sem mudar o valor)",
+    htmlMed.includes("calculado para o pedido · fora do consolidado") && htmlMed.includes("não entra na margem do período") && htmlMed.includes(money(p.resultado)));
 }
 
 console.log(`\nfechamentos-api-detalhe-financeiro.test.js: ${checks} verificações OK`);

@@ -8,19 +8,21 @@
 //     pedido é regravado por causa disto;
 //   · a evolução é automática: cada sync relê o pedido na Orders API/claims,
 //     o reuso regrava só quem mudou (digest) e o estado é recalculado. Um
-//     pedido "conciliado" que recebe reembolso ou reclamação volta a
-//     "provisório" na sincronização seguinte, sem regra extra.
+//     pedido "conciliado" (ou "cálculo completo") que recebe reembolso ou
+//     reclamação volta a "provisório" na sincronização seguinte, sem regra extra.
 //
 // Eixos:
 //   comercial  — o status do pedido no ML (Pago, Cancelado, Cancelamento pendente…);
 //   pagamento  — o que aconteceu com o dinheiro do comprador (Pago, Reembolso parcial/integral…);
 //   devolucao  — devolução/reclamação (Devolução em andamento/concluída, Em mediação…);
 //   financeiro — se o resultado do pedido ainda pode mudar:
-//       conciliado             todos os componentes com valor real e nenhum evento em aberto;
+//       conciliado             cálculo completo E comissão conferida no Billing do ML (fonte financeira);
+//       calculo_completo       todos os componentes com valor real, nenhum evento, ainda sem confirmação financeira;
+//       calculo_incompleto     algum componente sem valor (ex.: custo do produto);
 //       provisorio             evento que ainda pode mudar o resultado (reembolso parcial,
 //                              devolução parcial, mediação/devolução em andamento,
 //                              cancelamento pendente) — nunca apresentado como definitivo;
-//       aguardando_confirmacao pagamento não aprovado ainda, ou componente sem valor comprovado;
+//       aguardando_confirmacao pagamento ainda não aprovado;
 //       fora_do_resultado      cancelado/devolvido: a receita não entra no resultado.
 // Quem financiou um reembolso NÃO é presumido: o valor devolvido é mostrado e o
 // resultado fica provisório até haver evidência.
@@ -89,7 +91,7 @@ function estadoDevolucao(p) {
   return { codigo: "sem_devolucao", rotulo: "Sem devolução" };
 }
 
-function estadoFinanceiro(p, { pagamento, devolucao }) {
+function estadoFinanceiro(p, { pagamento, devolucao, conciliacaoComissao = null }) {
   const status = String(p?.status || "").toLowerCase();
   const bruto = String(p?.statusOriginal || "").trim().toLowerCase();
   const motivos = [];
@@ -111,25 +113,36 @@ function estadoFinanceiro(p, { pagamento, devolucao }) {
   }
   const confianca = String(p?.confianca || "").toLowerCase();
   if (confianca && confianca !== "confiavel") {
-    return { codigo: "aguardando_confirmacao", rotulo: "Aguardando confirmação financeira", provisorio: true, motivos: [confianca === "bloqueado" ? "sem dados suficientes para o resultado (ex.: custo do produto)" : "há componente sem valor comprovado"] };
+    return { codigo: "calculo_incompleto", rotulo: "Cálculo incompleto", provisorio: true, motivos: [confianca === "bloqueado" ? "sem dados suficientes para o resultado (ex.: custo do produto)" : "há componente sem valor comprovado"] };
   }
-  return { codigo: "conciliado", rotulo: "Resultado conciliado", provisorio: false, motivos: [] };
+  // Cálculo completo ≠ conciliado: "conciliado" exige confirmação financeira por fonte adequada — a
+  // comissão conferida no Billing do Mercado Livre (composição CONCILIADO). Sem ela, o resultado está
+  // completo, mas ainda não foi confirmado.
+  const conciliacao = String(conciliacaoComissao || "").toUpperCase();
+  if (conciliacao === "CONCILIADO") {
+    return { codigo: "conciliado", rotulo: "Resultado conciliado", provisorio: false, motivos: ["comissão conferida no Billing do Mercado Livre"] };
+  }
+  return {
+    codigo: "calculo_completo", rotulo: "Cálculo completo", provisorio: false,
+    motivos: [conciliacao === "DIVERGENTE" ? "divergência entre o pedido e o Billing do Mercado Livre: ainda não conciliado"
+      : "todos os componentes com valor real; aguardando conferência no Billing do Mercado Livre"],
+  };
 }
 
 /**
  * @param {object} p linha do pedido (contrato da Central: status, statusOriginal, posVendaTipo,
  *   posVendaQuantidade*, claimIds, valor, receitaEnvio, reembolso, confianca)
  */
-function estadosDoPedido(p) {
+function estadosDoPedido(p, { conciliacaoComissao = null } = {}) {
   const comercial = estadoComercial(p);
   const pagamento = estadoPagamento(p);
   const devolucao = estadoDevolucao(p);
-  const financeiro = estadoFinanceiro(p, { pagamento, devolucao });
+  const financeiro = estadoFinanceiro(p, { pagamento, devolucao, conciliacaoComissao });
   return { comercial, pagamento, devolucao, financeiro };
 }
 
 function contarEstadosFinanceiros(linhas) {
-  const out = { conciliado: 0, provisorio: 0, aguardando_confirmacao: 0, fora_do_resultado: 0 };
+  const out = { conciliado: 0, calculo_completo: 0, calculo_incompleto: 0, provisorio: 0, aguardando_confirmacao: 0, fora_do_resultado: 0 };
   for (const l of linhas || []) {
     const c = l?.estados?.financeiro?.codigo;
     if (c && Object.prototype.hasOwnProperty.call(out, c)) out[c] += 1;

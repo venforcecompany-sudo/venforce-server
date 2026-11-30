@@ -237,7 +237,7 @@ function detalharPedido(pedido, contexto = {}) {
     comissao,
     composicao: { linhas, resultado: r(resultado), margemPercentual: margem, identidade, denominador: "receita de produtos do pedido" },
     conciliacao,
-    estados: pedido?.estados || estadosDoPedido(pedido || {}),
+    estados: pedido?.estados || estadosDoPedido(pedido || {}, { conciliacaoComissao: contexto.composicaoDoPedido?.estado ?? null }),
     evidencias: {
       estadoConciliacao: estado,
       fontes: [...new Set(comps.map((x) => x.fonte).filter(Boolean))].sort(),

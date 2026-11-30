@@ -1204,6 +1204,7 @@
   .vf-page-fechamentos-api .vf-fapi-modal__kpis .vf-kpi { padding: var(--vf-sp-3); }
 }
 .vf-page-fechamentos-api .vf-fapi-modal__selos { display: flex; flex-wrap: wrap; gap: var(--vf-sp-2); margin: var(--vf-sp-2) 0 0; }
+.vf-page-fechamentos-api .vf-fapi-modal__situacao { margin: var(--vf-sp-1) 0 0; }
 
 .vf-page-fechamentos-api .vf-fapi-modal__colunas {
   display: grid;
