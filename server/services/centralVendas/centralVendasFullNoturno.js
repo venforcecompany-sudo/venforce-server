@@ -70,10 +70,16 @@ function selecionarRodizio(candidatos, ultima, max) {
   return new Set(ids.slice(0, Math.max(0, max)));
 }
 
+// 429 do Billing (o ML devolve "Http status error with code 429" embrulhado em 400): o mesmo limite que o
+// Sentinel e a coleta da Central respeitam pela pausa global `billing_429`.
+function eh429(resp) {
+  return /code 429|status 429|HTTP 429|too many requests/i.test(String(resp?.motivo || resp?.mensagem || ""));
+}
+
 // Orçamento da rodada: contador compartilhado entre os grupos.
 function criarOrcamento(cfg) {
   let usadas = 0;
   return { tentar() { if (usadas >= cfg.maxContas) return false; usadas += 1; return true; }, get usadas() { return usadas; } };
 }
 
-module.exports = { ENV, ENV_CONTAS, ENV_MAX, configuracao, contasComHistoricoFull, criarOrcamento, ultimaConsultaFull, selecionarRodizio };
+module.exports = { ENV, ENV_CONTAS, ENV_MAX, configuracao, contasComHistoricoFull, criarOrcamento, ultimaConsultaFull, selecionarRodizio, eh429 };

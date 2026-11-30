@@ -272,6 +272,8 @@ function defaultDeps() {
     fullNoturnoConfig: () => fullNoturno.configuracao(),
     contasComHistoricoFull: (db) => fullNoturno.contasComHistoricoFull(db),
     ultimaConsultaFull: (db, p) => fullNoturno.ultimaConsultaFull(db, p),
+    lerPausaBilling: (db) => require("./centralVendasComposicaoColeta").lerPausa(db),
+    registrarPausaBilling: (db, p) => require("./centralVendasComposicaoColeta").registrarPausa(db, p),
     obterFullDoFechamento: (p) => require("../financeiroFullService").obterFullDoFechamento(p),
     gravarAdsDaJanela: adsJanela.gravarAdsDaJanela,
     reconstruirSnapshotMensal: adapter.reconstruirSnapshotMensal,
@@ -329,10 +331,23 @@ async function atualizarFullDoGrupo(grupo, rotulo, fullCtx, deps) {
     const id = Number(r.clienteContaId);
     if (!(cfg.ids.has(id) || (cfg.todas && fullCtx.elegiveis?.has(id)))) continue;
     if (fullCtx.selecionadas && !fullCtx.selecionadas.has(id)) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: fora do rodízio desta rodada (cache mais recente que o das selecionadas)`); continue; }
+    if (fullCtx.parado429) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: Billing em pausa por 429 nesta rodada — fica para a próxima`); continue; }
+    // Pausa global de 429 do Billing (Sentinel/coleta da Central): respeitada antes de chamar.
+    try {
+      const ate = typeof deps.lerPausaBilling === "function" ? await deps.lerPausaBilling(deps.db) : null;
+      if (ate && ate > deps.agora()) { fullCtx.parado429 = true; deps.logger.log(`${LOG} full ${rotulo} conta=${id}: pausa de 429 do Billing vigente até ${new Date(ate).toISOString()} — fica para a próxima`); continue; }
+    } catch (_) { /* leitura da pausa falhou: segue como antes */ }
     if (!fullCtx.orcamento.tentar()) { deps.logger.log(`${LOG} full ${rotulo} conta=${id}: orçamento da rodada esgotado (${cfg.maxContas} contas)`); continue; }
     try {
       const resp = await comPrazo(deps.obterFullDoFechamento({ clienteSlugRaw: grupo.cliente.slug, clienteContaIdRaw: String(id), periodoRaw: grupo.competencia, atualizarRaw: "1" }),
         deps.fechamentoTimeoutMs, { code: "FECHAMENTO_TIMEOUT", message: `Full de ${rotulo} sem resposta no prazo.` });
+      if (!resp?.disponivel && fullNoturno.eh429(resp)) {
+        fullCtx.parado429 = true;
+        const agora = deps.agora();
+        if (typeof deps.registrarPausaBilling === "function") await deps.registrarPausaBilling(deps.db, { ateMs: agora + 30 * 60 * 1000, agoraMs: agora }).catch(() => {});
+        deps.logger.warn(`${LOG} full ${rotulo} conta=${id}: 429 do Billing — pausa global registrada (30 min); o Full das demais contas fica para a próxima rodada`);
+        continue;
+      }
       deps.logger.log(`${LOG} full ${rotulo} conta=${id}: ${resp?.disponivel ? `atualizado custo=${resp.custoFull} definitivo=${resp.definitivo}` : `indisponível ${resp?.codigo || "?"}`}`);
     } catch (err) {
       const e = resumirErro(err);

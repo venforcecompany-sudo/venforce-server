@@ -458,6 +458,8 @@ module.exports = {
   evidenciaDoRegistro,
   lerEvidenciasAnteriores,
   lerDescontosDoSentinel,
+  lerPausa,
+  registrarPausa,
   planejar,
   prioridadeDoPedido,
   orcamentoDaConta,
