@@ -21,6 +21,8 @@
 // "composição não coletada" (flag desligada quando o import foi gravado) é um
 // estado próprio: nunca vira "sem desconto".
 
+const { estadosDoPedido } = require("./centralVendasEstadosPedido");
+
 const CONTRATO_VERSAO = 1;
 const TIPOS_PROMO = new Set([
   "preco_cheio", "desconto_vendedor", "desconto_marketplace",
@@ -193,7 +195,13 @@ function detalharPedido(pedido, contexto = {}) {
   const reembolso = valorDe(comps, "cancelamento_reembolso");
   const conciliacao = {
     receitaEnvio: { valor: r(receitaEnvio === null ? null : Math.abs(receitaEnvio)), estado: primeiro(comps, "receita_envio") ? estadoDoComponente(primeiro(comps, "receita_envio")) : "ausente", nota: "paga pelo comprador; não entra no resultado" },
-    reembolso: { valor: r(reembolso === null ? null : Math.abs(reembolso)), estado: reembolso === null ? "sem_registro" : "observado", nota: "devolvido ao comprador; não descontado de novo (a receita já sai do resultado)" },
+    reembolso: {
+      valor: r(reembolso === null ? null : Math.abs(reembolso)),
+      estado: reembolso === null ? "sem_registro" : "observado",
+      nota: reembolso === null ? null
+        : pedido?.entraNoResultado === false ? "devolvido ao comprador; não descontado de novo (a receita já sai do resultado)"
+          : "devolvido ao comprador; quem bancou ainda não foi comprovado, nada foi abatido e o resultado é provisório",
+    },
     cancelado: pedido?.status === "cancelado",
     entraNoResultado: pedido?.entraNoResultado !== false,
     posVenda: { tipo: pedido?.posVendaTipo ?? null, motivo: pedido?.posVendaMotivo ?? null, parcial: pedido?.posVendaParcial === true, quantidadeComprada: pedido?.posVendaQuantidadeComprada ?? null, quantidadeDevolvida: pedido?.posVendaQuantidadeDevolvida ?? null, claimIds: pedido?.claimIds || [] },
@@ -229,6 +237,7 @@ function detalharPedido(pedido, contexto = {}) {
     comissao,
     composicao: { linhas, resultado: r(resultado), margemPercentual: margem, identidade, denominador: "receita de produtos do pedido" },
     conciliacao,
+    estados: pedido?.estados || estadosDoPedido(pedido || {}),
     evidencias: {
       estadoConciliacao: estado,
       fontes: [...new Set(comps.map((x) => x.fonte).filter(Boolean))].sort(),

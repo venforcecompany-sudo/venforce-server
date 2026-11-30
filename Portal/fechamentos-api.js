@@ -174,6 +174,7 @@ const PENDENCIA_LBL = {
   comissao_nao_conciliada: 'comissão ainda não conferida com o Billing',
   base_custos_alterada_desde_o_calculo: 'base de custos alterada desde o cálculo',
   base_custos_trocada_desde_o_calculo: 'base de custos trocada desde o cálculo',
+  reembolso_parcial_nao_atribuido: 'devolução parcial: quem bancou não foi comprovado',
 };
 const PENDENCIA_IMPACTO = {
   produto_ausente: 'impede atribuir custo/base e calcular resultado do item',
@@ -186,6 +187,7 @@ const PENDENCIA_IMPACTO = {
   comissao_nao_conciliada: 'a comissão do pedido continua valendo; rebate e comissão bruta ficam não verificados',
   base_custos_alterada_desde_o_calculo: 'o custo/imposto deste pedido pode estar desatualizado; nada é recalculado automaticamente',
   base_custos_trocada_desde_o_calculo: 'a conta usa outra base hoje; o resultado foi calculado com a anterior',
+  reembolso_parcial_nao_atribuido: 'parte do valor voltou ao comprador; o resultado segue com a receita cheia e nada foi abatido até haver prova de quem financiou',
 };
 function pendenciaLabel(code) { return PENDENCIA_LBL[code] || String(code || '').replace(/_/g, ' '); }
 function pendenciaImpacto(code) { return PENDENCIA_IMPACTO[code] || ''; }
@@ -1765,7 +1767,32 @@ function pedidoRowClass(o) {
   return '';
 }
 const STATUS_PEDIDO = { pago:['is-success','Pago'], cancelado:['is-danger','Cancelado'], com_problema:['is-warning','Mediação / problema'], pendente:['is-warning','Pendente'] };
+/* Estados do pedido (backend: centralVendasEstadosPedido) — linguagem do ML.
+   O selo principal mostra o que o gestor reconhece (devolução, mediação,
+   cancelado, reembolso parcial, pago); a situação financeira vem à parte. */
+const DEVOLUCAO_TAG = { devolucao_em_andamento:'is-warning', em_mediacao:'is-warning', devolucao_concluida:'is-danger', devolucao_parcial:'is-warning' };
+const FINANCEIRO_TAG = {
+  conciliado: ['is-success', 'Resultado conciliado'],
+  provisorio: ['is-warning', 'Resultado provisório'],
+  aguardando_confirmacao: ['is-neutral', 'Aguardando confirmação financeira'],
+  fora_do_resultado: ['is-neutral', 'Fora do resultado'],
+};
+function tagFinanceiro(o, { soProvisorio = false } = {}) {
+  const f = o?.estados?.financeiro;
+  if (!f || (soProvisorio && f.codigo !== 'provisorio')) return '';
+  const [cls, lbl] = FINANCEIRO_TAG[f.codigo] || ['is-neutral', f.rotulo || '—'];
+  const titulo = (f.motivos || []).join(' · ');
+  return `<span class="vf-tag ${cls}"${titulo ? ` title="${esc(titulo)}"` : ''}>${esc(soProvisorio ? 'Provisório' : lbl)}</span>`;
+}
 function statusPedidoInfo(o) {
+  const e = o?.estados;
+  if (e) {
+    if (DEVOLUCAO_TAG[e.devolucao?.codigo]) return [DEVOLUCAO_TAG[e.devolucao.codigo], e.devolucao.rotulo];
+    if (e.comercial?.codigo === 'cancelado') return ['is-danger', 'Cancelado'];
+    if (e.pagamento?.codigo === 'reembolso_parcial') return ['is-warning', 'Reembolso parcial'];
+    if (e.pagamento?.codigo === 'reembolso_integral') return ['is-danger', 'Reembolso integral'];
+    return [e.comercial?.codigo === 'pago' ? 'is-success' : 'is-warning', e.comercial?.rotulo || '—'];
+  }
   if (o?.posVendaTipo === 'devolucao') {
     return o.status === 'cancelado'
       ? ['is-danger', 'Devolução / reembolso']
@@ -1920,7 +1947,7 @@ function renderPedTable() {
           <small>${meta}<span class="vf-cv-venda__pedido"> · Pedido ${esc(o.id)}</span></small>
         </td>
         <td class="vf-cv-sit">
-          <span class="vf-cv-sit__selos"><span class="vf-tag ${scls}">${esc(slbl)}</span>${o.full === true ? '<span class="vf-cv-full" title="Pedido enviado pelo Full">FULL</span>' : ''}${o.multiItem ? `<span class="vf-tag is-info" title="${esc(o.qtdItens)} itens neste pedido">${esc(o.qtdItens)} itens</span>` : ''}</span>
+          <span class="vf-cv-sit__selos"><span class="vf-tag ${scls}">${esc(slbl)}</span>${tagFinanceiro(o, { soProvisorio: true })}${o.full === true ? '<span class="vf-cv-full" title="Pedido enviado pelo Full">FULL</span>' : ''}${o.multiItem ? `<span class="vf-tag is-info" title="${esc(o.qtdItens)} itens neste pedido">${esc(o.qtdItens)} itens</span>` : ''}</span>
           ${pendPrimaria ? `<small title="${esc(pendTitle)}">${esc(pendPrimaria)}</small>` : ''}
         </td>
         <td class="num">${valOr(o.valor, money)}</td>
@@ -2215,6 +2242,7 @@ function buildOrderModalHead(o, cf = null, miniaturas = {}) {
         </p>
         <div class="vf-fapi-modal__tags">
           <span class="vf-tag ${scls}">${esc(slbl)}</span>
+          ${tagFinanceiro(o)}
           ${tagFull(o.full)}
           ${promo ? '<span class="vf-tag is-info">Promoção</span>' : ''}
         </div>
@@ -2283,7 +2311,7 @@ function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
     linhaExt('Custo do produto (CMV)', valorComSinal(cmv, -1)),
     linhaExt('Impostos', valorComSinal(imposto, -1)),
     cc.reembolso?.valor != null || o.reembolso != null
-      ? linhaExt('Reembolso ao comprador', valorComSinal(cc.reembolso?.valor ?? o.reembolso, -1), { nota: 'registrado; não descontado do resultado', cls: 'is-info' }) : '',
+      ? linhaExt('Reembolso ao comprador', valorComSinal(cc.reembolso?.valor ?? o.reembolso, -1), { nota: o.estados?.pagamento?.codigo === 'reembolso_parcial' ? 'reembolso parcial: quem bancou ainda não foi comprovado; nada abatido, resultado provisório' : 'registrado; não descontado do resultado', cls: 'is-info' }) : '',
     cc.ajustes ? linhaExt('Ajuste não explicado', valorComSinal(cc.ajustes.valor, cc.ajustes.valor < 0 ? -1 : 1), { nota: 'resíduo entre componentes e resultado', cls: 'is-info' }) : '',
     linhaExt('Resultado da venda (LC)', bloqueado ? '<span class="is-absent">—</span>' : `<strong>${esc(money(o.resultado))}</strong>`, { cls: 'is-total', nota: margem != null && !bloqueado ? `margem ${String(round2(margem)).replace('.', ',')}%` : '' }),
   ].join('');
@@ -2363,8 +2391,22 @@ function buildOrderDrawerBody(o, mpRow, cf = null, miniaturas = {}) {
       </div>
     </details>`;
 
+  // ── Situação do pedido (quatro estados, linguagem do ML) ──
+  const es = o.estados || cf?.estados || null;
+  const situacao = es ? `
+    <section class="vf-fapi-modal__bloco" aria-label="Situação do pedido">
+      <h3 class="vf-fapi-drawer-section__title">Situação do pedido</h3>
+      ${kv([
+        ['Pedido', esc(es.comercial?.rotulo || '—')],
+        ['Pagamento', `${esc(es.pagamento?.rotulo || '—')}${es.pagamento?.valorReembolsado != null ? ` · ${esc(money(es.pagamento.valorReembolsado))} devolvidos ao comprador` : ''}`],
+        ['Devolução / reclamação', esc(es.devolucao?.rotulo || '—')],
+        ['Situação financeira', `${tagFinanceiro(o.estados ? o : { estados: es })}${(es.financeiro?.motivos || []).length ? ` <span class="vf-fapi-modal__nota">${esc(es.financeiro.motivos.join(' · '))}</span>` : ''}`],
+      ])}
+    </section>` : '';
+
   return `
     ${indicadores}
+    ${situacao}
     <div class="vf-fapi-modal__colunas">
       ${composicao}
       ${promocoes}

@@ -591,6 +591,26 @@ async function run() {
     await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
     eq("full desligado ⇒ nenhuma chamada", chamadasFull.length, 0);
   }
+  {
+    // Rodízio justo: teto 2 de 3 contas. Noite 1: nunca consultada (2) e a mais antiga (3).
+    // Noite 2: a que ficou de fora (1) entra primeiro — nenhuma conta fica parada para sempre.
+    const rows = [1, 2, 3].map((id) => contaRow({ contaId: id, clienteId: 10 + id, slug: `c${id}` }));
+    const { deps } = makeDeps({ rows });
+    const chamadasFull = [];
+    const consultas = new Map([[1, 3000], [3, 1000]]);
+    deps.obterFullDoFechamento = async (p) => { chamadasFull.push(p.clienteContaIdRaw); consultas.set(Number(p.clienteContaIdRaw), 9000 + chamadasFull.length); return { disponivel: true }; };
+    deps.fullNoturnoConfig = () => ({ ligado: true, todas: false, ids: new Set([1, 2, 3]), maxContas: 2 });
+    deps.ultimaConsultaFull = async (_db, { contaIds }) => new Map(contaIds.filter((id) => consultas.has(id)).map((id) => [id, consultas.get(id)]));
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full rodízio noite 1: nunca consultada e a mais antiga", chamadasFull.slice().sort(), ["2", "3"]);
+    chamadasFull.length = 0;
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full rodízio noite 2: a que ficou de fora entra", chamadasFull.includes("1") && chamadasFull.length === 2, true);
+    deps.ultimaConsultaFull = async () => { throw new Error("db fora"); };
+    chamadasFull.length = 0;
+    await svc.executarRodada({ periodos: PERIODO_SET, concorrencia: 1 }, deps);
+    eq("full rodízio: leitura falhou ⇒ ordem de chegada, teto mantido", chamadasFull.length, 2);
+  }
 
   // =========================================================================
   // 13. Nenhuma ingestão Orders API fora do worker

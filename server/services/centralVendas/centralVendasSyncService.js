@@ -38,6 +38,7 @@ const { buscarFretesEmLote } = require("./centralVendasFreteService");
 const { prepararEnvioCompartilhado, repartirCentavos, entraNoRateioEnvio, OBS_ENVIO_COMPARTILHADO } = require("./centralVendasEnvioCompartilhado");
 const { resolverPacksDoRun } = require("./centralVendasPackResolver");
 const composicaoPromocional = require("./centralVendasComposicaoPromocional");
+const composicaoColeta = require("./centralVendasComposicaoColeta");
 const { assinaturaBaseCustos } = require("./centralVendasBaseCustosAssinatura");
 const {
   buscarClaimsPorPeriodo,
@@ -466,6 +467,10 @@ function getCost(costMap, mlb) {
 // Mesmo contrato que processMeliForCentralVendas, para o GET ler igual.
 // ---------------------------------------------------------------------------
 
+// Devolução parcial com o pedido no resultado: quem bancou não é comprovado (ver o motor).
+const PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO = "reembolso_parcial_nao_atribuido";
+const OBS_REEMBOLSO_NAO_ATRIBUIDO = "Devolucao parcial ao comprador. O pedido segue no Resultado Parcial com a receita cheia: quem bancou (vendedor x Mercado Livre) nao foi comprovado, entao nada foi abatido nem presumido.";
+
 // Reembolso efetivado do pedido — Orders API, `order.payments[]`.
 // Usa somente `transaction_amount_refunded`, que é o valor já devolvido ao
 // comprador. Nada é derivado de total_paid_amount, shipping_cost ou
@@ -851,9 +856,20 @@ function buildMotorFromOrders({
     // O valor NÃO é somado ao Resultado Parcial — quando o pedido sai do
     // resultado, a receita já foi excluída; descontar o reembolso de novo seria
     // dupla contagem. Fica persistido para a visão de conciliação financeira.
+    //
+    // Devolução PARCIAL (o pedido continua no resultado, com a receita cheia): o valor devolvido
+    // ao comprador é FATO, mas quem bancou (vendedor × Mercado Livre) não vem na Orders API.
+    // Nada é presumido: o resultado não muda (nem abatido, nem tratado como ML), o pedido deixa
+    // de ser "confiável" (parcial) e ganha a pendência PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO até
+    // haver evidência de quem financiou.
     const reembolso = extrairReembolso(order);
     if (reembolso !== null) {
       pedido.reembolso = round2(reembolso);
+      const continuaNoResultado = pedidoEntraNoResultado(pedido);
+      if (continuaNoResultado) {
+        if (!pedido.pendencias.includes(PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO)) pedido.pendencias.push(PENDENCIA_REEMBOLSO_NAO_ATRIBUIDO);
+        if (pedido.confianca === "confiavel") pedido.confianca = "parcial";
+      }
       componentes.push(
         buildComponent({
           pedidoId,
@@ -862,7 +878,9 @@ function buildMotorFromOrders({
           valor: -Math.abs(reembolso),
           fonte: "orders_api_payments",
           confianca: "real",
-          obs: "Reembolso efetivado ao comprador. Fora do Resultado Parcial (a receita do pedido ja e excluida) — usar apenas na conciliacao financeira.",
+          obs: continuaNoResultado
+            ? OBS_REEMBOLSO_NAO_ATRIBUIDO
+            : "Reembolso efetivado ao comprador. Fora do Resultado Parcial (a receita do pedido ja e excluida) — usar apenas na conciliacao financeira.",
         })
       );
     }
@@ -885,6 +903,8 @@ function buildMotorFromOrders({
         });
         for (const c of informativos) componentes.push(buildComponent(c));
         if (informativos.some((c) => c.tipo === "preco_cheio")) estatComposicao.comPrecoCheio += 1;
+        // E8: carry-over — a evidência mínima (Billing/Discounts) fica no pedido para a próxima noite.
+        if (ev?.registro) pedido.composicaoEvidencia = ev.registro;
         estatComposicao.porEstado[r.estado] = (estatComposicao.porEstado[r.estado] || 0) + 1;
         // Só o que não é deduzível dos componentes: estado e códigos de divergência.
         if (r.estado !== "NAO_VERIFICADO" || r.divergencias.length) {
@@ -1451,6 +1471,22 @@ function createCentralVendasSyncService(repository = getRepository(), db = pool)
       ? await sourceService.calcularCompletudeDoRun(runId, { runStatus: "completed", db })
       : null;
 
+    // E8 — Discounts e Billing para a composição promocional (flag por conta, desligada por padrão).
+    // Fora do caminho crítico: nunca lança, orçamento/prazo próprios; sem evidência ⇒ NAO_VERIFICADO.
+    const clienteContaIdRun = context.conta?.id ?? null;
+    const composicaoLigada = composicaoPromocional.isComposicaoPromocionalHabilitada({ clienteContaId: clienteContaIdRun });
+    let evidenciasPorPedido = null;
+    let estatColeta = null;
+    if (composicaoLigada && composicaoColeta.isColetaHabilitada({ clienteContaId: clienteContaIdRun }) && orders.length) {
+      assertNaoCancelado(signal, "coleta de Discounts/Billing");
+      const coleta = await composicaoColeta.coletarEvidencias({
+        db, clienteId: cliente.id, clienteContaId: clienteContaIdRun, sellerId, orders, competencias: [...grupos.keys()],
+      });
+      evidenciasPorPedido = coleta.evidenciasPorPedido;
+      estatColeta = coleta.estat;
+      console.log(`[centralVendas] coleta Discounts/Billing conta=${clienteContaIdRun}: ${JSON.stringify(estatColeta)}`);
+    }
+
     for (const [comp, groupOrders] of grupos) {
       const motorResult = buildMotorFromOrders({
         orders: groupOrders,
@@ -1464,8 +1500,8 @@ function createCentralVendasSyncService(repository = getRepository(), db = pool)
         competencia: comp,
         ordersContexto: packLote.ordersContexto,
         packsIncompletos: packLote.packsIncompletos,
-        composicao: composicaoPromocional.isComposicaoPromocionalHabilitada({ clienteContaId: context.conta?.id ?? null })
-          ? { clienteContaId: context.conta?.id ?? null, sellerId, evidenciasPorPedido: null }
+        composicao: composicaoLigada
+          ? { clienteContaId: clienteContaIdRun, sellerId, evidenciasPorPedido }
           : null,
       });
       // M4, seção 8: NÃO pular competências com 0 pedidos — um snapshot
