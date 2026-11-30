@@ -352,7 +352,7 @@ function buildPedidoContrato(pedido, itens, componentes, indices = null) {
     })),
   };
   // Estados comercial/pagamento/devolução/financeiro: derivados na leitura (nada novo gravado).
-  linha.estados = estadosDoPedido(linha);
+  linha.estados = estadosDoPedido(linha, { conciliacaoComissao: pedidoPayload.composicaoPromocional?.estado ?? null });
   return linha;
 }
 

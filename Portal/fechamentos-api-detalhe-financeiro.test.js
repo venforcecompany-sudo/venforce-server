@@ -119,8 +119,8 @@ function montar(composicao) {
   const { p } = montar(null);
   const head = buildOrderModalHead(p, null, {});
   const html = buildOrderDrawerBody(p, null);
-  ok("pedido pago completo: Situação do pedido com os quatro estados e 'Resultado conciliado'",
-    html.includes("Situação do pedido") && html.includes("Devolução / reclamação") && html.includes("Sem devolução") && head.includes("Resultado conciliado"));
+  ok("pedido pago completo sem conferência financeira: 'Cálculo completo', nunca 'Resultado conciliado'",
+    html.includes("Situação do pedido") && html.includes("Devolução / reclamação") && html.includes("Sem devolução") && head.includes("Cálculo completo") && !head.includes("Resultado conciliado"));
   const partial = { ...order, status: "partially_refunded", payments: [{ id: 7001, status: "approved", transaction_amount: 57.54, transaction_amount_refunded: 20 }] };
   const m2 = buildMotorFromOrders({ orders: [partial], costMap, freteMap, clienteSlug: "loja", competencia: "2026-11" });
   const p2 = buildPedidoContrato({ ...m2.pedidos[0], payload_json: { statusOriginal: "partially_refunded" } }, m2.itens, m2.componentes);
@@ -132,6 +132,10 @@ function montar(composicao) {
   ok("reembolso parcial: diz que quem bancou não foi comprovado e que nada foi abatido",
     html2.includes("quem bancou ainda não foi comprovado") && p2.resultado === p.resultado);
   ok("estados sem undefined/NaN", !/undefined|NaN/.test(html2 + head2));
+  const { m: m3 } = montar({ clienteContaId: 41, sellerId: SELLER, evidenciasPorPedido: evid });
+  const p3 = buildPedidoContrato({ ...m3.pedidos[0], payload_json: { statusOriginal: "paid", composicaoPromocional: m3.pedidos[0].composicaoPromocional } }, m3.itens, m3.componentes);
+  ok("comissão conferida no Billing (CONCILIADO) ⇒ 'Resultado conciliado'",
+    m3.pedidos[0].composicaoPromocional?.estado === "CONCILIADO" && buildOrderModalHead(p3, null, {}).includes("Resultado conciliado"));
 }
 
 console.log(`\nfechamentos-api-detalhe-financeiro.test.js: ${checks} verificações OK`);

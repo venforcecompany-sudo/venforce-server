@@ -10,10 +10,22 @@ const { buildPedidoContrato } = require("../services/centralVendas/centralVendas
 
 const base = { status: "pago", statusOriginal: "paid", valor: 100, receitaEnvio: null, reembolso: null, confianca: "confiavel", posVendaTipo: null, claimIds: [] };
 
-test("pago, completo e sem evento ⇒ Resultado conciliado", () => {
+test("pago e completo, sem confirmação financeira ⇒ Cálculo completo (nunca 'conciliado')", () => {
   const e = estadosDoPedido(base);
-  assert.deepEqual([e.comercial.rotulo, e.pagamento.rotulo, e.devolucao.rotulo, e.financeiro.codigo], ["Pago", "Pago", "Sem devolução", "conciliado"]);
-  assert.equal(e.financeiro.provisorio, false);
+  assert.deepEqual([e.comercial.rotulo, e.pagamento.rotulo, e.devolucao.rotulo, e.financeiro.codigo], ["Pago", "Pago", "Sem devolução", "calculo_completo"]);
+  assert.equal(e.financeiro.rotulo, "Cálculo completo");
+  assert.match(e.financeiro.motivos[0], /aguardando conferência no Billing/);
+  assert.equal(estadosDoPedido(base, { conciliacaoComissao: "NAO_VERIFICADO" }).financeiro.codigo, "calculo_completo");
+  assert.match(estadosDoPedido(base, { conciliacaoComissao: "DIVERGENTE" }).financeiro.motivos[0], /divergência/);
+});
+
+test("conciliado só com a comissão conferida no Billing (fonte financeira)", () => {
+  const e = estadosDoPedido(base, { conciliacaoComissao: "CONCILIADO" });
+  assert.equal(e.financeiro.codigo, "conciliado");
+  assert.equal(e.financeiro.rotulo, "Resultado conciliado");
+  // evento e cálculo incompleto vencem a conferência
+  assert.equal(estadosDoPedido({ ...base, reembolso: 10 }, { conciliacaoComissao: "CONCILIADO" }).financeiro.codigo, "provisorio");
+  assert.equal(estadosDoPedido({ ...base, confianca: "bloqueado" }, { conciliacaoComissao: "CONCILIADO" }).financeiro.codigo, "calculo_incompleto");
 });
 
 test("reembolso parcial ⇒ valor devolvido exposto e resultado provisório (nunca definitivo, nada presumido)", () => {
@@ -60,26 +72,26 @@ test("devolução parcial com quantidades e cancelamento pendente ⇒ provisóri
   assert.match(pc.financeiro.motivos[0], /fora do resultado até confirmar/);
 });
 
-test("pagamento não aprovado ou componente sem valor ⇒ Aguardando confirmação financeira", () => {
+test("pagamento não aprovado ⇒ Aguardando confirmação financeira; componente sem valor ⇒ Cálculo incompleto", () => {
   assert.equal(estadosDoPedido({ ...base, statusOriginal: "payment_in_process", status: "pendente" }).financeiro.codigo, "aguardando_confirmacao");
-  assert.equal(estadosDoPedido({ ...base, confianca: "parcial" }).financeiro.codigo, "aguardando_confirmacao");
-  assert.equal(estadosDoPedido({ ...base, confianca: "bloqueado" }).financeiro.codigo, "aguardando_confirmacao");
+  assert.equal(estadosDoPedido({ ...base, confianca: "parcial" }).financeiro.codigo, "calculo_incompleto");
+  assert.equal(estadosDoPedido({ ...base, confianca: "bloqueado" }).financeiro.rotulo, "Cálculo incompleto");
 });
 
 test("reclamação sem impacto não escala o estado financeiro", () => {
   const e = estadosDoPedido({ ...base, claimIds: ["1"] });
   assert.equal(e.devolucao.codigo, "reclamacao_sem_impacto");
-  assert.equal(e.financeiro.codigo, "conciliado");
+  assert.equal(e.financeiro.codigo, "calculo_completo");
 });
 
 test("contagem por estado financeiro", () => {
   const linhas = [base, { ...base, reembolso: 10 }, { ...base, status: "cancelado" }].map((p) => ({ estados: estadosDoPedido(p) }));
-  assert.deepEqual(contarEstadosFinanceiros(linhas), { conciliado: 1, provisorio: 1, aguardando_confirmacao: 0, fora_do_resultado: 1 });
+  assert.deepEqual(contarEstadosFinanceiros(linhas), { conciliado: 0, calculo_completo: 1, calculo_incompleto: 0, provisorio: 1, aguardando_confirmacao: 0, fora_do_resultado: 1 });
 });
 
 // Ponta a ponta: motor → contrato da Central (o que o Portal recebe). O mesmo
 // pedido em duas sincronizações: conciliado e, depois do reembolso parcial, provisório.
-test("evolução: pedido conciliado volta a provisório quando o ML registra um reembolso parcial", () => {
+test("evolução: pedido com cálculo completo volta a provisório quando o ML registra um reembolso parcial", () => {
   const costMap = buildCostMap([{ produto_id: "MLB100", custo_produto: 20, imposto_percentual: 6 }]);
   const freteMap = new Map([["S1", { status: "real", valor: 10, receitaComprador: 0 }]]);
   const order = (o = {}) => ({
@@ -95,7 +107,7 @@ test("evolução: pedido conciliado volta a provisório quando o ML registra um 
     return buildPedidoContrato(linha, m.itens, m.componentes);
   };
   const noite1 = contrato(order());
-  assert.equal(noite1.estados.financeiro.codigo, "conciliado");
+  assert.equal(noite1.estados.financeiro.codigo, "calculo_completo");
   const noite2 = contrato(order({ status: "partially_refunded", payments: [{ id: 1, status: "approved", transaction_amount: 100, transaction_amount_refunded: 25 }] }));
   assert.equal(noite2.estados.financeiro.codigo, "provisorio");
   assert.equal(noite2.estados.pagamento.valorReembolsado, 25);
