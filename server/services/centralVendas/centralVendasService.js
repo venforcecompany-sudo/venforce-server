@@ -268,6 +268,9 @@ function buildPedidoContrato(pedido, itens, componentes, indices = null) {
     // acima sobre `mesmaLinha`). rowId é o que a Read API usa para
     // detalhe/ledger sob demanda sem ambiguidade nem IDOR (seção 9/10).
     rowId: pedidoRowId ?? null,
+    // Pack (o "número da venda" que o ML mostra para carrinho) e envio: só para busca/identificação.
+    packId: pedidoPayload.packId != null ? String(pedidoPayload.packId) : null,
+    shipmentId: pedidoPayload.shipmentId != null ? String(pedidoPayload.shipmentId) : null,
     // M7, seção 10 — honestidade multi-item: a linha nunca deve ser lida
     // como "o pedido é este 1 produto" quando há mais de um item. Os
     // valores financeiros já são a soma dos itens (M5); estes dois campos

@@ -92,11 +92,19 @@ function pedidoMatchesQuick(o, q) {
 
 // Espelha o filtro avançado "status" de Portal/fechamentos-api.js.
 function pedidoMatchesStatus(o, s) {
+  const e = o.estados || {};
   switch (s) {
     case "valido": return o.status === "pago";
     case "cancelado": return o.status === "cancelado";
     case "problema": return o.status === "com_problema";
     case "bloqueado": return o.resultadoStatus === "bloqueado" && o.entraNoResultado;
+    // Situações do pedido (centralVendasEstadosPedido), na linguagem do ML.
+    case "em_mediacao": return e.devolucao?.codigo === "em_mediacao";
+    case "devolucao_em_andamento": return e.devolucao?.codigo === "devolucao_em_andamento";
+    case "reembolso_parcial": return e.pagamento?.codigo === "reembolso_parcial";
+    case "reembolso_integral": return e.pagamento?.codigo === "reembolso_integral";
+    case "provisorio": return e.financeiro?.codigo === "provisorio";
+    case "aguardando_confirmacao": return e.financeiro?.codigo === "aguardando_confirmacao";
     default: return true;
   }
 }
@@ -121,14 +129,28 @@ function pedidoMatchesDiagbase(o, d) {
 
 // Mesmos campos que a busca local de Portal/fechamentos-api.js
 // (pedidoMatchesSearch) já usa.
+// Busca: termo numérico (como o ML mostra: "#2000…", "Venda 2000…", com espaços/pontos) compara SÓ os
+// dígitos com o pedido, o pack (o "número da venda" do ML para carrinho) e o envio; texto compara produto,
+// MLB, SKU, status e as situações do pedido ("mediação", "reembolso parcial"…), sem acento nem caixa.
+const semAcento = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function termoNumerico(term) {
+  const t = String(term || "").trim().replace(/^(venda|pedido|pack|envio)\s*/i, "");
+  if (!/^#?\s*\d[\d\s.\-]*$/.test(t)) return null;
+  const digitos = t.replace(/\D/g, "");
+  return digitos.length >= 4 ? digitos : null;
+}
 function pedidoMatchesSearch(o, term) {
   if (!term) return true;
-  return String(o.id || "").toLowerCase().includes(term)
-    || String(o.mlb || "").toLowerCase().includes(term)
-    || String(o.sku || "").toLowerCase().includes(term)
-    || String(o.produto?.titulo || "").toLowerCase().includes(term)
-    || String(o.status || "").toLowerCase().includes(term)
-    || String(o.logistica || "").toLowerCase().includes(term);
+  const num = termoNumerico(term);
+  if (num) {
+    return [o.id, o.packId, o.shipmentId].some((v) => v != null && String(v).includes(num))
+      || String(o.mlb || "").includes(num) || String(o.sku || "").includes(num);
+  }
+  const t = semAcento(term);
+  const e = o.estados || {};
+  return [o.id, o.mlb, o.sku, o.produto?.titulo, o.status, o.logistica,
+    e.comercial?.rotulo, e.pagamento?.rotulo, e.devolucao?.rotulo, e.financeiro?.rotulo]
+    .some((v) => semAcento(v).includes(t));
 }
 
 // Ordenação determinística: cada critério compara primeiro pelo campo
