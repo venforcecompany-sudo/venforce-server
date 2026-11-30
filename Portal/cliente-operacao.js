@@ -684,8 +684,8 @@
 
     const pct   = Math.round(scorePercent || 0);
     const isOk  = pct >= 80;
-    const color = isOk ? "#1a7a45"
-      : (pct >= 45 ? "#855100" : "#9b1c1c");
+    const color = isOk ? "var(--vf-success-strong)"
+      : (pct >= 45 ? "var(--vf-warning-strong)" : "var(--vf-danger-strong)");
     const status = isOk ? "completo" : "em configuração";
     const initials = (cliente.nome || "?")
       .split(/\s+/).slice(0, 2)
@@ -1058,10 +1058,10 @@
     const label  = workspace?.setup?.label  || "Setup incompleto";
     const checks = workspace?.setup?.checks || [];
     const isOk   = score >= 80;
-    const color  = isOk ? "#1a7a45"
-      : score >= 45 ? "#855100" : "#9b1c1c";
-    const bgColor = isOk ? "#eef7f2"
-      : score >= 45 ? "#fdf2e3" : "#fef1f0";
+    const color  = isOk ? "var(--vf-success-strong)"
+      : score >= 45 ? "var(--vf-warning-strong)" : "var(--vf-danger-strong)";
+    const bgColor = isOk ? "var(--vf-success-bg)"
+      : score >= 45 ? "var(--vf-warning-bg)" : "var(--vf-danger-bg)";
 
     const badgeClass = isOk ? "vfop-badge-ok"
       : score >= 45 ? "vfop-badge-warn" : "vfop-badge-crit";
@@ -1075,8 +1075,8 @@
           const nome = String(c.label || c.key || "—")
             .replace(/</g,"&lt;").replace(/>/g,"&gt;");
           const dotColor =
-            c.tone === "danger"  ? "#9b1c1c" :
-            c.tone === "warning" ? "#855100" : "#8c96a6";
+            c.tone === "danger"  ? "var(--vf-danger-strong)" :
+            c.tone === "warning" ? "var(--vf-warning-strong)" : "var(--vf-text-muted)";
           return `
             <div style="display:flex;align-items:center;
                         gap:8px;font-size:13px;padding:4px 0;
@@ -1086,13 +1086,13 @@
                            background:${dotColor}"></span>
               <span><b>${nome}</b></span>
               <span style="margin-left:auto;font-size:11.5px;
-                           font-weight:600;color:#8c96a6;
+                           font-weight:600;color:var(--vf-text-muted);
                            white-space:nowrap;">
                 +${c.points} pts
               </span>
             </div>`;
         }).join("")
-      : `<div style="font-size:12.5px;color:#1a7a45;">
+      : `<div style="font-size:12.5px;color:var(--vf-success-strong);">
            ✓ Sem bloqueadores críticos
          </div>`;
 
@@ -1103,7 +1103,7 @@
              style="width:132px;height:132px;
                     background:conic-gradient(
                       ${color} 0 ${score}%,
-                      #eaecf0 ${score}% 100%)">
+                      var(--vf-bg-2) ${score}% 100%)">
           <div class="vfop-conic-inner"
                style="width:95px;height:95px;">
             <span class="vfop-conic-pct">
@@ -1122,13 +1122,13 @@
               ${escapeHTML(label)}
             </span>
             ${!isOk
-              ? `<span style="font-size:12px;color:#8c96a6;">
+              ? `<span style="font-size:12px;color:var(--vf-text-muted);">
                    faltam ${100 - score} pts para "pronto"
                  </span>`
               : ""}
           </div>
           ${!isOk
-            ? `<div style="font-size:13px;color:#5a6578;
+            ? `<div style="font-size:13px;color:var(--vf-text-secondary);
                            margin-bottom:12px;line-height:1.5">
                  Resolva o que está crítico primeiro:
                </div>`
@@ -1204,7 +1204,7 @@
           ${escapeHTML(item.label || item.key || "")}
           ${item.detail
             ? `<span style="display:block;font-size:11px;
-                            color:#8c96a6;margin-top:1px;">
+                            color:var(--vf-text-muted);margin-top:1px;">
                  ${escapeHTML(item.detail)}
                </span>`
             : ""}
@@ -1259,7 +1259,7 @@
 
     if (!normalized.length) {
       el.innerHTML = `<div style="padding:14px;font-size:13px;
-        color:#8c96a6;">Sem ações pendentes.</div>`;
+        color:var(--vf-text-muted);">Sem ações pendentes.</div>`;
       return;
     }
 
@@ -1294,7 +1294,7 @@
             ${a.status && !concluido
               ? `<span class="vfop-alert-action"
                        style="font-size:11.5px;
-                              color:#8c96a6;">
+                              color:var(--vf-text-muted);">
                    ${escapeHTML(a.status)}
                  </span>`
               : ""}

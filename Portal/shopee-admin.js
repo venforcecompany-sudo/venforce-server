@@ -178,7 +178,7 @@
     var bc = el("button", "Copiar link"); bc.type = "button";
     bc.addEventListener("click", function () { copiar(l.url, bc); });
     var ba = el("a", "Abrir link"); ba.href = l.url; ba.target = "_blank"; ba.rel = "noopener noreferrer";
-    ba.className = ""; ba.style.cssText = "padding:7px 12px;border:1px solid #98a1b0;border-radius:6px;background:#fff;color:inherit;text-decoration:none";
+    ba.className = ""; ba.style.cssText = "padding:7px 12px;border:1px solid var(--vf-border-strong, #98a1b0);border-radius:6px;background:var(--vf-surface, #fff);color:inherit;text-decoration:none";
     row.appendChild(bc); row.appendChild(ba);
     wrap.appendChild(row);
     return wrap;

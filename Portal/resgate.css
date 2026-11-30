@@ -163,9 +163,9 @@
 .rg-ped-det { padding: 8px 14px 12px; background: var(--vf-surface-2); border-bottom: 1px solid var(--vf-border); }
 
 /* Lote */
-.rg-lote-barra { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; z-index: 20; background: var(--vf-text); color: #fff; border-radius: var(--vf-radius-pill); padding: 6px 8px 6px 16px; display: flex; gap: 8px; align-items: center; box-shadow: var(--vf-shadow-modal); }
+.rg-lote-barra { position: fixed; left: 50%; transform: translateX(-50%); bottom: 16px; z-index: 20; background: var(--vf-text); color: var(--vf-surface); border-radius: var(--vf-radius-pill); padding: 6px 8px 6px 16px; display: flex; gap: 8px; align-items: center; box-shadow: var(--vf-shadow-modal); }
 .rg-lote-barra[hidden] { display: none; }
-.rg-lote-barra .vf-btn--ghost { color: #fff; }
+.rg-lote-barra .vf-btn--ghost { color: var(--vf-surface); }
 .rg-wiz { display: flex; gap: 14px; padding: 6px 0 8px; font-size: 12.5px; color: var(--vf-text-muted); }
 .rg-wiz .is-ativo { color: var(--vf-text); font-weight: var(--vf-fw-semibold); } .rg-wiz .is-feito { color: var(--vf-primary-strong); }
 .rg-ajustes { display: flex; flex-wrap: wrap; gap: 10px 20px; font-size: 13px; color: var(--vf-text-secondary); }

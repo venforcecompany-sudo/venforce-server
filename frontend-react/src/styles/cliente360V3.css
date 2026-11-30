@@ -545,7 +545,7 @@
   background: repeating-linear-gradient(
     -45deg,
     var(--vf-danger) 0 3px,
-    color-mix(in srgb, var(--vf-danger) 55%, white) 3px 6px
+    color-mix(in srgb, var(--vf-danger) 55%, var(--vf-surface)) 3px 6px
   );
 }
 
@@ -1760,10 +1760,17 @@ th.is-ordenada .c360d-tabela__seta { opacity: 1; color: var(--vf-primary); }
   margin: calc(var(--vf-sp-6) * -1) calc(var(--vf-sp-6) * -1) 0;
   padding: 6px var(--vf-sp-6);
   background: var(--vf-neutral-strong);
-  color: #fff;
+  color: var(--vf-text-on-primary);
   font-size: 11px;
 }
 
 .c360d-preview__barra strong { font-weight: var(--vf-fw-semibold); }
 .c360d-preview__barra label { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .c360d-preview__barra .vf-select { height: 24px; font-size: 11px; }
+
+@media screen {
+  [data-theme="dark"] .c360d-preview__barra {
+    background: var(--vf-neutral-bg);
+    color: var(--vf-neutral-strong);
+  }
+}

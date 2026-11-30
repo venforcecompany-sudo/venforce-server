@@ -32,7 +32,7 @@
 .ds-account > span:last-child { display: flex; flex-direction: column; min-width: 0; }
 .ds-account strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; }
 .ds-account small, .ds-muted { color: var(--vf-text-muted); font-size: .72rem; }
-.ds-market { display: grid; place-items: center; flex: 0 0 34px; height: 34px; border-radius: .55rem; background: #e7edf9; color: #2457a7; font: 700 .7rem var(--vf-font-mono); }
+.ds-market { display: grid; place-items: center; flex: 0 0 34px; height: 34px; border-radius: .55rem; background: var(--vf-info-bg); color: var(--vf-info-strong); font: 700 .7rem var(--vf-font-mono); }
 .ds-market--shopee { background: #fff0e8; color: #d9571d; }
 .ds-library-head { display: flex; justify-content: space-between; gap: 1rem; align-items: end; margin-top: 1.5rem; }
 .ds-search-field { width: min(300px, 100%); }
@@ -497,7 +497,7 @@
 .dt-preview-panel {
   min-width: 0;
   padding: var(--vf-sp-4);
-  background: #f0f2f6;
+  background: var(--vf-bg-2);
 }
 
 .dt-preview-panel__toolbar {
@@ -603,7 +603,7 @@
 .dt-thumbnail {
   min-width: 84px;
   padding: 3px;
-  border: 1px solid #cdd2dd;
+  border: 1px solid var(--vf-border-strong);
   border-radius: var(--vf-radius-sm);
   background: var(--vf-surface);
   color: var(--vf-text-secondary);
@@ -778,4 +778,9 @@
   .dt-editor-toolbar__main {
     flex-wrap: wrap;
   }
+}
+
+/* Marketplace badge is editor chrome, independent of the artwork palette. */
+@media screen {
+  [data-theme="dark"] .ds-market--shopee { background: #351f19; color: #ffac94; }
 }

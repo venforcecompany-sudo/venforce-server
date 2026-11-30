@@ -1153,7 +1153,7 @@
   border-radius: 8px;
   background: var(--vf-surface, #fff);
   color: var(--vf-text);
-  box-shadow: 0 4px 16px rgb(27 29 40 / 16%);
+  box-shadow: var(--vf-shadow-popover);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -2067,8 +2067,7 @@
   background: var(--vf-surface);
   border-radius: var(--vf-radius-lg);
   box-shadow:
-    0 24px 64px rgba(27, 29, 40, 0.28),
-    0 4px 16px rgba(27, 29, 40, 0.14);
+    var(--vf-shadow-modal);
 }
 
 /* Botões dentro do modal seguem a densidade do canva (34/28px), um pouco
@@ -4603,7 +4602,7 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   font: inherit;
   text-align: left;
   cursor: pointer;
-  box-shadow: 0 6px 16px -6px rgba(15, 122, 82, 0.5);
+  box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--vf-success) 50%, transparent);
   transition: background 0.15s, box-shadow 0.15s;
 }
 
@@ -4681,7 +4680,7 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
 /* "Transferir promoção": mesmo botão do Radar, na cor de informação. */
 .am-transf-abrir {
   background: var(--vf-info);
-  box-shadow: 0 6px 16px -6px rgba(29, 95, 184, 0.5);
+  box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--vf-info) 50%, transparent);
 }
 
 /* Versão compacta: ícone + título + seta, sem alargar a barra — se ela passar
@@ -4870,7 +4869,7 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   max-width: 100%;
   height: 100%;
   background: var(--vf-surface);
-  box-shadow: -12px 0 32px rgba(27, 29, 40, 0.16);
+  box-shadow: var(--vf-shadow-modal);
   color: var(--vf-text);
   font-family: var(--vf-font-body);
 }
@@ -5534,7 +5533,7 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   width: min(1180px, 100%);
   height: min(900px, 100%);
   border-radius: var(--vf-radius);
-  box-shadow: 0 24px 64px rgba(27, 29, 40, 0.28);
+  box-shadow: var(--vf-shadow-modal);
   overflow: hidden;
 }
 @media (max-width: 760px) {
@@ -5668,4 +5667,10 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   font-size: var(--vf-fs-2xs);
   color: var(--vf-text-muted);
   white-space: nowrap;
+}
+
+/* Semantic button fills become lighter in dark mode; use dark ink for AA contrast. */
+@media screen {
+  [data-theme="dark"] .am-reb-abrir:not(:disabled) { color: var(--vf-bg); }
+  [data-theme="dark"] .am-reb-abrir:not(:disabled) .am-reb-abrir__sub { color: inherit; }
 }

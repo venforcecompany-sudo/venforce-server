@@ -207,7 +207,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--vf-sp-3);
-  background: rgba(247, 248, 251, 0.86);
+  background: color-mix(in srgb, var(--vf-bg) 86%, transparent);
   color: var(--vf-text-secondary);
   font-size: var(--vf-fs-sm);
 }

@@ -206,7 +206,17 @@
 .vf-fin-mesa-cta.is-sucesso:hover:not(:disabled) { background: var(--vf-success-strong); }
 .vf-fin-mesa-cta:disabled { opacity: 0.55; cursor: not-allowed; }
 .vf-fin-mesa-cta:focus-visible { outline: 2px solid var(--vf-focus-color); outline-offset: 2px; }
-.vf-fin-mesa-cta__icone { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: rgba(255, 255, 255, 0.16); }
+.vf-fin-mesa-cta__icone { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, currentColor 16%, transparent); }
+
+@media screen {
+  [data-theme="dark"] .vf-fin-mesa-cta.is-sucesso {
+    color: var(--vf-success-strong);
+    background: var(--vf-success-bg);
+  }
+  [data-theme="dark"] .vf-fin-mesa-cta.is-sucesso:hover:not(:disabled) {
+    background: var(--vf-success-bg-hover);
+  }
+}
 .vf-fin-mesa-cta__texto { display: flex; flex-direction: column; line-height: 1.2; }
 .vf-fin-mesa-cta__titulo { font-size: var(--vf-fs-sm, 0.875rem); font-weight: var(--vf-fw-bold, 700); }
 .vf-fin-mesa-cta__apoio { font-size: 11.5px; opacity: 0.85; }

@@ -542,6 +542,11 @@
 .vf-shell__logout:hover .vf-shell__logout-icon { transform: translateX(2px); }
 .vf-shell__logout-icon { transition: transform var(--vf-duration) var(--vf-ease); }
 .vf-shell__logout:focus-visible { outline: none; box-shadow: var(--vf-focus-ring); }
+/* Botão de tema: mesmo formato do Sair, empurra os dois para a direita. */
+.vf-shell__theme + .vf-shell__logout { margin-left: 0; }
+.vf-shell__theme:hover { background: var(--vf-surface-hover); color: var(--vf-text); }
+.vf-shell__theme-icon { transition: transform var(--vf-duration) var(--vf-ease); }
+.vf-shell__theme:hover .vf-shell__theme-icon { transform: rotate(-20deg); }
 
 /* ── Rail (recolhida pelo usuário ou faixa 861–1200) ─────────────────────
    `.is-rail` vem de vf-shell.js (emRail()). Os ícones NÃO mudam de lugar
@@ -586,6 +591,7 @@
 .vf-shell__sidebar.is-rail { scrollbar-width: none; }
 .vf-shell__sidebar.is-rail::-webkit-scrollbar { display: none; }
 .vf-shell__sidebar.is-rail .vf-shell__logout { margin-left: 0; }
+.vf-shell__sidebar.is-rail .vf-shell__theme { margin-left: 0; }
 .vf-shell__sidebar.is-rail .vf-shell__unavailable > summary { text-align: center; padding-inline: 0; overflow: hidden; white-space: nowrap; font-size: 0; }
 .vf-shell__sidebar.is-rail .vf-shell__unavailable > summary::before { content: "···"; font-size: var(--vf-fs-sm); letter-spacing: 0.1em; }
 

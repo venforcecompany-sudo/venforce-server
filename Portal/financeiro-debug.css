@@ -170,7 +170,7 @@ table.fdbg-table thead th {
 
 table.fdbg-table tbody td {
   padding: 5px 8px;
-  border-bottom: 1px solid var(--vf-border-subtle, #eef0f4);
+  border-bottom: 1px solid var(--vf-border, #eef0f4);
   vertical-align: top;
 }
 
@@ -181,7 +181,7 @@ table.fdbg-table tbody tr:hover { background: var(--vf-surface-2, #fbfbfe); }
   font-size: 0.75rem;
 }
 
-.fdbg-muted { color: var(--vf-text-tertiary, #969cad); }
+.fdbg-muted { color: var(--vf-text-muted, #969cad); }
 
 .fdbg-badge {
   display: inline-flex;
@@ -200,7 +200,7 @@ table.fdbg-table tbody tr:hover { background: var(--vf-surface-2, #fbfbfe); }
 .fdbg-badge.warning { background: var(--vf-warning-bg, #fdf1de); color: var(--vf-warning-strong, #93590a); }
 .fdbg-badge.error { background: var(--vf-danger-bg, #fbe7e5); color: var(--vf-danger-strong, #b3261e); }
 
-.fdbg-absent { color: var(--vf-text-tertiary, #969cad); font-style: italic; }
+.fdbg-absent { color: var(--vf-text-muted, #969cad); font-style: italic; }
 .fdbg-zero-real { color: var(--vf-text, #1b1d28); font-weight: 600; }
 
 /* ── Stat cards (ponte Shopee) ────────────────────────────────────────── */
@@ -271,7 +271,7 @@ table.fdbg-table tbody tr:hover { background: var(--vf-surface-2, #fbfbfe); }
 .fdbg-trace-step.skip { opacity: 0.55; }
 .fdbg-trace-step.ambiguous { background: var(--vf-warning-bg, #fdf1de); }
 
-.fdbg-trace-step__idx { font-family: var(--vf-font-mono); color: var(--vf-text-tertiary); }
+.fdbg-trace-step__idx { font-family: var(--vf-font-mono); color: var(--vf-text-muted); }
 .fdbg-trace-step__field { font-family: var(--vf-font-mono); font-weight: 600; }
 .fdbg-trace-step__value { font-family: var(--vf-font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -279,7 +279,7 @@ table.fdbg-table tbody tr:hover { background: var(--vf-surface-2, #fbfbfe); }
 
 .fdbg-json {
   background: var(--vf-surface-2, #101116);
-  color: #d7dae2;
+  color: var(--vf-text);
   border-radius: 10px;
   padding: 12px;
   font-family: var(--vf-font-mono);
@@ -290,9 +290,10 @@ table.fdbg-table tbody tr:hover { background: var(--vf-surface-2, #fbfbfe); }
   word-break: break-word;
 }
 
-:root:not([data-theme="light"]) .fdbg-json,
-:root[data-theme="dark"] .fdbg-json {
-  background: #14151b;
+@media screen {
+  :root[data-theme="dark"] .fdbg-json {
+    background: var(--vf-bg-2);
+  }
 }
 
 .fdbg-copy-btn {
