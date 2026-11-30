@@ -125,7 +125,7 @@ tela já usa:
 | E6a | Ads e Full no `/read/bootstrap` (caches do Financeiro) + bloco no fechamento | `1c136a2f`, `bd38e7a6` | sem chamada ao ML; período parcial ⇒ incompatível; PG real (8) + tela (8) | **feito** |
 | E6b | detalhamento financeiro do pedido (`composicaoFinanceira`) + extrato | `c30fa39b`, `120c3d38` | identidade fecha; "não coletado" ≠ "sem desconto"; HTML sem a composição igual ao anterior; PG real + tela (18) | **feito** |
 | E7 | formato 2 dos compactos + motor grava a composição (flag `CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL` + `_CONTAS`, desligada) | `e804d290`, `fd4dd27c` | flag desligada ⇒ motor `deepEqual`; ligada ⇒ resultado, totais e pendências idênticos; PG real linhas × compacto; 5 modos verdes | **feito** |
-| E8 | coleta de Discounts e Billing no sync da Central | — | ver §5.1 | **desenhado**; precisa de autorização para chamadas reais |
+| E8 | coleta de Discounts e Billing no sync da Central (flag `CENTRAL_VENDAS_COMPOSICAO_COLETA` + `_CONTAS`, desligada) | `0d1d7f83`, `b47d2f72` | §5.1; 20 unitários + 11 PG; Billing compacto = cru na composição; carry-over sem chamada | **feito**; piloto = doc 12 §12, P8 |
 | E9 | L1, custo por variação: comparador | `4473284d` | Δ de CMV por item antes de qualquer troca | comparador **feito**; troca = **decisão** |
 | E10 | identidade da base no import (L5) + pendência "base alterada" no extrato | `38ec104d` (+ E6b) | por conteúdo; 14 ms em 20 mil linhas; sem recálculo | **feito** |
 
@@ -169,4 +169,5 @@ Atualizado em 27/11 com a validação real (doc 12 §7):
 - Estornos de Full não foram observados. O Full não tem janela parcial (só mensal no Financeiro).
 - O filtro incremental por `date_last_updated` em `/orders/search` ainda não foi validado com conta real.
 - L1 (custo por variação): nenhuma base ML de produção tem custo diferente por variação; a regra fica como está.
-- Reembolso parcial (`partially_refunded`) não abatido: lacuna real (doc 12 §7.5); a decisão depende de provar quem bancou.
+- Reembolso parcial: desde `2061acaf` o pedido sai como `parcial`, com a pendência `reembolso_parcial_nao_atribuido`, e o resultado não muda. O abatimento segue dependendo de provar quem bancou: a evidência por pedido sai do `central-vendas-reembolso-parcial-investigar.js`, que roda no Shell.
+- Rebate e tarifa líquida, conta 41, 30/11 (dados do Sentinel, sem chamada nova): 142 de 142 pedidos cruzados com tarifa da Central = `net` do Billing (Δ 0 centavo); 24 com rebate, todos incorporados; 106 em pack. Quantidade maior que 1 e Full continuam sem evidência.
