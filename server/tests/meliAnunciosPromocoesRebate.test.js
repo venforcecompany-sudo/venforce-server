@@ -263,8 +263,27 @@ async function run() {
     assert.strictEqual(sem.sugestao, null);
 
     assert.deepStrictEqual(svc.resumir([{ status: "recomendado" }, { status: "escolha" }, { status: "descartado" }, { status: "descartado" }]),
-      { recomendado: 1, escolha: 1, sem_ganho: 0, descartado: 2 });
+      { recomendado: 1, escolha: 1, piso: 0, sem_ganho: 0, descartado: 2 });
     ok("classificação: recomendado / escolha / sem_ganho + resumo");
+
+    // Piso de margem: cliente de 16% que aceita 10% nas promoções com subsídio.
+    const semPiso = svc.classificarItem({ referencia: ref, candidatas: [cand("P1", 0.12, 11), cand("P2", 0.09, 8)] });
+    assert.strictEqual(semPiso.status, "sem_ganho", "sem piso, margem menor continua fora");
+    const noPiso = svc.classificarItem({ referencia: ref, candidatas: [cand("P1", 0.12, 11), cand("P2", 0.09, 8), cand("P3", 0.1, 9.5)], margemMinima: 0.1 });
+    assert.strictEqual(noPiso.status, "piso");
+    assert.deepStrictEqual(noPiso.candidatas.map((c) => c.promotionId), ["P1", "P3"], "exatamente no piso entra; abaixo (9%) fica fora");
+    assert.ok(noPiso.candidatas.every((c) => c.noPiso === true && c.melhorMargem === false && c.melhorLucro === false));
+    assert.deepStrictEqual(noPiso.sugestao, { porMargem: "P1", porLucro: "P1" });
+    assert.strictEqual(noPiso.candidatas[0].ganhoMargemPp, -4, "a perda de margem aparece negativa");
+    const pisoToda = svc.classificarItem({ referencia: ref, candidatas: [cand("P1", 0.12, 11)], criterio: "margem", margemMinima: 0.1 });
+    assert.strictEqual(pisoToda.status, "piso", "vale também na loja toda");
+    // Com ganho, as do piso viram opções extras no fim (status não muda).
+    const comGanho = svc.classificarItem({ referencia: ref, candidatas: [cand("A", 0.18, 17.1), cand("P1", 0.12, 11)], margemMinima: 0.1 });
+    assert.strictEqual(comGanho.status, "recomendado");
+    assert.deepStrictEqual(comGanho.candidatas.map((c) => [c.promotionId, c.noPiso]), [["A", false], ["P1", true]]);
+    assert.deepStrictEqual(comGanho.sugestao, { porMargem: "A", porLucro: "A" }, "sugestão nunca sai do piso quando há ganho");
+    assert.deepStrictEqual(svc.resumir([{ status: "piso" }, { status: "recomendado" }]), { recomendado: 1, escolha: 0, piso: 1, sem_ganho: 0, descartado: 0 });
+    ok("piso de margem: promoções que reduzem a margem até o piso entram em 'piso' (ou como opção extra)");
   }
 
   // ── 5. Paginação do ML (os dois formatos) ─────────────────────────────────
@@ -501,7 +520,7 @@ async function run() {
     assert.strictEqual(job.status, "concluido");
     assert.strictEqual(job.progresso_total, 3);
     assert.deepStrictEqual(job.progressos.slice(1).sort(), [1, 2, 3], "progresso gravado a cada item");
-    assert.deepStrictEqual(job.resultado.resumo, { recomendado: 1, escolha: 0, sem_ganho: 0, descartado: 2 });
+    assert.deepStrictEqual(job.resultado.resumo, { recomendado: 1, escolha: 0, piso: 0, sem_ganho: 0, descartado: 2 });
     assert.deepStrictEqual(job.resultado.itens.map((i) => [i.itemId, i.status, i.motivo]), [
       ["MLB1", "recomendado", null],
       ["MLB2", "descartado", "SEM_CANDIDATA"],
@@ -509,9 +528,9 @@ async function run() {
     ]);
 
     const lido = await svc.lerJob({ jobId: 1, cliente, mlUserId: "111" }, t.deps);
-    assert.deepStrictEqual(Object.keys(lido.job).sort(), ["erro", "execucao", "fase", "id", "modoLoja", "progresso", "referencia", "resultado", "status"]);
-    assert.deepStrictEqual(job.progresso_resumo, { recomendado: 1, escolha: 0, sem_ganho: 0, descartado: 2 }, "placar parcial por status");
-    assert.deepStrictEqual(lido.job.progresso, { total: 3, processados: 3, resumo: { recomendado: 1, escolha: 0, sem_ganho: 0, descartado: 2 } });
+    assert.deepStrictEqual(Object.keys(lido.job).sort(), ["erro", "execucao", "fase", "id", "margemMinima", "modoLoja", "progresso", "referencia", "resultado", "status"]);
+    assert.deepStrictEqual(job.progresso_resumo, { recomendado: 1, escolha: 0, piso: 0, sem_ganho: 0, descartado: 2 }, "placar parcial por status");
+    assert.deepStrictEqual(lido.job.progresso, { total: 3, processados: 3, resumo: { recomendado: 1, escolha: 0, piso: 0, sem_ganho: 0, descartado: 2 } });
     assert.strictEqual(lido.job.fase, "analise");
     assert.strictEqual(lido.job.execucao, null);
 
@@ -520,6 +539,27 @@ async function run() {
     const outraConta = await svc.lerJob({ jobId: 1, cliente, mlUserId: "999" }, t.deps);
     assert.strictEqual(outraConta.httpStatus, 404, "nem por outra conta ML do mesmo cliente");
     ok("job: iniciar, uma análise por cliente, worker, progresso, resumo, leitura restrita");
+  }
+
+  {
+    // Piso de margem: validado em %, gravado como fração no JSON da referência e devolvido em %.
+    for (const ruim of [0, -5, 90, "abc"]) {
+      const r = await svc.iniciarAnalise({ cliente, contexto, body: { margemMinima: ruim } }, depsJob().deps);
+      assert.strictEqual(r.codigo, "PISO_MARGEM_INVALIDO", `piso ${ruim} recusado`);
+      assert.strictEqual(r.httpStatus, 400);
+    }
+    const t = depsJob();
+    const r = await svc.iniciarAnalise({ cliente, contexto, body: { referencia: { id: "C-MLB1", tipo: "SELLER_CAMPAIGN" }, margemMinima: "10,5" } }, t.deps);
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(t.repo.jobs.get(r.jobId).referencia.margemMinima, 0.105);
+    await t.agendados[0]();
+    const lido = await svc.lerJob({ jobId: r.jobId, cliente, mlUserId: "111" }, t.deps);
+    assert.strictEqual(lido.job.margemMinima, 10.5);
+    assert.strictEqual(lido.job.modoLoja, false);
+    const semPiso = depsJob();
+    const r2 = await svc.iniciarAnalise({ cliente, contexto, body: { referencia: { id: "C-MLB1", tipo: "SELLER_CAMPAIGN" } } }, semPiso.deps);
+    assert.strictEqual((await svc.lerJob({ jobId: r2.jobId, cliente, mlUserId: "111" }, semPiso.deps)).job.margemMinima, null);
+    ok("piso de margem: validação, persistência na referência do job e leitura em %");
   }
 
   {
