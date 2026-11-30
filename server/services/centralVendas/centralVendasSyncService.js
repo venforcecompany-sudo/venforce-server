@@ -38,6 +38,7 @@ const { buscarFretesEmLote } = require("./centralVendasFreteService");
 const { prepararEnvioCompartilhado, repartirCentavos, entraNoRateioEnvio, OBS_ENVIO_COMPARTILHADO } = require("./centralVendasEnvioCompartilhado");
 const { resolverPacksDoRun } = require("./centralVendasPackResolver");
 const composicaoPromocional = require("./centralVendasComposicaoPromocional");
+const composicaoColeta = require("./centralVendasComposicaoColeta");
 const { assinaturaBaseCustos } = require("./centralVendasBaseCustosAssinatura");
 const {
   buscarClaimsPorPeriodo,
@@ -885,6 +886,8 @@ function buildMotorFromOrders({
         });
         for (const c of informativos) componentes.push(buildComponent(c));
         if (informativos.some((c) => c.tipo === "preco_cheio")) estatComposicao.comPrecoCheio += 1;
+        // E8: carry-over — a evidência mínima (Billing/Discounts) fica no pedido para a próxima noite.
+        if (ev?.registro) pedido.composicaoEvidencia = ev.registro;
         estatComposicao.porEstado[r.estado] = (estatComposicao.porEstado[r.estado] || 0) + 1;
         // Só o que não é deduzível dos componentes: estado e códigos de divergência.
         if (r.estado !== "NAO_VERIFICADO" || r.divergencias.length) {
@@ -1451,6 +1454,22 @@ function createCentralVendasSyncService(repository = getRepository(), db = pool)
       ? await sourceService.calcularCompletudeDoRun(runId, { runStatus: "completed", db })
       : null;
 
+    // E8 — Discounts e Billing para a composição promocional (flag por conta, desligada por padrão).
+    // Fora do caminho crítico: nunca lança, orçamento/prazo próprios; sem evidência ⇒ NAO_VERIFICADO.
+    const clienteContaIdRun = context.conta?.id ?? null;
+    const composicaoLigada = composicaoPromocional.isComposicaoPromocionalHabilitada({ clienteContaId: clienteContaIdRun });
+    let evidenciasPorPedido = null;
+    let estatColeta = null;
+    if (composicaoLigada && composicaoColeta.isColetaHabilitada({ clienteContaId: clienteContaIdRun }) && orders.length) {
+      assertNaoCancelado(signal, "coleta de Discounts/Billing");
+      const coleta = await composicaoColeta.coletarEvidencias({
+        db, clienteId: cliente.id, clienteContaId: clienteContaIdRun, sellerId, orders, competencias: [...grupos.keys()],
+      });
+      evidenciasPorPedido = coleta.evidenciasPorPedido;
+      estatColeta = coleta.estat;
+      console.log(`[centralVendas] coleta Discounts/Billing conta=${clienteContaIdRun}: ${JSON.stringify(estatColeta)}`);
+    }
+
     for (const [comp, groupOrders] of grupos) {
       const motorResult = buildMotorFromOrders({
         orders: groupOrders,
@@ -1464,8 +1483,8 @@ function createCentralVendasSyncService(repository = getRepository(), db = pool)
         competencia: comp,
         ordersContexto: packLote.ordersContexto,
         packsIncompletos: packLote.packsIncompletos,
-        composicao: composicaoPromocional.isComposicaoPromocionalHabilitada({ clienteContaId: context.conta?.id ?? null })
-          ? { clienteContaId: context.conta?.id ?? null, sellerId, evidenciasPorPedido: null }
+        composicao: composicaoLigada
+          ? { clienteContaId: clienteContaIdRun, sellerId, evidenciasPorPedido }
           : null,
       });
       // M4, seção 8: NÃO pular competências com 0 pedidos — um snapshot

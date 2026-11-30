@@ -133,3 +133,15 @@ test("flag: desligada por padrão, liga por conta ou '*'", () => {
   assert.equal(cp.isComposicaoPromocionalHabilitada({ clienteContaId: 41 }, { CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL: "true", CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL_CONTAS: "21,41" }), true);
   assert.equal(cp.isComposicaoPromocionalHabilitada({ clienteContaId: 7 }, { CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL: "1", CENTRAL_VENDAS_COMPOSICAO_PROMOCIONAL_CONTAS: "*" }), true);
 });
+
+test("E8: evidência com registro ⇒ composicaoEvidencia no pedido (carry-over), resultado/totais/pendências iguais", () => {
+  const reg = { v: 1, h: "abc", b: evidencias.get("5000001").billing.results[0], be: "2026-11-30T00:00:00Z", d: evidencias.get("5000001").descontos, de: "2026-11-30T00:00:00Z", od: "discounts_api" };
+  const comReg = new Map([["5000001", { ...evidencias.get("5000001"), registro: reg }]]);
+  const sem = buildMotorFromOrders({ ...base, composicao: { ...conta, evidenciasPorPedido: evidencias } });
+  const com = buildMotorFromOrders({ ...base, composicao: { ...conta, evidenciasPorPedido: comReg } });
+  const p = com.pedidos.find((x) => String(x.pedidoId) === "5000001");
+  assert.deepEqual(p.composicaoEvidencia, reg);
+  assert.equal(com.pedidos.filter((x) => x.composicaoEvidencia).length, 1);
+  const tira = (m) => ({ ...m, pedidos: m.pedidos.map(({ composicaoEvidencia, ...r }) => r) });
+  assert.deepEqual(tira(com), tira(sem), "só o registro muda; nada no resultado");
+});
