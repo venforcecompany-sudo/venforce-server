@@ -326,7 +326,7 @@ function filtrarCandidatasNoPreco(promocoes, precoHoje, excluir = []) {
 function margemNoPreco({ preco, rebate = 0, custo, aliquota, taxaFixa = null, cotacao }) {
   const p = num(preco);
   if (p === null || p <= 0) return { ok: false, motivo: "preco_invalido" };
-  if (num(custo) === null) return { ok: false, motivo: "custo_ausente" };
+  if (!(num(custo) > 0)) return { ok: false, motivo: "custo_ausente" };
   const aliq = num(aliquota);
   if (aliq === null) return { ok: false, motivo: "aliquota_ausente" };
   if (aliq < 0 || aliq > 1) return { ok: false, motivo: "aliquota_fora_da_faixa" };
@@ -1087,7 +1087,11 @@ async function avaliarItem({ itemId, anuncio, naReferencia, referencia, custos, 
   if (!custos || custos.erro) {
     return descartar(MOTIVOS.SEM_CUSTO, custos && custos.erro ? `Base de Custos indisponível: ${custos.erro}` : null);
   }
-  if (num(custos.custo) === null) return descartar(MOTIVOS.SEM_CUSTO);
+  // Custo 0 na Base = não cadastrado (planilha subida com o MLB e custo zerado):
+  // comparar margem com custo 0 inventa lucro, então descarta como sem custo.
+  if (!(num(custos.custo) > 0)) {
+    return descartar(MOTIVOS.SEM_CUSTO, num(custos.custo) === 0 ? "Custo cadastrado como 0,00 na Base de Custos — cadastre o custo real para comparar a margem." : null);
+  }
   const aliq = num(custos.aliquota);
   if (aliq === null || aliq < 0 || aliq > 1) {
     return descartar(MOTIVOS.SEM_CUSTO, "Base de Custos sem alíquota de imposto válida para este anúncio.");
