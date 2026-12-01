@@ -380,7 +380,12 @@ async function run() {
     const r2 = await svc.avaliarItem(entrada({ custos: { erro: "Base não vinculada" } }), depsItem());
     assert.strictEqual(r2.motivo, "SEM_CUSTO");
     assert.ok(/Base não vinculada/.test(r2.motivoTexto));
-    ok("sem custo → SEM_CUSTO (inclusive Base indisponível)");
+    // Planilha subida com o MLB e custo 0 (caso AMR): 0 = não cadastrado.
+    const r3 = await svc.avaliarItem(entrada({ custos: { custo: 0, aliquota: 0.06, taxaFixa: 0 } }), depsItem());
+    assert.strictEqual(r3.motivo, "SEM_CUSTO");
+    assert.ok(/0,00/.test(r3.motivoTexto));
+    assert.strictEqual(svc.margemNoPreco({ preco: 95, custo: 0, aliquota: 0.1, cotacao: { comissao: 11, frete: 10, frete_aplicavel: true, motivos: {} } }).ok, false);
+    ok("sem custo → SEM_CUSTO (inclusive Base indisponível e custo 0 na Base)");
   }
   {
     assert.strictEqual((await svc.avaliarItem(entrada({ naReferencia: false }), depsItem())).motivo, "FORA_DA_REFERENCIA");
