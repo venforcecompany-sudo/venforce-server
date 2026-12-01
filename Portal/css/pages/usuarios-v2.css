@@ -177,3 +177,21 @@
   .vu-col-date,
   .vu-col-actions { width: auto; }
 }
+
+/* Foto de perfil ao lado do nome (ou as iniciais, sem foto). */
+.vu-nome { display: inline-flex; align-items: center; gap: var(--vf-sp-2); }
+.vu-foto {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--vf-primary-soft);
+  color: var(--vf-primary-strong);
+  font-size: var(--vf-fs-2xs);
+  font-weight: var(--vf-fw-bold);
+}
+.vu-foto img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

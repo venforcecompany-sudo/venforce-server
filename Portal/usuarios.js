@@ -95,6 +95,22 @@ function showError(msg) {
   if (badge) badge.style.display = "none";
 }
 
+/* ── FOTO DE PERFIL ──────────────────────────────────────── */
+const FOTOS = new Map(); // userId -> data URL
+function iniciaisDe(nome) {
+  const partes = String(nome || "").trim().split(/\s+/).filter(Boolean);
+  if (!partes.length) return "?";
+  const a = partes[0][0] || "";
+  const b = partes.length > 1 ? partes[partes.length - 1][0] : "";
+  return (a + b).toUpperCase();
+}
+function fotoUsuario(id, nome) {
+  const src = FOTOS.get(String(id));
+  return src
+    ? `<span class="vu-foto has-img" aria-hidden="true"><img src="${esc(src)}" alt=""></span>`
+    : `<span class="vu-foto" aria-hidden="true">${esc(iniciaisDe(nome))}</span>`;
+}
+
 /* ── CARREGAR DADOS ──────────────────────────────────────── */
 async function loadUsuarios() {
   if (!TOKEN) return;
@@ -103,9 +119,13 @@ async function loadUsuarios() {
 
   try {
     // Carrega usuários + vínculos seller em paralelo
-    const [resU, resV] = await Promise.all([
+    const [resU, resV, resF] = await Promise.all([
       fetch(`${API_BASE}/usuarios`, { headers: { Authorization: "Bearer " + TOKEN } }),
       fetch(`${API_BASE}/seller/vinculos`, { headers: { Authorization: "Bearer " + TOKEN } })
+        .catch(() => null),
+      // Fotos de perfil (cada pessoa troca a própria no rodapé da barra
+      // lateral). Opcional: sem a rota, a lista segue com as iniciais.
+      fetch(`${API_BASE}/usuario-imagens`, { headers: { Authorization: "Bearer " + TOKEN } })
         .catch(() => null),
     ]);
 
@@ -125,6 +145,14 @@ async function loadUsuarios() {
         if (!uid) return;
         if (!vinculoMap.has(uid)) vinculoMap.set(uid, []);
         vinculoMap.get(uid).push(v);
+      });
+    }
+
+    FOTOS.clear();
+    if (resF && resF.ok) {
+      const dataF = await resF.json().catch(() => ({}));
+      (dataF.imagens || []).forEach(f => {
+        if (f && f.userId && typeof f.imagem === "string" && /^data:image\//.test(f.imagem)) FOTOS.set(String(f.userId), f.imagem);
       });
     }
 
@@ -241,7 +269,7 @@ function renderSecao(grupo, lista, vinculoMap, bodyId, countId) {
 
     return `
       <tr>
-        <td><strong>${esc(nome)}</strong></td>
+        <td><span class="vu-nome">${fotoUsuario(id, u.nome)}<strong>${esc(nome)}</strong></span></td>
         <td class="vu-cell-muted">${esc(email)}</td>
         ${sellerInfo}
         <td>${statusBadge(ativo)}</td>

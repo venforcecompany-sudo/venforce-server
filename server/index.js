@@ -79,6 +79,7 @@ const squadsRoutes = require("./routes/squadsRoutes");
 const painelContasRoutes = require("./routes/painelContasRoutes");
 const clienteResponsaveisRoutes = require("./routes/clienteResponsaveisRoutes");
 const clienteImagemRoutes = require("./routes/clienteImagemRoutes");
+const usuarioImagemRoutes = require("./routes/usuarioImagemRoutes");
 const visaoRoutes = require("./routes/visaoRoutes");
 const inicioRoutes = require("./routes/inicioRoutes");
 const financeiroVisaoRoutes = require("./routes/financeiroVisaoRoutes");
@@ -884,6 +885,8 @@ if (process.env.SENTINEL_VIGIA_LEITURA_ENABLED === "1") require("./services/sent
 app.use("/clientes", clienteResponsaveisRoutes);
 // Imagem (avatar) do Cliente — tela Clientes e Contas. Rotas aditivas.
 app.use("/cliente-imagens", clienteImagemRoutes);
+// Foto de perfil dos usuários (leitura). Trocar a própria: /me/avatar.
+app.use("/usuario-imagens", usuarioImagemRoutes);
 app.use("/", tiktokShopRoutes);
 app.use("/shopee", shopeeRoutes);
 app.use("/integracoes", integracoesMatrizRoutes);
