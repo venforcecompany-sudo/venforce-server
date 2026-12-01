@@ -34,6 +34,7 @@ const TOKEN_KEY = "vf-token";
 const USER_KEY = "vf-user";
 const COLLAPSE_KEY = "vf-sidebar-collapsed"; // preferência de UI (§9.2) — localStorage é correto AQUI
 const AVATARES_KEY = "vf-shell-avatares"; // cache da aba (sessionStorage) dos avatares de cliente
+const MEU_AVATAR_KEY = "vf-shell-meu-avatar"; // cache da aba (sessionStorage) da foto do usuário, + ":<id>"
 
 /* ── Modelo de navegação (MASTER_SPEC §9.5) ──────────────────────────────
    30 links em 5 grupos incoerentes → 8 módulos contextuais + globais +
@@ -401,6 +402,54 @@ function safeSessionStorage() {
   }
 }
 
+/* ── Foto de perfil: arquivo → miniatura ─────────────────────────────────
+   Recorte quadrado no CENTRO (cover) — o avatar é redondo e é rosto, não
+   logo (o avatar de cliente usa "contain" para não cortar logos). 256px em
+   WebP fica em poucas dezenas de KB; o backend aceita até 300 KB. */
+const FOTO_TIPOS = /^image\/(png|jpeg|webp)$/;
+const FOTO_MAX_ARQUIVO = 10 * 1024 * 1024;
+const FOTO_MAX_ENVIO = 300 * 1024;
+
+function lerArquivoComoImagem(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("Não foi possível ler esta imagem.")); };
+    img.src = url;
+  });
+}
+
+function miniaturaQuadrada(img, lado) {
+  const canvas = document.createElement("canvas");
+  canvas.width = lado;
+  canvas.height = lado;
+  const ctx = canvas.getContext("2d");
+  const corte = Math.min(img.naturalWidth, img.naturalHeight);
+  const sx = Math.round((img.naturalWidth - corte) / 2);
+  const sy = Math.round((img.naturalHeight - corte) / 2);
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, sx, sy, corte, corte, 0, 0, lado, lado);
+  let dataUrl = canvas.toDataURL("image/webp", 0.88);
+  if (!dataUrl.startsWith("data:image/webp")) dataUrl = canvas.toDataURL("image/jpeg", 0.88);
+  return dataUrl;
+}
+
+function bytesDoDataUrl(dataUrl) {
+  const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+  return Math.floor((b64.length * 3) / 4);
+}
+
+async function prepararFotoPerfil(file) {
+  if (!file) throw new Error("Nenhum arquivo escolhido.");
+  if (!FOTO_TIPOS.test(file.type)) throw new Error("Use uma imagem PNG, JPG ou WebP.");
+  if (file.size > FOTO_MAX_ARQUIVO) throw new Error("Imagem grande demais. Use um arquivo de até 10 MB.");
+  const img = await lerArquivoComoImagem(file);
+  let dataUrl = miniaturaQuadrada(img, 256);
+  if (bytesDoDataUrl(dataUrl) > FOTO_MAX_ENVIO) dataUrl = miniaturaQuadrada(img, 160);
+  return dataUrl;
+}
+
 /* ── Adaptador padrão de API (real) para vf-context.init({ api }) ────────
    C1 (maratona Pessoa 1) — a carteira do shell passa a vir de
    GET /me/context (server/routes/meRoutes.js + services/meService.js), a
@@ -592,6 +641,169 @@ export function createVfShell(options = {}) {
       (src ? `<img src="${fmt.escapeHTML(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">` : "") +
       "</span>"
     );
+  }
+
+  /* ── Foto de perfil do usuário ───────────────────────────────────────────
+     Cada pessoa troca a PRÓPRIA foto clicando no avatar do rodapé da
+     sidebar (GET/PUT/DELETE /me/avatar). Sem foto, ficam as iniciais. Mesmo
+     esquema de cache do avatar de cliente: a última foto fica no
+     sessionStorage (chave por usuário) para a próxima página não piscar. */
+  const perfilApi = options.perfilApi && typeof options.perfilApi.carregar === "function" ? options.perfilApi : null;
+  let meuAvatar = null;
+  let perfilMenuAberto = false;
+  let perfilOcupado = false;
+  let perfilAviso = null; // { texto, tom: "erro" | "ok" }
+  let perfilMenuEl = null;
+  let inputFoto = null; // criado uma vez: um re-render no meio da escolha não pode perder o `change`
+  function chaveMeuAvatar() {
+    const u = getUser() || {};
+    return u.id != null ? `${MEU_AVATAR_KEY}:${u.id}` : null;
+  }
+  function definirMeuAvatar(src) {
+    meuAvatar = typeof src === "string" && /^data:image\//.test(src) ? src : null;
+    const chave = chaveMeuAvatar();
+    try {
+      if (sessao && chave) meuAvatar ? sessao.setItem(chave, meuAvatar) : sessao.removeItem(chave);
+    } catch {
+      /* cota cheia — segue só em memória */
+    }
+  }
+  if (perfilApi) {
+    try {
+      const chave = chaveMeuAvatar();
+      const salvo = sessao && chave ? sessao.getItem(chave) : null;
+      if (salvo && /^data:image\//.test(salvo)) meuAvatar = salvo;
+    } catch {
+      /* cache inválido — a rota repõe */
+    }
+  }
+  function redesenhar() {
+    render(ctxStore.getSnapshot());
+  }
+  function recarregarMeuAvatar() {
+    if (!perfilApi) return;
+    Promise.resolve()
+      .then(() => perfilApi.carregar())
+      .then((data) => {
+        if (!data) return;
+        const novo = (data.avatar && data.avatar.imagem) || null;
+        if (novo === meuAvatar) return;
+        definirMeuAvatar(novo);
+        redesenhar();
+      })
+      .catch(() => {
+        /* rota fora (backend antigo): ficam as iniciais */
+      });
+  }
+  function abrirMenuPerfil(aberto) {
+    perfilMenuAberto = aberto;
+    if (!aberto) perfilAviso = null;
+    redesenhar();
+    if (aberto && perfilMenuEl) {
+      const primeiro = perfilMenuEl.querySelector(".vf-menu__item:not([disabled])");
+      if (primeiro) setTimeout(() => primeiro.focus(), 0);
+    }
+  }
+  async function enviarFotoPerfil(file) {
+    if (!perfilApi || perfilOcupado || !file) return;
+    perfilOcupado = true;
+    perfilAviso = { texto: "Enviando foto…", tom: "ok" };
+    redesenhar();
+    try {
+      const dataUrl = await prepararFotoPerfil(file);
+      const data = await perfilApi.salvar(dataUrl);
+      definirMeuAvatar((data && data.avatar && data.avatar.imagem) || dataUrl);
+      perfilMenuAberto = false;
+      perfilAviso = null;
+    } catch (err) {
+      perfilMenuAberto = true;
+      perfilAviso = { texto: (err && err.message) || "Não foi possível salvar a foto.", tom: "erro" };
+    } finally {
+      perfilOcupado = false;
+      redesenhar();
+    }
+  }
+  async function removerFotoPerfil() {
+    if (!perfilApi || perfilOcupado) return;
+    perfilOcupado = true;
+    redesenhar();
+    try {
+      await perfilApi.remover();
+      definirMeuAvatar(null);
+      perfilMenuAberto = false;
+      perfilAviso = null;
+    } catch (err) {
+      perfilAviso = { texto: (err && err.message) || "Não foi possível remover a foto.", tom: "erro" };
+    } finally {
+      perfilOcupado = false;
+      redesenhar();
+    }
+  }
+  function escolherFotoPerfil() {
+    if (!inputFoto) {
+      inputFoto = el("input", "vf-visually-hidden");
+      inputFoto.type = "file";
+      inputFoto.accept = "image/png,image/jpeg,image/webp";
+      inputFoto.tabIndex = -1;
+      inputFoto.setAttribute("aria-hidden", "true");
+      inputFoto.addEventListener("change", () => {
+        const file = inputFoto.files && inputFoto.files[0];
+        inputFoto.value = "";
+        if (file) enviarFotoPerfil(file);
+      });
+      (doc.body || dom.root).appendChild(inputFoto);
+    }
+    inputFoto.click();
+  }
+  // Menu no <body> com position: fixed — dentro da sidebar ele seria cortado
+  // pelo overflow dela (no rail ela tem 64px). Abre para cima quando o avatar
+  // está embaixo (sidebar) e para baixo quando está no topo (≤860px).
+  function pintarMenuPerfil(gatilho, nomeUsuario) {
+    if (perfilMenuEl) {
+      perfilMenuEl.remove();
+      perfilMenuEl = null;
+    }
+    if (!perfilApi || !perfilMenuAberto || !gatilho) return;
+    const menu = el("div", "vf-menu vf-shell__perfil-menu");
+    menu.id = "vf-perfil-menu";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Foto de perfil");
+    menu.appendChild(el("div", "vf-menu__label", fmt.escapeHTML(nomeUsuario)));
+    const trocar = el("button", "vf-menu__item", meuAvatar ? "Trocar foto" : "Adicionar foto");
+    trocar.type = "button";
+    trocar.setAttribute("role", "menuitem");
+    trocar.disabled = perfilOcupado;
+    trocar.addEventListener("click", escolherFotoPerfil);
+    menu.appendChild(trocar);
+    if (meuAvatar) {
+      const remover = el("button", "vf-menu__item vf-shell__perfil-remover", "Remover foto");
+      remover.type = "button";
+      remover.setAttribute("role", "menuitem");
+      remover.disabled = perfilOcupado;
+      remover.addEventListener("click", removerFotoPerfil);
+      menu.appendChild(remover);
+    }
+    const nota = el("p", "vf-shell__perfil-nota" + (perfilAviso && perfilAviso.tom === "erro" ? " is-erro" : ""));
+    nota.setAttribute("role", perfilAviso && perfilAviso.tom === "erro" ? "alert" : "status");
+    nota.textContent = perfilAviso ? perfilAviso.texto : "PNG, JPG ou WebP. A foto é cortada em quadrado.";
+    menu.appendChild(nota);
+    menu.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        abrirMenuPerfil(false);
+        const g = doc.getElementById("vf-perfil-trigger");
+        if (g) g.focus();
+      }
+    });
+    (doc.body || dom.root).appendChild(menu);
+    perfilMenuEl = menu;
+    const r = gatilho.getBoundingClientRect();
+    const vw = win ? win.innerWidth : 1024;
+    const vh = win ? win.innerHeight : 768;
+    const largura = menu.offsetWidth || 240;
+    menu.style.left = `${Math.max(8, Math.min(r.left, vw - largura - 8))}px`;
+    if (r.top > vh / 2) menu.style.bottom = `${vh - r.top + 8}px`;
+    else menu.style.top = `${r.bottom + 8}px`;
   }
 
   // Logo da plataforma da operação com o estado da conexão como selo no canto.
@@ -889,10 +1101,35 @@ export function createVfShell(options = {}) {
 
     const footer = el("div", "vf-shell__footer");
     const nomeUsuario = user.nome || "Usuário";
-    footer.innerHTML =
-      `<span class="vf-shell__avatar" data-tip="${fmt.escapeHTML(nomeUsuario)}">${fmt.escapeHTML(fmt.iniciais(user.nome))}</span>` +
-      `<span class="vf-shell__user"><b>${fmt.escapeHTML(nomeUsuario)}</b>` +
+    const iniciaisUsuario = fmt.escapeHTML(fmt.iniciais(user.nome));
+    const fotoUsuario = meuAvatar ? `<img src="${fmt.escapeHTML(meuAvatar)}" alt="" decoding="async">` : iniciaisUsuario;
+    const papelUsuario = `<span class="vf-shell__user"><b>${fmt.escapeHTML(nomeUsuario)}</b>` +
       `<small>${fmt.escapeHTML(String(user.role || "").toLowerCase() === "admin" ? "Administrador" : "Usuário")}</small></span>`;
+    let gatilhoPerfil = null;
+    if (perfilApi) {
+      // Avatar vira botão: abre o menu "Adicionar/Trocar foto · Remover foto".
+      gatilhoPerfil = el(
+        "button",
+        "vf-shell__avatar vf-shell__avatar--btn" + (meuAvatar ? " has-img" : "") + (perfilOcupado ? " is-enviando" : ""),
+        fotoUsuario
+      );
+      gatilhoPerfil.type = "button";
+      gatilhoPerfil.id = "vf-perfil-trigger";
+      gatilhoPerfil.dataset.tip = meuAvatar ? "Trocar foto de perfil" : "Adicionar foto de perfil";
+      gatilhoPerfil.setAttribute("aria-label", `Foto de perfil de ${nomeUsuario}`);
+      gatilhoPerfil.setAttribute("aria-haspopup", "menu");
+      gatilhoPerfil.setAttribute("aria-expanded", perfilMenuAberto ? "true" : "false");
+      if (perfilMenuAberto) gatilhoPerfil.setAttribute("aria-controls", "vf-perfil-menu");
+      gatilhoPerfil.addEventListener("click", (e) => {
+        e.stopPropagation();
+        abrirMenuPerfil(!perfilMenuAberto);
+      });
+      footer.appendChild(gatilhoPerfil);
+      footer.insertAdjacentHTML("beforeend", papelUsuario);
+    } else {
+      footer.innerHTML =
+        `<span class="vf-shell__avatar" data-tip="${fmt.escapeHTML(nomeUsuario)}">${iniciaisUsuario}</span>` + papelUsuario;
+    }
     const sair = el("button", "vf-shell__logout");
     sair.innerHTML = svgIcone(UI_ICONS.sair, "vf-shell__logout-icon", 16);
     sair.type = "button";
@@ -902,6 +1139,7 @@ export function createVfShell(options = {}) {
     if (typeof window !== "undefined" && window.vfTheme) footer.appendChild(botaoTema());
     footer.appendChild(sair);
     host.appendChild(footer);
+    pintarMenuPerfil(gatilhoPerfil, nomeUsuario);
 
     aplicarGating(snap);
 
@@ -1345,6 +1583,10 @@ export function createVfShell(options = {}) {
   // para a contextbar em telas estreitas (§19.1) e sai de dentro de `host`.
   if (doc && typeof doc.addEventListener === "function") {
     doc.addEventListener("click", (e) => {
+      if (perfilMenuAberto && !perfilOcupado) {
+        const noMenu = typeof e.target.closest === "function" && e.target.closest(".vf-shell__perfil-menu, #vf-perfil-trigger");
+        if (!noMenu) abrirMenuPerfil(false);
+      }
       if (!dropdownAberto) return;
       const dentro = typeof e.target.closest === "function" && e.target.closest(".vf-shell__context");
       if (dentro) return; // gatilhos e itens já fecham pelo próprio handler
@@ -1377,6 +1619,7 @@ export function createVfShell(options = {}) {
 
   const unsubscribe = ctxStore.subscribe((snap) => render(snap));
   recarregarAvatares();
+  recarregarMeuAvatar();
 
   return {
     setUnificacaoUiEnabled(value) {
@@ -1456,7 +1699,15 @@ function bootProduction() {
   loadDebugClientIfSafe();
   const scope = document.body ? document.body.dataset.vfScope || "global" : "global";
 
-  const shell = createVfShell({ getUser: readUser, carregarAvatares: () => vfApi.get("/cliente-imagens") });
+  const shell = createVfShell({
+    getUser: readUser,
+    carregarAvatares: () => vfApi.get("/cliente-imagens"),
+    perfilApi: {
+      carregar: () => vfApi.get("/me/avatar"),
+      salvar: (imagem) => vfApi.put("/me/avatar", { body: { imagem } }),
+      remover: () => vfApi.delete("/me/avatar"),
+    },
+  });
   if (!shell) return null; // abortou: .vf-sidebar já presente (layout.js)
 
   vfContext.init({ api: createProductionContextApi(vfApi), user, scope });
