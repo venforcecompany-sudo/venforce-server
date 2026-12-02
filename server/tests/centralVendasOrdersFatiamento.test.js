@@ -84,3 +84,50 @@ test("acima do teto global ⇒ não busca, incompleto (memória protegida)", asy
   assert.equal(r.data.length, 0);
   assert.equal(ml.chamadas.length, 1);
 });
+
+// ML que, na 1ª leitura de cada janela, pula 1 pedido e repete outro (deslocamento de offset).
+function mlComDeslocamento(pedidos) {
+  const lidas = new Map();
+  const fn = async (_c, path) => {
+    const q = new URLSearchParams(path.split("?")[1]);
+    const chave = q.get("order.date_created.from") + q.get("order.date_created.to");
+    const offset = Number(q.get("offset"));
+    const limit = Number(q.get("limit"));
+    const from = Date.parse(q.get("order.date_created.from"));
+    const to = Date.parse(q.get("order.date_created.to"));
+    const dentro = pedidos.filter((p) => { const t = Date.parse(p.date_created); return t >= from && t <= to; });
+    if (offset === 0) lidas.set(chave, (lidas.get(chave) || 0) + 1);
+    let lista = dentro;
+    if (lidas.get(chave) === 1 && dentro.length > 60) lista = [...dentro.slice(0, 50), dentro[49], ...dentro.slice(51)]; // pula o 51º, repete o 50º
+    return { ok: true, status: 200, data: { results: lista.slice(offset, offset + limit), paging: { total: dentro.length } } };
+  };
+  return { fn };
+}
+
+test("faltou 1 por deslocamento ⇒ relê uma vez, une e fica completo", async () => {
+  const pedidos = universo(80); // 2.400, sem divisão
+  const r = await fetchAllOrders(1, 9, "2026-11-01", "2026-11-30", opts(mlComDeslocamento(pedidos).fn));
+  assert.equal(r.completeness.complete, true);
+  assert.equal(r.data.length, 2400);
+  assert.equal(r.completeness.metadata.relida, true);
+});
+
+test("deslocamento em fatias de conta grande ⇒ completo após releitura", async () => {
+  const pedidos = universo(218); // 6.540, com divisão
+  const r = await fetchAllOrders(1, 9, "2026-11-01", "2026-11-30", opts(mlComDeslocamento(pedidos).fn));
+  assert.equal(r.completeness.complete, true);
+  assert.equal(r.data.length, 6540);
+});
+
+test("faltou muito ⇒ não relê, segue incompleto", async () => {
+  const pedidos = universo(80);
+  const fn = async (_c, path) => {
+    const q = new URLSearchParams(path.split("?")[1]);
+    const offset = Number(q.get("offset"));
+    const lista = pedidos.slice(0, 2000);
+    return { ok: true, status: 200, data: { results: offset < 2000 ? lista.slice(offset, offset + 50) : [], paging: { total: 2400 } } };
+  };
+  const r = await fetchAllOrders(1, 9, "2026-11-01", "2026-11-30", opts(fn));
+  assert.equal(r.completeness.complete, false);
+  assert.equal(r.completeness.metadata.relida, undefined);
+});
