@@ -413,6 +413,9 @@ function parseShopeeFinancialRows(rows) {
         findField(row, ["valor estimado do frete", "frete", "shipping"])
       ),
       adjustments: readShopeeOrderAdjustments(row),
+      // Modalidade logística ("Opção de envio"): decide se o frete pago pelo
+      // comprador fica com o vendedor (ver isShopeeSellerDeliveryOption).
+      shippingOption: String(findExactColumn(row, "Opção de envio") ?? "").trim(),
       profit: profitRaw,
       isCancelled,
       isReturn,
@@ -490,6 +493,29 @@ function findExactColumn(row, header) {
     if (normalizeKey(key) === target) return value;
   }
   return "";
+}
+
+// Modalidades em que o vendedor faz a entrega e a Shopee não cobra o frete: o
+// frete pago pelo comprador entra na Renda do vendedor. Renda oficial (nov/2026,
+// "Entrega Direta"): comprador pagou o frete, Shopee cobrou 0 e a Renda subiu
+// exatamente esse valor. Na logística da Shopee (Shopee Xpress etc.) o frete do
+// comprador é repassado à transportadora e segue neutro. "Retirada pelo
+// Comprador" fica de fora enquanto não houver Renda oficial que comprove.
+const SHOPEE_SELLER_DELIVERY_OPTIONS = Object.freeze(["Entrega Direta"]);
+
+function isShopeeSellerDeliveryOption(option) {
+  const normalized = normalizeKey(String(option ?? ""));
+  if (!normalized) return false;
+  return SHOPEE_SELLER_DELIVERY_OPTIONS.some((candidate) => normalizeKey(candidate) === normalized);
+}
+
+// O pedido só é de entrega do vendedor se TODAS as linhas com modalidade
+// preenchida concordarem (linhas mistas não recebem o crédito).
+function isShopeeSellerDeliveryOrder(orderLines) {
+  const options = (orderLines || [])
+    .map((line) => String(line.shippingOption ?? "").trim())
+    .filter((value) => value !== "");
+  return options.length > 0 && options.every(isShopeeSellerDeliveryOption);
 }
 
 function readShopeeOrderAdjustments(row) {
@@ -2501,6 +2527,8 @@ function processShopeeFinancialOrders({
     coins: { orders: 0, total: 0 },
     card: { orders: 0, total: 0 },
     couponIncentive: { orders: 0, total: 0 },
+    // Frete pago pelo comprador que fica com o vendedor (Entrega Direta).
+    sellerDeliveryShipping: { orders: 0, total: 0 },
   };
 
   for (const [orderId, orderLines] of orders.entries()) {
@@ -2696,23 +2724,33 @@ function processShopeeFinancialOrders({
       }
       const directCompensation = round2(direct.coins + direct.card);
       const couponIncentiveCredit = adj.couponIncentive > 0 ? adj.couponIncentive : 0;
+      // Entrega Direta: o frete que o comprador pagou fica com o vendedor (a
+      // Shopee não cobra frete). Valor de nível pedido (uma vez, mesmo com
+      // várias linhas). Frete grátis (cupom de frete) => comprador pagou 0 =>
+      // nenhum crédito: o frete estimado nunca vira receita.
+      const sellerDeliveryShippingCredit =
+        adj.buyerShipping > 0 && isShopeeSellerDeliveryOrder(orderLines) ? adj.buyerShipping : 0;
 
-      let productSide; // líquido de descontos, sem o frete pago pelo comprador
+      let productSide; // líquido de descontos (frete do comprador só na Entrega Direta)
       if (totalGlobal.present) {
         const diff = round2(totalGlobal.value - expectedTotalGlobal);
         if (Math.abs(diff) <= 0.011) {
           // Total global = o que o comprador pagou; moedas/cartão voltam
           // pela Shopee.
-          productSide = round2(totalGlobal.value - adj.buyerShipping + directCompensation + couponIncentiveCredit);
+          productSide = round2(totalGlobal.value - adj.buyerShipping + directCompensation + couponIncentiveCredit + sellerDeliveryShippingCredit);
           totalGlobalVerifiedOrders += 1;
         } else {
           // Total global não fecha com as colunas: usa só o que a identidade
           // sustenta (subtotal − descontos do vendedor) e declara a divergência.
-          productSide = round2(orderGross - sellerSideDiscounts - adj.coins - adj.card + directCompensation + couponIncentiveCredit);
+          productSide = round2(orderGross - sellerSideDiscounts - adj.coins - adj.card + directCompensation + couponIncentiveCredit + sellerDeliveryShippingCredit);
           reasons.push({ reason: "total_global_divergente", value: Math.abs(diff) });
         }
       } else {
-        productSide = round2(orderGross - sellerSideDiscounts - adj.coins - adj.card + directCompensation + couponIncentiveCredit);
+        productSide = round2(orderGross - sellerSideDiscounts - adj.coins - adj.card + directCompensation + couponIncentiveCredit + sellerDeliveryShippingCredit);
+      }
+      if (sellerDeliveryShippingCredit > 0) {
+        shopeeDirectCompensation.sellerDeliveryShipping.orders += 1;
+        shopeeDirectCompensation.sellerDeliveryShipping.total = round2(shopeeDirectCompensation.sellerDeliveryShipping.total + sellerDeliveryShippingCredit);
       }
       orderLevelAdjustmentsAppliedTotal = round2(orderLevelAdjustmentsAppliedTotal + sellerSideDiscounts);
       for (const key of ["coins", "card"]) {
@@ -3247,4 +3285,6 @@ module.exports = {
   shopeeSkuTokensFuzzyCompatible,
   selectShopeeBridgeIdentity,
   resolveShopeeParentItemCost,
+  isShopeeSellerDeliveryOption,
+  isShopeeSellerDeliveryOrder,
 };
