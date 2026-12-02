@@ -282,8 +282,9 @@ async function relerSeFaltouPouco(r, reler) {
   if (c.complete || c.reason !== "ORDERS_COUNT_MISMATCH" || c.expectedCount == null) return r;
   const falta = c.expectedCount - c.receivedCount;
   if (falta <= 0 || falta > Math.max(RELEITURA_MAX_FALTA, Math.floor(c.expectedCount * 0.01))) return r;
-  const r2 = await reler();
-  if (r2.dividir) return r;
+  let r2;
+  try { r2 = await reler(); } catch (_) { return r; } // releitura é bônus: falhou, fica como estava (incompleto)
+  if (!r2 || r2.dividir) return r;
   const seen = new Map();
   for (const o of [...r.data, ...r2.data]) {
     const id = o?.id != null ? String(o.id) : null;
@@ -316,7 +317,10 @@ async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, opts = {}, 
   const podeDividir = String(dateFrom) < String(dateTo);
   let r = await fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: podeDividir });
   if (!r.dividir) {
-    r = await relerSeFaltouPouco(r, () => fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: false }));
+    // Releitura na ORDEM INVERSA: com pedidos de mesmo date_created na fronteira de
+    // página, a ordem entre eles não é determinística e a MESMA leitura repete o
+    // mesmo pulo (visto em 02/12: 6540/6541 duas vezes). Inverter muda as fronteiras.
+    r = await relerSeFaltouPouco(r, () => fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: false, sort: "date_desc" }));
     ctx.total += r.data.length;
     ctx.fatias += 1;
     return r;
@@ -371,7 +375,7 @@ async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, opts = {}, 
 }
 
 async function fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, {
-  mlFetchFn = mlFetchCentral, sleepFn = sleep, maxAttempts = ORDERS_MAX_ATTEMPTS, signal = null, dividirSeExceder = false,
+  mlFetchFn = mlFetchCentral, sleepFn = sleep, maxAttempts = ORDERS_MAX_ATTEMPTS, signal = null, dividirSeExceder = false, sort = null,
 } = {}) {
   const seen = new Map();
   let receivedRaw = 0;
@@ -391,6 +395,7 @@ async function fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, {
       "order.date_created.to": janela.to,
       limit: String(PAGE_LIMIT),
       offset: String(offset),
+      ...(sort ? { sort } : {}),
     });
 
     const { ok, status, data, attempts } = await fetchOrdersPageComRetry(

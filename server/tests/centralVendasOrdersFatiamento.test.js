@@ -131,3 +131,22 @@ test("faltou muito ⇒ não relê, segue incompleto", async () => {
   assert.equal(r.completeness.complete, false);
   assert.equal(r.completeness.metadata.relida, undefined);
 });
+
+// Pulo DETERMINÍSTICO na ordem crescente (empate de date_created na fronteira):
+// toda leitura date_asc pula o mesmo pedido; date_desc devolve todos.
+test("pulo persistente na ordem crescente ⇒ releitura em date_desc completa", async () => {
+  const pedidos = universo(80);
+  const sorts = [];
+  const fn = async (_c, path) => {
+    const q = new URLSearchParams(path.split("?")[1]);
+    const offset = Number(q.get("offset"));
+    const sort = q.get("sort") || "date_asc";
+    if (offset === 0) sorts.push(sort);
+    const lista = sort === "date_desc" ? [...pedidos].reverse() : [...pedidos.slice(0, 50), pedidos[49], ...pedidos.slice(51)];
+    return { ok: true, status: 200, data: { results: lista.slice(offset, offset + 50), paging: { total: pedidos.length } } };
+  };
+  const r = await fetchAllOrders(1, 9, "2026-11-01", "2026-11-30", opts(fn));
+  assert.equal(r.completeness.complete, true);
+  assert.equal(r.data.length, 2400);
+  assert.deepEqual(sorts, ["date_asc", "date_desc"]);
+});
