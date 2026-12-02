@@ -485,3 +485,54 @@ Nenhum dado histórico é apagado.
   `*` no Full = só as contas da rodada com histórico de Full, com teto de 10 por rodada em rodízio e respeitando a pausa `billing_429`. Na primeira noite de cada conta nova não há manifesto anterior, então o mês é gravado inteiro: ~58 MB para as 8 contas. O reuso aparece a partir da segunda noite.
 - **G2:** as mesmas quatro variáveis com `*`.
 - **Coleta de Discounts/Billing:** segue por conta (`_CONTAS`). Ela entra numa conta da fase depois que o reuso daquela conta estiver comprovado, porque a primeira coleta regrava o pedido uma vez para guardar a evidência.
+
+## 15. Noturnos de 01/12 e 02/12, avanço para G1 e correções (02/12)
+
+**G0 (21, 41 e 248), critérios do §14 atendidos:**
+
+| critério | evidência |
+|---|---|
+| estabilidade | 01/12: 3/3 `completed` (73 s). 02/12: 6/6 `completed` (nov e primeiro import de dez, 57 s). 0 `failed` |
+| paridade | C1 e C2 exatos nos imports 5132, 5133, 5138, 5148, 5149 e 5150 |
+| reuso | 248 em 01/12 (import 5138): 75 próprios + 1.333 vinculados, ou seja, 98,9% do import anterior. 21: 378 vinculados (5133). 41: 256 vinculados (5132) |
+| armazenamento | banco estável em ~5.350 MB, com o espaço livre das ondas de retenção reaproveitado |
+| banco e API | sem crash-recovery (postmaster desde 10/11); pool sem `waiting`; um único 502, o do deploy |
+| duração | rodada em menos de 2 min |
+
+**Rate limit do Full, corrigido no #451:**
+- o `/monthly/periods` tem limite próprio. Dá 429 de dia (contas 12, 65, 86 e 90) e, de noite, na 41, logo depois do Full da 248;
+- a pausa global `billing_429` que o Full gravava parava a coleta de Discounts/Billing da mesma rodada;
+- agora o Full grava `billing_periods_429` e respeita as duas pausas. A coleta e o Sentinel seguem só com `billing_429`.
+
+**G1 aplicado em 02/12** (variáveis do §14), com a preparação feita à tarde em vez de esperar a noite:
+- rodada das 12:27: 22 unidades (nov completo + dez 01..01), 0 falhas, 11 min 48 s, pool sem `waiting`;
+- G0 reaproveitado (nenhum run novo). O Full da 41 atualizou;
+- C1 exato em todos os imports publicados de G1;
+- C2 exato. Nas contas 35, 30 e 31, sem base de custos, `custo_produto` e `imposto_interno` ficam NULL nas linhas e 0 no motor, e o pedido aparece como cálculo incompleto, sem custo inventado.
+
+**Completude de contas grandes (#452, #453 e #454):**
+- **origem:** as contas 25 e 66 nunca tinham publicado um mês completo. Em nov, a Orders API informou 6.541 e 18.118 pedidos, e o teto de 100 páginas × 50 truncava a busca;
+- **#452, fatiamento por dia:** com total acima de 5.000, o período é dividido ao meio por dia, recursivamente, e cada fatia é conferida contra o próprio `paging.total`. Teto global de memória `CENTRAL_VENDAS_ORDERS_MAX_TOTAL` (padrão 30.000);
+- **#453, releitura:** se faltaram até 5 pedidos (ou 1%), a janela é relida uma vez e as leituras são unidas por `order.id`. É o deslocamento de offset num conjunto vivo: 2.333/2.334 na 16, que fechou na releitura;
+- **#454, releitura em `date_desc`:** a 25 ficou em 6.540/6.541 duas vezes. O pulo é determinístico (empate de `date_created` na fronteira de página), e inverter a ordem muda as fronteiras;
+- **resultado:** as 11 contas de G1 estão publicadas em nov e dez. A rodada das 13:40 fechou 22/22 `completed` em 4 min 56 s, com a 25 em 6.541/6.541. Paridade: C1 exato, e C2 exato nos 7 tipos do resultado. Na 25 (66 e 16 idem) aparecem também 3 tipos informativos da composição (`comissao_bruta` 904,01, `rebate_marketplace` 185,86 em 105 pedidos e `preco_cheio`), fora do `totaisPorTipo`: não entram no resultado e o rebate não é somado de novo.
+
+**Volume real × projeção:** a projeção do §14 usou imports parciais de out. A 66 tem ~18 mil pedidos por mês e a 25 ~6,5 mil, contra 2.650 e 3.013 nos imports parciais. A 66 levou ~10 min (15.534 envios). O critério "unidade < 10 min" do §14 vale por mês completo de contas comuns. Com reuso, a noite da 66 relê os pedidos, mas grava só os novos e os alterados.
+
+**Coleta de Discounts/Billing e composição promocional:**
+- ligadas em 02/12 para as 11 contas de G1 (`_CONTAS`), com orçamento adaptativo (teto de 250 por conta), carry-over, descontos do Sentinel e pausa `billing_429`;
+- primeira medida, conta 25: 3 lotes de Billing (120 pedidos) e depois 429. A pausa global de 30 min foi registrada, como projetado;
+- a capacidade real do Billing por pedido é menor que o orçamento. O espaçamento passou de 300 ms para 1.500 ms (`CENTRAL_VENDAS_COMPOSICAO_COLETA_INTERVALO_MS`; o Sentinel usa 1.000 ms);
+- a fila drena por prioridade, noite a noite. O que ainda não foi coletado fica `NAO_VERIFICADO`, sem efeito no resultado.
+
+**Evidência financeira adicional (conta 10, pedido 2000019795773476):**
+- o `packId` gravado é 2000016276713299, a venda que o ML mostra, e o envio é 48639804491;
+- componentes: receita 324,85; tarifa −14,29; frete −25,55; CMV −245,00; impostos −41,74. LC −1,73 e MC −0,53%, iguais ao ML ao centavo;
+- a tarifa gravada é a comissão líquida: 34,11 bruta − 19,82 de rebate = 14,29. O rebate já está nela e não é somado de novo;
+- o Sentinel não tem evidência desse pedido (a conta 10 não está na conciliação). A composição vai explicar a bruta, o rebate e a líquida quando a coleta cobrir a conta (G2).
+
+**Critérios que faltam para G2** (77 elegíveis em 02/12: duas contas ML foram conectadas desde 30/11):
+- uma noite de G1 com reuso: o noturno de 03/12, 03:00, relê dez 01..02 e deve vincular o import de dez 01..01 de cada conta nova (vinculados ≥ 90%, C1/C2 exatos);
+- duração da noite com reuso dentro do §14.
+
+Com isso, aplicar as variáveis de G2 (§14) fora de 02:30–05:00.
