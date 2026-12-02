@@ -253,8 +253,83 @@ async function fetchOrdersPageComRetry(clienteId, path, sellerId, { mlFetchFn, s
 // registra em metadata e usa o maior valor visto (seção 18).
 //
 // O 5º argumento é só ponto de injeção de teste (mlFetch/sleep/tentativas).
-async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, {
-  mlFetchFn = mlFetchCentral, sleepFn = sleep, maxAttempts = ORDERS_MAX_ATTEMPTS, signal = null,
+// Conta com mais de MAX_PAGINAS × PAGE_LIMIT pedidos no período (ex.: 6–18 mil
+// em nov/2026): o intervalo é dividido ao meio por DIA, recursivamente, até cada
+// fatia caber no teto de páginas. Cada fatia é conferida contra o próprio
+// paging.total; o conjunto só é completo se TODAS forem. As folgas das janelas
+// se sobrepõem — o dedupe por order.id resolve (o filtro de data literal vem
+// depois, no sync). Teto global de segurança (memória): ORDERS_MAX_TOTAL.
+const ORDERS_MAX_TOTAL = (() => {
+  const n = Number.parseInt(process.env.CENTRAL_VENDAS_ORDERS_MAX_TOTAL, 10);
+  return Number.isFinite(n) && n >= MAX_PAGINAS * PAGE_LIMIT ? n : 30000;
+})();
+
+function meioDoIntervalo(dateFrom, dateTo) {
+  const a = Date.parse(`${dateFrom}T00:00:00Z`);
+  const b = Date.parse(`${dateTo}T00:00:00Z`);
+  const dias = Math.round((b - a) / 86400000);
+  return deslocarDiaIso(dateFrom, Math.floor(dias / 2));
+}
+
+async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, opts = {}, ctx = { total: 0, fatias: 0 }) {
+  const podeDividir = String(dateFrom) < String(dateTo);
+  const r = await fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: podeDividir });
+  if (!r.dividir) {
+    ctx.total += r.data.length;
+    ctx.fatias += 1;
+    return r;
+  }
+  if (ctx.total + r.totalInformado > ORDERS_MAX_TOTAL) {
+    // Acima do teto global: não busca (memória); fica explicitamente incompleto.
+    return {
+      data: [],
+      completeness: {
+        expectedCount: r.totalInformado, receivedCount: 0, receivedRaw: 0, duplicateCount: 0,
+        pagesReceived: 1, pagesExpected: Math.ceil(r.totalInformado / PAGE_LIMIT),
+        complete: false, truncated: true, reason: "ORDERS_TRUNCATED_BY_SAFETY_LIMIT",
+        metadata: { firstReportedTotal: r.totalInformado, lastReportedTotal: r.totalInformado, maxReportedTotal: r.totalInformado, tetoGlobal: ORDERS_MAX_TOTAL },
+      },
+    };
+  }
+  const meio = meioDoIntervalo(dateFrom, dateTo);
+  const a = await fetchAllOrders(clienteId, sellerId, dateFrom, meio, opts, ctx);
+  const b = await fetchAllOrders(clienteId, sellerId, deslocarDiaIso(meio, 1), dateTo, opts, ctx);
+  const seen = new Map();
+  for (const o of [...a.data, ...b.data]) {
+    const id = o?.id != null ? String(o.id) : null;
+    const key = id || `__sem_id_${seen.size}`;
+    if (!seen.has(key)) seen.set(key, o);
+  }
+  const data = [...seen.values()];
+  const ca = a.completeness;
+  const cb = b.completeness;
+  const complete = ca.complete === true && cb.complete === true;
+  const receivedRaw = (ca.receivedRaw || 0) + (cb.receivedRaw || 0);
+  return {
+    data,
+    completeness: {
+      // Completo ⇒ cada fatia leu exatamente o seu paging.total; o esperado do
+      // intervalo é o conjunto único. Incompleto ⇒ o total que o ML informou
+      // para o intervalo inteiro (nunca reescrito para o que foi coletado).
+      expectedCount: complete ? data.length : r.totalInformado,
+      receivedCount: data.length,
+      receivedRaw,
+      duplicateCount: Math.max(0, receivedRaw - data.length),
+      pagesReceived: 1 + (ca.pagesReceived || 0) + (cb.pagesReceived || 0),
+      pagesExpected: complete ? 1 + (ca.pagesExpected || 0) + (cb.pagesExpected || 0) : Math.ceil(r.totalInformado / PAGE_LIMIT),
+      complete,
+      truncated: !complete,
+      reason: complete ? null : (ca.reason || cb.reason || "ORDERS_COUNT_MISMATCH"),
+      metadata: {
+        firstReportedTotal: r.totalInformado, lastReportedTotal: r.totalInformado, maxReportedTotal: r.totalInformado,
+        dividido: true, fatias: ctx.fatias,
+      },
+    },
+  };
+}
+
+async function fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, {
+  mlFetchFn = mlFetchCentral, sleepFn = sleep, maxAttempts = ORDERS_MAX_ATTEMPTS, signal = null, dividirSeExceder = false,
 } = {}) {
   const seen = new Map();
   let receivedRaw = 0;
@@ -300,6 +375,10 @@ async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, {
       if (firstReportedTotal === null) firstReportedTotal = total;
       lastReportedTotal = total;
       maxReportedTotal = maxReportedTotal === null ? total : Math.max(maxReportedTotal, total);
+    }
+    // 1ª página já mostra que o período não cabe no teto de páginas: dividir antes de paginar.
+    if (dividirSeExceder && page === 0 && total !== null && total > MAX_PAGINAS * PAGE_LIMIT) {
+      return { dividir: true, totalInformado: total };
     }
 
     const results = Array.isArray(data?.results) ? data.results : [];

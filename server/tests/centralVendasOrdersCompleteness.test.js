@@ -115,7 +115,7 @@ async function run() {
     // Repete a mesma página (100 chamadas — teto MAX_PAGINAS) para simular
     // um universo maior do que o teto de segurança sem gerar 5001 fixtures.
     const svc = carregarComPaginas([pagina]);
-    const { data, completeness } = await svc.fetchAllOrders(1, "seller1", "2026-08-01", "2026-08-31");
+    const { data, completeness } = await svc.fetchAllOrders(1, "seller1", "2026-08-10", "2026-08-10");
     // Cada página devolve os MESMOS 50 ids (dedupe) — então receivedCount real
     // fica em 50, mas o que importa aqui é: nunca "complete", sempre truncado.
     ok("5: complete=false", completeness.complete === false);
@@ -133,7 +133,7 @@ async function run() {
       paginas.push(paginaDe(ids, 7300));
     }
     const svc = carregarComPaginas(paginas);
-    const { data, completeness } = await svc.fetchAllOrders(1, "seller1", "2026-08-01", "2026-08-31");
+    const { data, completeness } = await svc.fetchAllOrders(1, "seller1", "2026-08-10", "2026-08-10");
     eq("6: received (cap)", data.length, 5000);
     eq("6: expected preservado", completeness.expectedCount, 7300);
     ok("6: complete=false", completeness.complete === false);
