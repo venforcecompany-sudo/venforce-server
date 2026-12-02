@@ -767,8 +767,12 @@ export function createVfShell(options = {}) {
     const menu = el("div", "vf-menu vf-shell__perfil-menu");
     menu.id = "vf-perfil-menu";
     menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", "Foto de perfil");
+    menu.setAttribute("aria-label", "Menu do perfil");
     menu.appendChild(el("div", "vf-menu__label", fmt.escapeHTML(nomeUsuario)));
+    const conta = el("a", "vf-menu__item", "Minha conta");
+    conta.href = "configuracoes.html";
+    conta.setAttribute("role", "menuitem");
+    menu.appendChild(conta);
     const trocar = el("button", "vf-menu__item", meuAvatar ? "Trocar foto" : "Adicionar foto");
     trocar.type = "button";
     trocar.setAttribute("role", "menuitem");

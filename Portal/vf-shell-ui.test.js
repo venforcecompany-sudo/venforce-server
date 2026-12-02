@@ -24,10 +24,14 @@ const assert = require("assert");
 const childProcess = require("child_process");
 const fs = require("fs");
 const http = require("http");
+const os = require("os");
 const path = require("path");
 const { URL } = require("url");
 
 const PORTAL_DIR = __dirname;
+const CHROME = process.env.VF_CHROME_BIN || (process.platform === "win32"
+  ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(fs.existsSync)
+  : "google-chrome");
 
 /* ── Fixtures — mesmo formato dos payloads reais (§18.1/§10.8) ──────────── */
 
@@ -93,6 +97,8 @@ let currentFixture = { portfolio: PORTFOLIO_MAIN, contas: CONTAS_MAIN, failPortf
 let serverPort = 0;
 let meContextRequestCount = 0;
 let legadoPortfolioRequestCount = 0;
+let perfilNomeFixture = "Pedro Gomes";
+const perfilCalls = [];
 
 function harnessHtml(scope, moduleId) {
   return `<!doctype html>
@@ -123,6 +129,32 @@ function startServer() {
     if (u.pathname === "/harness.html") {
       res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" });
       res.end(harnessHtml(u.searchParams.get("scope") || "account", u.searchParams.get("module") || "visao"));
+      return;
+    }
+
+    if (u.pathname === "/me/avatar") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true, avatar: null }));
+      return;
+    }
+    if (u.pathname === "/me/perfil" || u.pathname === "/me/senha") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null;
+        perfilCalls.push({ method: req.method, path: u.pathname, body, authorization: req.headers.authorization });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (u.pathname === "/me/perfil" && req.method === "GET") {
+          res.end(JSON.stringify({ ok: true, perfil: { nome: perfilNomeFixture, email: "pedro@venforce.com" } }));
+          return;
+        }
+        if (u.pathname === "/me/perfil" && req.method === "PATCH") {
+          perfilNomeFixture = body.nome;
+          res.end(JSON.stringify({ ok: true, perfil: { nome: perfilNomeFixture, email: "pedro@venforce.com" } }));
+          return;
+        }
+        res.end(JSON.stringify({ ok: true }));
+      });
       return;
     }
 
@@ -172,6 +204,9 @@ function startServer() {
       if (err) {
         res.writeHead(404).end("not found");
         return;
+      }
+      if (u.pathname === "/configuracoes.html") {
+        contents = Buffer.from(contents.toString("utf8").replace("<head>", `<head><meta name="vf-api-base" content="http://127.0.0.1:${serverPort}">`));
       }
       const ext = path.extname(target);
       const types = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css" };
@@ -267,10 +302,10 @@ async function check(name, fn) {
 async function run() {
   const server = await startServer();
   const debugPort = 14000 + Math.floor(Math.random() * 1000);
-  const chrome = childProcess.spawn("google-chrome", [
+  const chrome = childProcess.spawn(CHROME || "google-chrome", [
     "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
     `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=/tmp/vf-shell-ui-${process.pid}`,
+    `--user-data-dir=${path.join(os.tmpdir(), `vf-shell-ui-${process.pid}`)}`,
     "about:blank",
   ], { stdio: "ignore" });
 
@@ -606,7 +641,27 @@ async function run() {
       assert.ok(await cdp.evaluate("Boolean(document.querySelector('[data-cmd=retry]'))"), "estado de erro deveria oferecer 'Tentar novamente'");
     });
 
-    console.log(`\n✓ ${checks} verificações do vf-shell (S01–S13 + responsividade + C1 /me/context)`);
+    currentFixture = { portfolio: PORTFOLIO_SMALL, contas: CONTAS_MAIN, failPortfolio: false, meContext: ME_CONTEXT };
+    perfilNomeFixture = "Pedro Gomes";
+    perfilCalls.length = 0;
+    await goto("scope=global&module=configuracoes");
+    await waitFor(cdp, "window.VF.context.getPortfolio().length === 9", "shell global da configuração não montou");
+    await cdp.evaluate("document.getElementById('vf-perfil-trigger').click()");
+    await waitFor(cdp, "document.querySelector('#vf-perfil-menu a[href=\\\"configuracoes.html\\\"]')", "Minha conta ausente do menu do avatar");
+    await check("Minha conta — menu do avatar mantém ação de foto e oferece navegação", async () => {
+      const itens = await cdp.evaluate("Array.from(document.querySelectorAll('#vf-perfil-menu [role=menuitem]')).map(function(x){return x.textContent.trim()})");
+      assert.ok(itens.includes("Minha conta"), JSON.stringify(itens));
+      assert.ok(itens.includes("Adicionar foto"), JSON.stringify(itens));
+    });
+    await cdp.evaluate("document.querySelector('#vf-perfil-menu a[href=\\\"configuracoes.html\\\"]').click()");
+    await waitFor(cdp, "location.pathname.endsWith('/configuracoes.html')", "navegação para Minha conta não ocorreu");
+    await check("Minha conta — destino do menu abre a página de configuração", async () => {
+      const tela = await cdp.evaluate("document.body.innerText");
+      assert.ok(tela.includes("Dados do perfil") && tela.includes("Alterar senha"), tela.slice(0, 300));
+      assert.ok(await cdp.evaluate("Boolean(document.getElementById('perfil-form') && document.getElementById('senha-form'))"));
+    });
+
+    console.log(`\n✓ ${checks} verificações do vf-shell e Minha conta`);
   } finally {
     if (cdp) cdp.close();
     chrome.kill("SIGTERM");
