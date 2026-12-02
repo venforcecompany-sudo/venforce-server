@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <script src="./vf-theme.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>VenForce — Minha conta</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./css/vf-tokens-v2.css">
+  <link rel="stylesheet" href="./css/vf-components-v2.css">
+  <link rel="stylesheet" href="./css/vf-shell.css">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <style>
+    .conta-page { width: min(100% - 40px, 880px); margin: 0 auto; padding: 40px 0 56px; }
+    .conta-header { margin-bottom: 28px; }
+    .conta-eyebrow { color: var(--vf-text-muted, #6b7285); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+    .conta-header h1 { margin: 7px 0 8px; color: var(--vf-text, #1b1d28); font: 700 26px/1.2 Manrope, sans-serif; }
+    .conta-header p { margin: 0; color: var(--vf-text-secondary, #545b6e); }
+    .conta-card { background: var(--vf-surface, #fff); border: 1px solid var(--vf-border, #e7e9f0); border-radius: 10px; padding: 24px; margin-bottom: 20px; }
+    .conta-card h2 { margin: 0; font: 600 18px/1.25 Manrope, sans-serif; color: var(--vf-text, #1b1d28); }
+    .conta-card__intro { margin: 6px 0 20px; color: var(--vf-text-secondary, #545b6e); }
+    .conta-form { display: grid; gap: 16px; max-width: 520px; }
+    .conta-field { display: grid; gap: 6px; }
+    .conta-field label { color: var(--vf-text, #1b1d28); font-size: 14px; font-weight: 600; }
+    .conta-field input { box-sizing: border-box; width: 100%; min-height: 40px; padding: 8px 12px; border: 1px solid var(--vf-border-strong, #d6d9e4); border-radius: 6px; background: var(--vf-surface, #fff); color: var(--vf-text, #1b1d28); font: inherit; }
+    .conta-field input:focus { outline: 3px solid color-mix(in srgb, var(--vf-primary, #5a2a8f) 22%, transparent); border-color: var(--vf-primary, #5a2a8f); }
+    .conta-field input[readonly] { background: var(--vf-surface-alt, #fafbfd); color: var(--vf-text-secondary, #545b6e); }
+    .conta-hint { margin: 0; color: var(--vf-text-muted, #6b7285); font-size: 13px; }
+    .conta-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .conta-status { min-height: 22px; margin: 0; font-size: 14px; }
+    .conta-status[data-kind="success"] { color: var(--vf-success, #0f7a52); }
+    .conta-status[data-kind="error"] { color: var(--vf-danger-strong, #a81f1f); }
+    .conta-status[data-kind="info"] { color: var(--vf-text-secondary, #545b6e); }
+    @media (max-width: 600px) { .conta-page { width: min(100% - 28px, 880px); padding-top: 28px; } .conta-card { padding: 18px; } }
+  </style>
+</head>
+<body class="vf-page" data-vf-scope="global" data-vf-module="configuracoes">
+  <main class="conta-page">
+    <header class="conta-header">
+      <div class="conta-eyebrow">Conta pessoal</div>
+      <h1>Minha conta</h1>
+      <p>Atualize seus dados de acesso e mantenha sua conta protegida.</p>
+    </header>
+
+    <section class="conta-card" aria-labelledby="perfil-titulo">
+      <h2 id="perfil-titulo">Dados do perfil</h2>
+      <p class="conta-card__intro">Seu e-mail identifica sua conta e não pode ser alterado aqui.</p>
+      <form id="perfil-form" class="conta-form" method="post" novalidate>
+        <fieldset disabled>
+        <div class="conta-field">
+          <label for="perfil-nome">Nome</label>
+          <input id="perfil-nome" name="nome" type="text" autocomplete="name" required>
+        </div>
+        <div class="conta-field">
+          <label for="perfil-email">E-mail</label>
+          <input id="perfil-email" name="email" type="email" autocomplete="username" readonly>
+        </div>
+        <div class="conta-actions">
+          <button class="vf-btn vf-btn--primary" type="submit" disabled>Salvar alterações</button>
+          <p id="perfil-status" class="conta-status" role="status" aria-live="polite"></p>
+        </div>
+        </fieldset>
+      </form>
+    </section>
+
+    <section class="conta-card" aria-labelledby="senha-titulo">
+      <h2 id="senha-titulo">Alterar senha</h2>
+      <p class="conta-card__intro">Use uma senha com pelo menos 12 caracteres.</p>
+      <form id="senha-form" class="conta-form" method="post" novalidate>
+        <fieldset disabled>
+        <div class="conta-field">
+          <label for="senha-atual">Senha atual</label>
+          <input id="senha-atual" name="senhaAtual" type="password" autocomplete="current-password" required>
+        </div>
+        <div class="conta-field">
+          <label for="senha-nova">Nova senha</label>
+          <input id="senha-nova" name="novaSenha" type="password" autocomplete="new-password" required aria-describedby="senha-regra">
+          <p id="senha-regra" class="conta-hint">Mínimo de 12 caracteres e máximo de 72 bytes em UTF-8.</p>
+        </div>
+        <div class="conta-field">
+          <label for="senha-confirmacao">Confirme a nova senha</label>
+          <input id="senha-confirmacao" name="confirmacao" type="password" autocomplete="new-password" required>
+        </div>
+        <div class="conta-actions">
+          <button class="vf-btn vf-btn--primary" type="submit" disabled>Atualizar senha</button>
+          <p id="senha-status" class="conta-status" role="status" aria-live="polite"></p>
+        </div>
+        </fieldset>
+      </form>
+    </section>
+  </main>
+  <noscript><p class="conta-page" role="status">Ative o JavaScript para carregar seus dados e atualizar sua conta com segurança.</p></noscript>
+  <script type="module" src="./vf-shell.js"></script>
+  <script type="module" src="./configuracoes.js"></script>
+</body>
+</html>
