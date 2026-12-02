@@ -203,21 +203,27 @@ async function lerDescontosDoSentinel(db, { clienteContaId, pedidoIds }) {
   return out;
 }
 
-async function lerPausa(db) {
-  const r = await db.query("SELECT pausado_ate FROM sentinel_conciliacao_controle WHERE chave = $1", [CHAVE_PAUSA_429])
+// Chaves no controle compartilhado com o Sentinel:
+//   billing_429         — Billing por pedido (/billing/integration/.../order/details e /discounts): Sentinel + coleta;
+//   billing_periods_429 — só o /monthly/periods do Full (limite próprio, frequente de dia também). Um 429
+//                         dele NÃO pausa a coleta nem o Sentinel, que usam outro endpoint.
+const CHAVE_PAUSA_PERIODS_429 = "billing_periods_429";
+
+async function lerPausa(db, chave = CHAVE_PAUSA_429) {
+  const r = await db.query("SELECT pausado_ate FROM sentinel_conciliacao_controle WHERE chave = $1", [chave])
     .catch((err) => (err && err.code === "42P01" ? { rows: [] } : Promise.reject(err)));
   const ate = r.rows[0]?.pausado_ate;
   return ate ? new Date(ate).getTime() : null;
 }
 
-async function registrarPausa(db, { ateMs, agoraMs }) {
+async function registrarPausa(db, { ateMs, agoraMs, chave = CHAVE_PAUSA_429, motivo = "central_vendas_composicao_coleta: 429" }) {
   await db.query(
     `INSERT INTO sentinel_conciliacao_controle (chave, pausado_ate, ocorrencias, motivo, atualizado_em)
      VALUES ($1, $2::timestamptz, 1, $3, $4::timestamptz)
      ON CONFLICT (chave) DO UPDATE SET
        pausado_ate = GREATEST(COALESCE(sentinel_conciliacao_controle.pausado_ate, EXCLUDED.pausado_ate), EXCLUDED.pausado_ate),
        ocorrencias = sentinel_conciliacao_controle.ocorrencias + 1, motivo = EXCLUDED.motivo, atualizado_em = EXCLUDED.atualizado_em`,
-    [CHAVE_PAUSA_429, new Date(ateMs).toISOString(), "central_vendas_composicao_coleta: 429", new Date(agoraMs).toISOString()]
+    [chave, new Date(ateMs).toISOString(), motivo, new Date(agoraMs).toISOString()]
   ).catch((err) => (err && err.code === "42P01" ? null : Promise.reject(err)));
 }
 
@@ -460,6 +466,8 @@ module.exports = {
   lerDescontosDoSentinel,
   lerPausa,
   registrarPausa,
+  CHAVE_PAUSA_429,
+  CHAVE_PAUSA_PERIODS_429,
   planejar,
   prioridadeDoPedido,
   orcamentoDaConta,

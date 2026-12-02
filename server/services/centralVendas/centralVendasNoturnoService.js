@@ -272,8 +272,17 @@ function defaultDeps() {
     fullNoturnoConfig: () => fullNoturno.configuracao(),
     contasComHistoricoFull: (db) => fullNoturno.contasComHistoricoFull(db),
     ultimaConsultaFull: (db, p) => fullNoturno.ultimaConsultaFull(db, p),
-    lerPausaBilling: (db) => require("./centralVendasComposicaoColeta").lerPausa(db),
-    registrarPausaBilling: (db, p) => require("./centralVendasComposicaoColeta").registrarPausa(db, p),
+    // Full: respeita as DUAS pausas (Billing por pedido e /monthly/periods), mas o 429 dele só registra a do
+    // /monthly/periods — o limite desse endpoint não deve parar a coleta da Central nem o Sentinel.
+    lerPausaBilling: async (db) => {
+      const c = require("./centralVendasComposicaoColeta");
+      const [a, b] = await Promise.all([c.lerPausa(db, c.CHAVE_PAUSA_429), c.lerPausa(db, c.CHAVE_PAUSA_PERIODS_429)]);
+      return Math.max(a || 0, b || 0) || null;
+    },
+    registrarPausaBilling: (db, p) => {
+      const c = require("./centralVendasComposicaoColeta");
+      return c.registrarPausa(db, { ...p, chave: c.CHAVE_PAUSA_PERIODS_429, motivo: "central_vendas_full_noturno: 429 /monthly/periods" });
+    },
     obterFullDoFechamento: (p) => require("../financeiroFullService").obterFullDoFechamento(p),
     gravarAdsDaJanela: adsJanela.gravarAdsDaJanela,
     reconstruirSnapshotMensal: adapter.reconstruirSnapshotMensal,
@@ -345,7 +354,7 @@ async function atualizarFullDoGrupo(grupo, rotulo, fullCtx, deps) {
         fullCtx.parado429 = true;
         const agora = deps.agora();
         if (typeof deps.registrarPausaBilling === "function") await deps.registrarPausaBilling(deps.db, { ateMs: agora + 30 * 60 * 1000, agoraMs: agora }).catch(() => {});
-        deps.logger.warn(`${LOG} full ${rotulo} conta=${id}: 429 do Billing — pausa global registrada (30 min); o Full das demais contas fica para a próxima rodada`);
+        deps.logger.warn(`${LOG} full ${rotulo} conta=${id}: 429 do /monthly/periods — pausa do Full registrada (30 min; coleta e Sentinel seguem); o Full das demais contas fica para a próxima rodada`);
         continue;
       }
       deps.logger.log(`${LOG} full ${rotulo} conta=${id}: ${resp?.disponivel ? `atualizado custo=${resp.custoFull} definitivo=${resp.definitivo}` : `indisponível ${resp?.codigo || "?"}`}`);
@@ -956,6 +965,7 @@ function exitCodeDoResumo(resumo) {
 }
 
 module.exports = {
+  defaultDeps,
   resolverContasPiloto,
   executarRodada,
   executarRodadaNoturna,
