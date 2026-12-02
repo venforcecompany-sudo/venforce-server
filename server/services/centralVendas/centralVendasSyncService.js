@@ -271,10 +271,52 @@ function meioDoIntervalo(dateFrom, dateTo) {
   return deslocarDiaIso(dateFrom, Math.floor(dias / 2));
 }
 
+// Paginação por offset sobre um conjunto VIVO: um pedido novo no meio da
+// leitura desloca as páginas, um pedido se repete e outro é pulado (visto em
+// 02/12: 6540/6541, 18117/18118, 2333/2334). Se faltou pouco (≤ 1% ou ≤ 5),
+// relê a janela UMA vez e une as duas leituras por order.id. Completo só se a
+// união cobre o total informado na releitura; nunca inventa pedido.
+const RELEITURA_MAX_FALTA = 5;
+async function relerSeFaltouPouco(r, reler) {
+  const c = r.completeness;
+  if (c.complete || c.reason !== "ORDERS_COUNT_MISMATCH" || c.expectedCount == null) return r;
+  const falta = c.expectedCount - c.receivedCount;
+  if (falta <= 0 || falta > Math.max(RELEITURA_MAX_FALTA, Math.floor(c.expectedCount * 0.01))) return r;
+  const r2 = await reler();
+  if (r2.dividir) return r;
+  const seen = new Map();
+  for (const o of [...r.data, ...r2.data]) {
+    const id = o?.id != null ? String(o.id) : null;
+    const key = id || `__sem_id_${seen.size}`;
+    if (!seen.has(key)) seen.set(key, o);
+  }
+  const data = [...seen.values()];
+  const c2 = r2.completeness;
+  const esperado = c2.expectedCount ?? c.expectedCount;
+  const complete = esperado != null && data.length >= esperado && !c2.metadata?.tetoGlobal;
+  const receivedRaw = (c.receivedRaw || 0) + (c2.receivedRaw || 0);
+  return {
+    data,
+    completeness: {
+      ...c,
+      expectedCount: esperado,
+      receivedCount: data.length,
+      receivedRaw,
+      duplicateCount: Math.max(0, receivedRaw - data.length),
+      pagesReceived: (c.pagesReceived || 0) + (c2.pagesReceived || 0),
+      complete,
+      truncated: !complete,
+      reason: complete ? null : c.reason,
+      metadata: { ...c.metadata, relida: true, faltavaNaPrimeira: falta },
+    },
+  };
+}
+
 async function fetchAllOrders(clienteId, sellerId, dateFrom, dateTo, opts = {}, ctx = { total: 0, fatias: 0 }) {
   const podeDividir = String(dateFrom) < String(dateTo);
-  const r = await fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: podeDividir });
+  let r = await fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: podeDividir });
   if (!r.dividir) {
+    r = await relerSeFaltouPouco(r, () => fetchOrdersJanela(clienteId, sellerId, dateFrom, dateTo, { ...opts, dividirSeExceder: false }));
     ctx.total += r.data.length;
     ctx.fatias += 1;
     return r;
