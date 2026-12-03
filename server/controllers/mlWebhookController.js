@@ -69,6 +69,18 @@ async function processarNotificacao(notificacao, deps = {}) {
     })
   );
 
+  // Camada LIVE da Central de Vendas (flag; desligada = nada acontece): só
+  // enfileira o pedido no banco, sem chamar o ML aqui. Falha nunca afeta a resposta.
+  if (notificacao.topic === "orders_v2") {
+    const avisar = deps.avisarLive || ((n) => require("../services/centralVendas/live/centralVendasLiveService").receberAvisoOrders(n));
+    try {
+      await avisar(notificacao);
+    } catch (err) {
+      console.error("[ML webhook] LIVE: falha ao enfileirar pedido:", err?.message || err);
+    }
+    return;
+  }
+
   const itemId = itemIdDaNotificacao(notificacao);
   if (!itemId) return;
   return enfileirarItem(itemId, String(notificacao.userId), deps);
