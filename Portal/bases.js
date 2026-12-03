@@ -31,9 +31,36 @@ function escapeHTML(s) {
 
 function setImportStatus(msg, color) {
   const el = document.getElementById("import-status");
-  el.textContent    = msg;
-  el.style.color    = color || "var(--vf-text-m)";
+  if (!el) return;
+  // Erro é anunciado de forma assertiva; avisos/informações seguem polidos.
+  const erro = !!msg && color === "var(--vf-danger)";
+  el.setAttribute("aria-live", erro ? "assertive" : "polite");
+  if (erro) {
+    el.setAttribute("role", "alert");
+    el.setAttribute("aria-atomic", "true");
+    el.setAttribute("tabindex", "-1");
+  } else {
+    el.removeAttribute("role");
+    el.removeAttribute("aria-atomic");
+    el.removeAttribute("tabindex");
+  }
   el.style.display  = msg ? "block" : "none";
+  el.style.color    = color || "var(--vf-text-m)";
+  el.textContent    = msg;
+}
+
+// O status fica no fim do corpo rolável do modal de importação (abaixo do
+// arquivo). Ao fechar a prévia, em telas baixas (ex.: 1018×602) ele pode
+// nascer fora da área visível. Foca e rola até a mensagem, que é anunciada
+// como alerta por leitores de tela.
+function mostrarErroImportacao(msg) {
+  const el = document.getElementById("import-status");
+  if (!el) return;
+  setImportStatus(msg, "var(--vf-danger)");
+  if (typeof el.scrollIntoView === "function") {
+    el.scrollIntoView({ block: "center", behavior: "auto" });
+  }
+  try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); }
 }
 
 function getImportMarketplace() {
@@ -1441,6 +1468,7 @@ if (dropLabel) {
 
 // ─── Preview ───
 let pendingPreviewData = null; // guarda payload para confirmar depois
+let IMPORT_CONFIRMANDO = false; // guarda síncrona: 1 clique/Enter = 1 POST
 
 function openPreview(payload) {
   pendingPreviewData = payload;
@@ -1527,11 +1555,22 @@ function mensagemErroImportacao(data) {
 }
 
 document.getElementById("preview-confirm").addEventListener("click", async () => {
+  // Guarda síncrona: cliques/Enter repetidos (inclusive dispatchEvent em
+  // botão já desabilitado) não podem gerar um segundo POST de confirmação.
+  if (IMPORT_CONFIRMANDO) return;
+
   const arquivo = document.getElementById("import-arquivo").files?.[0];
   const nome    = document.getElementById("import-nome").value.trim();
   const marketplace = getImportMarketplace();
-  if (!arquivo || !nome || !marketplace) { closePreview(); return; }
+  if (!arquivo || !nome || !marketplace) {
+    closePreview();
+    mostrarErroImportacao("Não foi possível confirmar a importação: arquivo, nome ou marketplace ausente. Revise o formulário e tente novamente.");
+    return;
+  }
 
+  IMPORT_CONFIRMANDO = true;
+  // Limpa erro de tentativa anterior antes de enviar de novo.
+  setImportStatus("", "");
   document.getElementById("preview-confirm").disabled                 = true;
   document.getElementById("preview-confirm-text").textContent        = "Importando…";
   document.getElementById("preview-confirm-spinner").style.display   = "inline-block";
@@ -1583,8 +1622,9 @@ document.getElementById("preview-confirm").addEventListener("click", async () =>
 
   } catch (err) {
     closePreview();
-    setImportStatus("Erro ao importar: " + err.message, "var(--vf-danger)");
+    mostrarErroImportacao("Erro ao importar: " + err.message);
   } finally {
+    IMPORT_CONFIRMANDO = false;
     document.getElementById("preview-confirm").disabled                 = false;
     document.getElementById("preview-confirm-text").textContent        = "Confirmar importação";
     document.getElementById("preview-confirm-spinner").style.display   = "none";
