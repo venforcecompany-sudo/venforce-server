@@ -883,7 +883,7 @@ function resetDataState() {
   F.ok = null; F.erro = null; F.motor = null; F.completude = null; F.snapshot = null; F.contexto = null;
   F.summary = null; F.filteredSummary = null; F.rows = []; F.pagination = null;
   F.daily = []; F.products = []; F.totalFaturamento = 0; F.periodoResp = null;
-  F.custosOperacionais = null;
+  F.custosOperacionais = null; F.live = null;
   F.mp.loadSeq += 1; F.mp.loading = false; F.mp.data = null; F.mp.rowsByOrderId = null;
 }
 
@@ -899,6 +899,8 @@ function applyReadResponse(resp) {
   F.rows = resp.rows; F.pagination = resp.pagination;
   F.motor = resp.motor; F.completude = resp.completude; F.snapshot = resp.snapshot; F.contexto = resp.contexto;
   F.periodoResp = resp.periodo;
+  // Camada LIVE (opt-in no backend): ausente ⇒ tela exatamente como antes.
+  F.live = resp.live && resp.live.disponivel ? resp.live : null;
   // Só o /read/bootstrap traz Ads e Full; um /read de paginação não apaga o que veio.
   if (Object.prototype.hasOwnProperty.call(resp, 'custosOperacionais')) F.custosOperacionais = resp.custosOperacionais || null;
 }
@@ -1081,6 +1083,31 @@ const ORIGEM_LBL = {
 };
 const FONTE_LABEL = { orders: 'Orders', shipments: 'Fretes', claims: 'Pós-venda', returns: 'Devoluções', base: 'Base' };
 
+/* Camada LIVE: vendas recebidas depois do fechamento noturno. Resultado
+   provisório (ou incompleto) até o próximo noturno incorporar o pedido. */
+function liveStatusHtml(live) {
+  const hora = live.ultimaAtualizacao || live.ultimoPedidoEm;
+  const cons = live.oficialAte ? `Consolidado até ${fmtDt(live.oficialAte)}. ` : '';
+  const titulo = `${cons}${num(live.pedidosLive || 0)} pedido(s) do dia com resultado provisório; entram no fechamento oficial no próximo noturno.`
+    + (live.alteracoesRecentes ? ` ${num(live.alteracoesRecentes)} pedido(s) já fechados mudaram depois do fechamento.` : '')
+    + (live.coberturaIncompleta ? ' Atualização ainda em andamento.' : '');
+  const quando = hora ? `atualizado ${esc(fmtDtHr(hora))}` : 'aguardando a 1ª atualização';
+  return `<span class="vf-status ${live.coberturaIncompleta ? 'is-warning' : 'is-info'}" title="${esc(titulo)}">Ao vivo · ${quando}</span>`;
+}
+const LIVE_STATUS_LBL = { cancelled: 'cancelado', paid: 'pago', partially_refunded: 'reembolso parcial', refunded: 'reembolsado', confirmed: 'confirmado', payment_required: 'aguardando pagamento', payment_in_process: 'pagamento em processo', invalid: 'inválido' };
+function tagLive(o) {
+  if (o?.camada === 'live') {
+    const inc = o.resultadoStatusLive === 'incompleto';
+    return `<span class="vf-tag ${inc ? 'is-warning' : 'is-info'}" title="Venda recebida depois do fechamento noturno. ${inc ? 'Faltam informações para o resultado (ex.: frete ou custo).' : 'Resultado provisório: pode mudar até o próximo fechamento.'}">${inc ? 'Hoje · incompleto' : 'Hoje · provisório'}</span>`;
+  }
+  const a = o?.alteracaoRecente;
+  if (a) {
+    const st = LIVE_STATUS_LBL[a.status] || a.status || 'alterado';
+    return `<span class="vf-tag is-warning" title="Mudou no Mercado Livre depois do fechamento noturno${a.mlAtualizadoEm ? ` (${esc(fmtDtHr(a.mlAtualizadoEm))})` : ''}. Os valores mostrados são os do fechamento; a mudança entra no próximo noturno.">Mudou hoje: ${esc(st)}</span>`;
+  }
+  return '';
+}
+
 function renderContextStatus() {
   const host = document.getElementById('fapi-context-status');
   const mockBanner = document.getElementById('fapi-mock-banner');
@@ -1121,6 +1148,7 @@ function renderContextStatus() {
     if (F.summary?.claimsIndisponivel) {
       parts.push(item('Pós-venda', '<span class="vf-status is-warning">Não verificado</span>'));
     }
+    if (F.live) parts.push(item('Vendas de hoje', liveStatusHtml(F.live)));
     if (F.completude && F.completude.status && F.completude.status !== 'complete') {
       const fontes = (F.completude.fontesIncompletas || []).map(f => FONTE_LABEL[f] || f).join(', ');
       parts.push(item('Completude', `<span class="vf-status is-warning">${esc(fontes ? `Parcial (${fontes})` : 'Parcial')}</span>`));
@@ -1963,7 +1991,7 @@ function renderPedTable() {
           <small>${meta}<span class="vf-cv-venda__pedido"> · Pedido ${esc(o.id)}</span></small>
         </td>
         <td class="vf-cv-sit">
-          <span class="vf-cv-sit__selos"><span class="vf-tag ${scls}">${esc(slbl)}</span>${tagFinanceiro(o, { soProvisorio: true })}${o.full === true ? '<span class="vf-cv-full" title="Pedido enviado pelo Full">FULL</span>' : ''}${o.multiItem ? `<span class="vf-tag is-info" title="${esc(o.qtdItens)} itens neste pedido">${esc(o.qtdItens)} itens</span>` : ''}</span>
+          <span class="vf-cv-sit__selos"><span class="vf-tag ${scls}">${esc(slbl)}</span>${tagLive(o)}${tagFinanceiro(o, { soProvisorio: true })}${o.full === true ? '<span class="vf-cv-full" title="Pedido enviado pelo Full">FULL</span>' : ''}${o.multiItem ? `<span class="vf-tag is-info" title="${esc(o.qtdItens)} itens neste pedido">${esc(o.qtdItens)} itens</span>` : ''}</span>
           ${pendPrimaria ? `<small title="${esc(pendTitle)}">${esc(pendPrimaria)}</small>` : ''}
         </td>
         <td class="num">${valOr(o.valor, money)}</td>
@@ -2258,6 +2286,7 @@ function buildOrderModalHead(o, cf = null, miniaturas = {}) {
         </p>
         <div class="vf-fapi-modal__tags">
           <span class="vf-tag ${scls}">${esc(slbl)}</span>
+          ${tagLive(o)}
           ${tagFull(o.full)}
           ${promo ? '<span class="vf-tag is-info">Promoção</span>' : ''}
         </div>
@@ -2459,7 +2488,9 @@ async function openOrderDrawer(rowId, triggerRow) {
     return;
   }
 
-  const o = detalhe.pedido;
+  // Mudança posterior ao fechamento (camada LIVE) vem na linha da lista, não no detalhe oficial.
+  const linhaLista = (F.rows || []).find((r) => Number(r.rowId) === rowIdNum);
+  const o = linhaLista?.alteracaoRecente ? { ...detalhe.pedido, alteracaoRecente: linhaLista.alteracaoRecente } : detalhe.pedido;
   if (conf) conf.innerHTML = buildOrderModalHead(o, detalhe.composicaoFinanceira || null, detalhe.miniaturas || {});
   const mpRow = F.mp.rowsByOrderId ? F.mp.rowsByOrderId.get(String(o.id)) : null;
   body.innerHTML = buildOrderDrawerBody(o, mpRow, detalhe.composicaoFinanceira || null, detalhe.miniaturas || {});
