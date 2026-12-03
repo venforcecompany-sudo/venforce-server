@@ -20,6 +20,9 @@ const custosOp = require("./centralVendasCustosOperacionais");
 const { cascataDoPeriodo } = require("./centralVendasComposicaoFinanceira");
 const adsJanela = require("./centralVendasAdsJanela");
 const { obterMiniaturas } = require("../financeiroMiniaturasService");
+const liveConfig = require("./live/centralVendasLiveConfig");
+const liveLeitura = require("./live/centralVendasLiveLeitura");
+const liveRepo = require("./live/centralVendasLiveRepository");
 
 function getRepository() {
   return require("./centralVendasRepository");
@@ -32,6 +35,7 @@ const {
   buildResumoFromRange,
   buildDiario,
   buildAbcProdutos,
+  buildPedidoContrato,
 } = require("./centralVendasService");
 
 const DEFAULT_LIMIT = 50;
@@ -299,18 +303,59 @@ function recortarPelaCobertura(periodo, imports, clienteContaId) {
   return dateFrom <= dateTo ? { dateFrom, dateTo } : periodo;
 }
 
+// `incluirLive` (query ?live=0 desliga por request). Sem a flag de leitura
+// LIVE da conta, devolve exatamente o contexto oficial (mesmo objeto).
+function querLive(params) {
+  const v = params && params.incluirLive;
+  return !(v === false || v === "0" || v === "false");
+}
+
 function createCentralVendasReadService(repository = getRepository(), db = pool) {
   const base = createCentralVendasService(repository, db);
+
+  // Contexto do período + sobreposição LIVE (opt-in). Falha da LIVE nunca
+  // derruba a leitura oficial: sai `live.disponivel=false` e o snapshot oficial.
+  async function resolverContexto(clienteSlug, params) {
+    const r = await base.resolveRangeContext(clienteSlug, params);
+    const clienteContaId = r.context?.conta?.id ?? null;
+    if (!querLive(params) || !liveConfig.isLeituraLiveHabilitada({ clienteContaId })) return { ...r, liveInfo: null };
+    try {
+      // Um published só responde se a cobertura CONTÉM o trecho pedido. O
+      // noturno cobre até ontem: com o período chegando a hoje, o oficial é
+      // lido até ontem e a LIVE completa o período inteiro.
+      // Se o noturno de hoje ainda não publicou, tenta até 3 dias para trás.
+      let snapshot = r.snapshot;
+      let oficialAte = snapshot ? r.dateTo : null;
+      if (!snapshot) {
+        let ate = r.dateTo;
+        const ontem = liveConfig.ontemLocal();
+        if (ate > ontem) ate = ontem;
+        for (let i = 0; i < 3 && ate >= r.dateFrom; i += 1) {
+          const tentativa = (await base.resolveRangeContext(clienteSlug, { ...params, dateFrom: r.dateFrom, dateTo: ate })).snapshot;
+          if (tentativa) { snapshot = tentativa; oficialAte = ate; break; }
+          ate = liveConfig.diaAnterior(ate);
+        }
+      }
+      const s = await liveLeitura.sobreporSnapshot(db, { snapshot, clienteContaId, dateFrom: r.dateFrom, dateTo: r.dateTo });
+      return { ...r, snapshot: s.snapshot, liveInfo: { ...s, live: { ...s.live, oficialAte } } };
+    } catch (err) {
+      return { ...r, liveInfo: { live: { disponivel: false, motivo: "erro_leitura_live", detalhe: err?.code || null } } };
+    }
+  }
+  const montarPayload = (cliente, periodo, snapshot, liveInfo) => {
+    const payload = buildPayloadFromRange(cliente, periodo, snapshot);
+    return liveInfo ? liveLeitura.anotarPayload(payload, liveInfo) : payload;
+  };
 
   async function getCentralVendasRead(clienteSlug, params = {}) {
     const { dateFrom, dateTo, marketplace = "meli", clienteContaId = null } = params;
     const t0 = nowMs();
 
-    const { cliente, context, snapshot, dateFrom: from, dateTo: to } =
-      await base.resolveRangeContext(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId });
+    const { cliente, context, snapshot, dateFrom: from, dateTo: to, liveInfo } =
+      await resolverContexto(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId, incluirLive: params.incluirLive });
     const t1 = nowMs();
 
-    const payload = buildPayloadFromRange(cliente, { dateFrom: from, dateTo: to }, snapshot);
+    const payload = montarPayload(cliente, { dateFrom: from, dateTo: to }, snapshot, liveInfo);
     const t2 = nowMs();
     const { rows, pagination, filteredSummary } = deriveListaEResumo(payload, params);
     const t3 = nowMs();
@@ -328,6 +373,7 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
       contexto: buildContextoPayload(context),
       snapshot: buildSnapshotMeta(snapshot),
       motor: payload.motor,
+      ...(payload.live ? { live: payload.live } : {}),
       completude: payload.completude,
       summary: payload.resumo,
       filteredSummary,
@@ -342,10 +388,10 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
   async function getCentralVendasReadDaily(clienteSlug, params = {}) {
     const { dateFrom, dateTo, marketplace = "meli", clienteContaId = null } = params;
     const t0 = nowMs();
-    const { cliente, context, snapshot, dateFrom: from, dateTo: to } =
-      await base.resolveRangeContext(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId });
+    const { cliente, context, snapshot, dateFrom: from, dateTo: to, liveInfo } =
+      await resolverContexto(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId, incluirLive: params.incluirLive });
     const t1 = nowMs();
-    const payload = buildPayloadFromRange(cliente, { dateFrom: from, dateTo: to }, snapshot);
+    const payload = montarPayload(cliente, { dateFrom: from, dateTo: to }, snapshot, liveInfo);
     const t2 = nowMs();
     const dias = buildDiario(payload.pedidos || []);
     const t3 = nowMs();
@@ -359,6 +405,7 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
       contexto: buildContextoPayload(context),
       snapshot: buildSnapshotMeta(snapshot),
       motor: payload.motor,
+      ...(payload.live ? { live: payload.live } : {}),
       dias,
     };
   }
@@ -369,10 +416,10 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
   async function getCentralVendasReadProducts(clienteSlug, params = {}) {
     const { dateFrom, dateTo, marketplace = "meli", clienteContaId = null } = params;
     const t0 = nowMs();
-    const { cliente, context, snapshot, dateFrom: from, dateTo: to } =
-      await base.resolveRangeContext(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId });
+    const { cliente, context, snapshot, dateFrom: from, dateTo: to, liveInfo } =
+      await resolverContexto(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId, incluirLive: params.incluirLive });
     const t1 = nowMs();
-    const payload = buildPayloadFromRange(cliente, { dateFrom: from, dateTo: to }, snapshot);
+    const payload = montarPayload(cliente, { dateFrom: from, dateTo: to }, snapshot, liveInfo);
     const t2 = nowMs();
     const { produtos, totalFat } = buildAbcProdutos(payload.pedidos || [], payload.produtos || {});
     const t3 = nowMs();
@@ -386,6 +433,7 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
       contexto: buildContextoPayload(context),
       snapshot: buildSnapshotMeta(snapshot),
       motor: payload.motor,
+      ...(payload.live ? { live: payload.live } : {}),
       produtos,
       totalFaturamento: totalFat,
     };
@@ -415,6 +463,8 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
     // um dos imports elegíveis para este cliente/conta/marketplace/range
     // (mesmo escopo account-aware que getCentralVendasByRange sempre
     // aplicou) — evita IDOR por construção, sem checagem extra de posse.
+    if (rowIdNum < 0) return getPedidoLiveDetail(clienteSlug, rowIdNum, { dateFrom, dateTo, marketplace, clienteContaId });
+
     const t0 = nowMs();
     const { pedido, linhaPedido, context } = await base.resolveOrderDetail(clienteSlug, rowIdNum, { dateFrom, dateTo, marketplace, clienteContaId });
     const composicaoFinanceira = pedido ? await montarComposicaoFinanceira(pedido, linhaPedido, context) : null;
@@ -439,6 +489,44 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
     }
 
     return { ok: true, pedido, composicaoFinanceira, miniaturas };
+  }
+
+  // Detalhe de um pedido LIVE (rowId negativo): mesma montagem canônica
+  // (buildPedidoContrato + detalharPedido), escopo da conta resolvido como no
+  // oficial — nunca um id solto (sem IDOR).
+  async function getPedidoLiveDetail(clienteSlug, rowIdNum, { dateFrom, dateTo, marketplace, clienteContaId }) {
+    const naoEncontrado = () => {
+      const err = new Error("Pedido nao encontrado neste snapshot.");
+      err.statusCode = 404;
+      return err;
+    };
+    const { context } = await base.resolveRangeImports(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId });
+    const contaId = context?.conta?.id ?? null;
+    if (contaId == null || !liveConfig.isLeituraLiveHabilitada({ clienteContaId: contaId })) throw naoEncontrado();
+    const row = await liveRepo.lerPorId(db, { id: -rowIdNum, clienteContaId: contaId });
+    if (!row || (dateFrom && row.data_pedido < dateFrom) || (dateTo && row.data_pedido > dateTo)) throw naoEncontrado();
+    const l = liveLeitura.linhasDoSnapshot(row);
+    const pedido = buildPedidoContrato(l.pedido, l.itens, l.componentes);
+    let baseCustos;
+    try {
+      const atual = row.base_custos ? await assinaturaBaseCustos(db, context?.base?.base_id ?? null) : null;
+      baseCustos = compararAssinatura(row.base_custos, atual);
+    } catch (_) {
+      baseCustos = { estado: "indisponivel", gravada: row.base_custos || null, atual: null };
+    }
+    const composicaoFinanceira = detalharPedido(pedido, { variacoes: new Map(), composicaoColetada: false, composicaoDoPedido: null, baseCustos });
+    return {
+      ok: true,
+      pedido: {
+        ...pedido,
+        camada: "live",
+        provisorio: true,
+        resultadoStatusLive: pedido.resultado === null || pedido.resultado === undefined ? "incompleto" : "provisorio",
+        liveAtualizadoEm: row.atualizado_em ? new Date(row.atualizado_em).toISOString() : null,
+      },
+      composicaoFinanceira,
+      miniaturas: {},
+    };
   }
 
   // Detalhamento financeiro (aditivo, ao lado de `pedido`): leitura extra por
@@ -477,16 +565,18 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
     const { dateFrom, dateTo, marketplace = "meli", clienteContaId = null } = params;
     const t0 = nowMs();
 
-    const { cliente, context, snapshot, dateFrom: from, dateTo: to } =
-      await base.resolveRangeContext(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId });
+    const { cliente, context, snapshot, dateFrom: from, dateTo: to, liveInfo } =
+      await resolverContexto(clienteSlug, { dateFrom, dateTo, marketplace, clienteContaId, incluirLive: params.incluirLive });
     const t1 = nowMs();
 
-    const payload = buildPayloadFromRange(cliente, { dateFrom: from, dateTo: to }, snapshot);
+    const payload = montarPayload(cliente, { dateFrom: from, dateTo: to }, snapshot, liveInfo);
     const t2 = nowMs();
     const { rows, pagination, filteredSummary } = deriveListaEResumo(payload, params);
     const { produtos, totalFat } = buildAbcProdutos(payload.pedidos || [], payload.produtos || {});
     const dias = buildDiario(payload.pedidos || []);
-    const custosOperacionais = await montarCustosOperacionais({ cliente, context, periodo: { dateFrom: from, dateTo: to }, pedidos: payload.pedidos || [], marketplace, imports: snapshot?.imports || [] });
+    // Ads/Full × resultado: só pedidos OFICIAIS (a janela dos custos é a coberta pelos imports).
+    const pedidosOficiais = (payload.pedidos || []).filter((p) => p.camada !== "live");
+    const custosOperacionais = await montarCustosOperacionais({ cliente, context, periodo: { dateFrom: from, dateTo: to }, pedidos: pedidosOficiais, marketplace, imports: snapshot?.imports || [] });
     const t3 = nowMs();
 
     logPerf("read/bootstrap", {
@@ -502,6 +592,7 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
       contexto: buildContextoPayload(context),
       snapshot: buildSnapshotMeta(snapshot),
       motor: payload.motor,
+      ...(payload.live ? { live: payload.live } : {}),
       completude: payload.completude,
       summary: payload.resumo,
       filteredSummary,

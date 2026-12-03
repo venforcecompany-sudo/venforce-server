@@ -104,6 +104,7 @@ async function obterCentralVendas(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
     });
     return responder(res, 200, data);
   } catch (err) {
@@ -124,6 +125,7 @@ async function obterCentralVendasRead(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
       page: req.query.page,
       limit: req.query.limit,
       sort: req.query.sort,
@@ -156,6 +158,7 @@ async function obterCentralVendasReadBootstrap(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
       page: req.query.page,
       limit: req.query.limit,
       sort: req.query.sort,
@@ -186,6 +189,7 @@ async function obterCentralVendasReadDaily(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
     });
     return responder(res, 200, data);
   } catch (err) {
@@ -205,6 +209,7 @@ async function obterCentralVendasReadProducts(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
     });
     return responder(res, 200, data);
   } catch (err) {
@@ -227,6 +232,7 @@ async function obterCentralVendasReadMercadoPagoReconciliation(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
       page: req.query.page,
       limit: req.query.limit,
       // Hardening final MP3 (ponto 1) — modo full=1: índice completo do
@@ -252,6 +258,7 @@ async function obterCentralVendasReadOrderDetail(req, res) {
       dateTo: req.query.dateTo,
       marketplace: req.query.marketplace || "meli",
       clienteContaId: req.query.clienteContaId || null,
+      incluirLive: req.query.live,
     });
     return responder(res, 200, data);
   } catch (err) {
