@@ -79,3 +79,27 @@ test("varredura: janela acima do teto é dividida (marca só até onde cobriu)",
   assert.ok(r.orders.length <= 300 && r.orders.length > 0);
   assert.equal(r.coberto, true);
 });
+
+test("leitura: recorte até hoje usa o oficial até ontem, não um import 'mês inteiro' antigo", async () => {
+  const { escolherOficialParaLive } = require("../services/centralVendas/centralVendasReadService");
+  const antigo = { id: "manual-02-12" };
+  const noturno = { id: "noturno-03-12" };
+  const pedidos = [];
+  const resolver = async (ate) => { pedidos.push(ate); return ate === "2026-12-03" ? noturno : null; };
+  let r = await escolherOficialParaLive({ r: { dateFrom: "2026-12-01", dateTo: "2026-12-04", snapshot: antigo }, ontem: "2026-12-03", resolver });
+  assert.equal(r.snapshot, noturno);
+  assert.equal(r.oficialAte, "2026-12-03");
+  // noturno de hoje ainda não publicou: volta até 3 dias
+  pedidos.length = 0;
+  r = await escolherOficialParaLive({ r: { dateFrom: "2026-12-01", dateTo: "2026-12-05", snapshot: null }, ontem: "2026-12-04", resolver });
+  assert.deepEqual(pedidos, ["2026-12-04", "2026-12-03"]);
+  assert.equal(r.oficialAte, "2026-12-03");
+  // nenhum até ontem: cai no import que cobre o período (melhor que nada)
+  r = await escolherOficialParaLive({ r: { dateFrom: "2026-12-01", dateTo: "2026-12-04", snapshot: antigo }, ontem: "2026-12-03", resolver: async () => null });
+  assert.equal(r.snapshot, antigo);
+  // recorte só no passado: oficial do jeito que veio, sem nova consulta
+  pedidos.length = 0;
+  r = await escolherOficialParaLive({ r: { dateFrom: "2026-11-01", dateTo: "2026-11-30", snapshot: antigo }, ontem: "2026-12-03", resolver });
+  assert.equal(r.snapshot, antigo);
+  assert.equal(pedidos.length, 0);
+});
