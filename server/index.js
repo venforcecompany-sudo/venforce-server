@@ -118,6 +118,7 @@ const integracoesMatrizRoutes = require("./routes/integracoesMatrizRoutes");
 const sellerRoutes = require("./routes/sellerRoutes");
 const { ensureCentralVendasTables } = require("./services/centralVendas/centralVendasRepository");
 const centralVendasNoturnoScheduler = require("./services/centralVendas/centralVendasNoturnoScheduler");
+const centralVendasLiveWorker = require("./services/centralVendas/live/centralVendasLiveWorker");
 const marginSnapshotRuntime = require("./services/motorMargem/marginSnapshotRuntime");
 const promoSnapshotRuntime = require("./services/promoSnapshot/promoSnapshotRuntime");
 const margemProjetadaScheduler = require("./services/motorMargem/margemProjetadaScheduler");
@@ -2208,6 +2209,8 @@ function etapasDeBoot() {
             console.error("[sync-scheduler] erro ao recuperar rodada interrompida:", err.message);
           });
         }
+        // Camada LIVE (CENTRAL_VENDAS_LIVE, desligada por padrão): inerte sem as tabelas.
+        try { centralVendasLiveWorker.iniciar(); } catch (err) { console.error("[central-live] não iniciada:", err.message); }
       },
       aoFalhar: (err) => {
         console.error("[centralVendas] erro ao garantir tabelas no boot:", err.message);
@@ -2349,6 +2352,7 @@ async function encerrarComGraca(sinal) {
   const servidorFechado = new Promise((resolve) => server.close(resolve));
   await Promise.allSettled([
     centralVendasNoturnoScheduler.parar({ aguardarMs: 20000 }),
+    centralVendasLiveWorker.parar({ aguardarMs: 15000 }),
     // margemProjetadaScheduler.parar() é síncrona (só cancela o timer
     // pendente, sem rodada em andamento para drenar — diferente do scheduler
     // de Central de Vendas, que tem progresso/promessaAtiva) — nunca aceitou
