@@ -1325,10 +1325,15 @@ function buildCustosOperacionaisBloco(co) {
     ? `<span title="${esc(`${m[k].numerador?.nome || ''} ÷ ${m[k].denominador?.nome || ''}`)}">${lbl} ${esc(String(m[k].valor).replace('.', ','))}${suf}</span>` : '';
   const metricas = adsOk ? [met('roas', 'ROAS'), met('acos', 'ACOS', '%'), met('tacos', 'TACOS', '%')].filter(Boolean).join(' · ') : '';
   const op = co.resultadoOperacional || {};
+  // Ads/Full × margem usam só pedidos OFICIAIS (backend: pedidosOficiais). Com LIVE, o
+  // resultado parcial do topo inclui os pedidos de hoje; aqui eles ficam de fora.
+  const liveFora = F.live && F.live.pedidosLive > 0
+    ? `Margem de contribuição acima só com vendas consolidadas${F.live.oficialAte ? ` (até ${dataBr(F.live.oficialAte)})` : ''}: os ${num(F.live.pedidosLive)} pedido(s) de hoje, provisórios, estão no resultado parcial do topo e entram aqui no próximo fechamento noturno.`
+    : '';
   return `
       <h3 class="vf-cv-bloco__titulo" id="fapi-custos-op-titulo">Depois da margem: Ads e Full</h3>
       <ul class="vf-cv-linhas" aria-labelledby="fapi-custos-op-titulo">
-        ${linha('Margem de contribuição', 'resultado de venda', co.resultadoVenda?.centavos, co.resultadoVenda?.centavos != null, '', 'mesma base do resultado parcial', 'inicio')}
+        ${linha('Margem de contribuição', 'resultado de venda', co.resultadoVenda?.centavos, co.resultadoVenda?.centavos != null, '', liveFora ? 'vendas consolidadas: sem os pedidos de hoje (LIVE)' : 'mesma base do resultado parcial', 'inicio')}
         ${linha('Publicidade (Mercado Ads)', adsDaJanela ? 'Mercado Ads · janela das vendas' : 'Financeiro · por conta', ads.investimento?.centavos == null ? null : -ads.investimento.centavos, adsOk, tagDe(ads, adsOk), custosOpMotivo(ads) + refAds)}
         ${linha('Custos Full', (full.cobertura || []).some((c) => c.tipoFonte === 'janela_por_dia') ? 'Billing · por dia, janela das vendas' : 'Billing · por conta', full.total?.centavos == null ? null : -full.total.centavos, fullOk, tagDe(full, fullOk), (fullDetalhe || custosOpMotivo(full)) + refFull)}
         ${parcial
@@ -1336,6 +1341,7 @@ function buildCustosOperacionaisBloco(co) {
           : linha('Resultado após Ads e Full', 'cálculo do backend', op.centavos, op.centavos != null, op.centavos == null ? '<span class="vf-tag is-neutral">Não calculável</span>' : (co.estado === 'provisorio' ? '<span class="vf-tag is-info">Provisório</span>' : (co.estado === 'consolidado' ? '<span class="vf-tag is-success">Consolidado</span>' : '')), '', 'fim')}
       </ul>
       ${recorte ? `<p class="vf-cv-sobre">${esc(recorte)}</p>` : ''}
+      ${liveFora ? `<p class="vf-cv-sobre">${esc(liveFora)}</p>` : ''}
       ${!adsOk || !fullOk ? `<p class="vf-cv-sobre">${esc([!adsOk ? `Ads: ${custosOpMotivo(ads)}.${refAds}` : '', !fullOk ? `Full: ${custosOpMotivo(full)}.${refFull}` : ''].filter(Boolean).join(' '))}</p>` : ''}
       ${metricas ? `<p class="vf-cv-sobre">${metricas} <small>(passe o mouse para ver numerador e denominador)</small></p>` : ''}
       ${fullDetalhe && fullOk ? `<p class="vf-cv-sobre">Full: ${esc(fullDetalhe)}. O frete das vendas Full já está no frete de cada pedido e não entra aqui.</p>` : ''}`;
@@ -1814,6 +1820,8 @@ const FINANCEIRO_TAG = {
 function tagFinanceiro(o, { soProvisorio = false } = {}) {
   const f = o?.estados?.financeiro;
   if (!f || (soProvisorio && f.codigo !== 'provisorio')) return '';
+  // "Cálculo completo" já é o selo de cálculo (CALCULO_LBL) ao lado: não repetir.
+  if (f.codigo === 'calculo_completo') return '';
   const [cls, lbl] = FINANCEIRO_TAG[f.codigo] || ['is-neutral', f.rotulo || '—'];
   const titulo = (f.motivos || []).join(' · ');
   return `<span class="vf-tag ${cls}"${titulo ? ` title="${esc(titulo)}"` : ''}>${esc(soProvisorio ? 'Provisório' : lbl)}</span>`;
