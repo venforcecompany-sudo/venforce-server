@@ -12,7 +12,7 @@
 
 const repo = require("./centralVendasLiveRepository");
 const config = require("./centralVendasLiveConfig");
-const { calcularLinhas, mlAtualizadoEm } = require("./centralVendasLiveCalculo");
+const { calcularLinhas, mlAtualizadoEm, competenciaDoPedido } = require("./centralVendasLiveCalculo");
 
 const CHAVE_PAUSA = "live_orders_429";
 const PAGE = 50;
@@ -21,6 +21,14 @@ const CUSTOS_TTL_MS = 10 * 60 * 1000;
 const FRETE_TTL_MS = 3 * 60 * 60 * 1000;
 const FRETE_CACHE_MAX = 20000;
 const INCOMPLETO_RELEITURA_MS = 30 * 60 * 1000;
+const RELEITURA_MAX_POR_CICLO = 20;
+
+// Mês anterior ao de hoje (local): o noturno reimporta no máximo o mês anterior.
+function competenciaMinima(agoraMs) {
+  const [a, m] = config.hojeLocal(new Date(agoraMs)).split("-").map(Number);
+  const d = new Date(Date.UTC(a, m - 2, 1));
+  return d.toISOString().slice(0, 7);
+}
 
 class LimiteLive extends Error {
   constructor(motivo, retryAfterS = null) {
@@ -221,6 +229,18 @@ async function processarConta(clienteContaId, depsOverride = {}) {
       }
     }
 
+    // 1b) Incompletos recentes por falta de frete: voltam para a fila com o
+    //     orçamento que sobrou (cada um custa ~2 chamadas: pedido + frete).
+    if (!limite) {
+      const sobra = Math.floor((p.orcamentoChamadas - estat.chamadas) / 2);
+      const reler = await repo.incompletosSemFrete(db, {
+        clienteContaId, antesDeMs: agoraMs - INCOMPLETO_RELEITURA_MS, desdeData: config.ontemLocal(new Date(agoraMs)),
+        limite: Math.min(RELEITURA_MAX_POR_CICLO, sobra),
+      });
+      for (const pedidoId of reler) await repo.enfileirar(db, { clienteContaId, pedidoId, agoraMs, atrasoMs: 0 });
+      estat.relidosIncompletos = reler.length;
+    }
+
     // 2) Fila: o que a varredura já trouxe sai sem chamada; o resto, 1 GET por pedido.
     const entradas = limite ? [] : await repo.pegarFila(db, { clienteContaId, limite: Math.max(1, p.orcamentoChamadas), agoraMs });
     const concluidas = [];
@@ -243,7 +263,15 @@ async function processarConta(clienteContaId, depsOverride = {}) {
     const todos = [...pedidos.values()];
     estat.lidos = todos.length;
     const gravados = await repo.digestsGravados(db, { clienteContaId, pedidoIds: todos.map((o) => String(o.id)) });
-    const alterados = todos.filter((o) => {
+    // Fora do horizonte do noturno (antes do mês anterior): nunca seria
+    // incorporado nem limpo, então não entra na LIVE.
+    const horizonte = competenciaMinima(agoraMs);
+    const noHorizonte = todos.filter((o) => {
+      const c = competenciaDoPedido(o);
+      if (c && c < horizonte) { estat.foraDoHorizonte = (estat.foraDoHorizonte || 0) + 1; return false; }
+      return true;
+    });
+    const alterados = noHorizonte.filter((o) => {
       const g = gravados.get(String(o.id));
       const ml = mlAtualizadoEm(o);
       if (!g || !g.ml_atualizado_em || !ml || Date.parse(ml) > new Date(g.ml_atualizado_em).getTime()) return true;
@@ -297,6 +325,7 @@ async function processarConta(clienteContaId, depsOverride = {}) {
       const r = await repo.upsertPedidos(db, linhas);
       estat.gravados = r.inseridos + r.atualizados;
       estat.ignorados = r.ignorados;
+      await repo.tocarIncompletos(db, { clienteContaId, pedidoIds: linhas.filter((l) => l.qualidade === "incompleto").map((l) => l.pedido_id), agoraMs: deps.agora() });
     }
 
     if (!limite && estat.limite) limite = estat.limite;

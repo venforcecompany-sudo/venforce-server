@@ -310,7 +310,40 @@ async function ultimaAtualizacao(db, { clienteContaId }) {
   return rows[0] || null;
 }
 
+// Releitura de incompletos por falta de frete/receita de envio. O last_updated
+// do pedido não muda quando só o envio muda, então sem isto a linha ficaria
+// incompleta até o noturno. Só pedidos recentes, não incorporados, fora da
+// fila, não verificados há `antesDeMs`.
+async function incompletosSemFrete(db, { clienteContaId, antesDeMs, desdeData, limite }) {
+  if (!(limite > 0)) return [];
+  const { rows } = await db.query(
+    `SELECT l.pedido_id FROM ${T_PEDIDOS} l
+      WHERE l.cliente_conta_id = $1 AND l.qualidade = 'incompleto' AND l.incorporado_import_id IS NULL
+        AND l.atualizado_em < $2::timestamptz AND l.data_pedido >= $3::date
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(l.motor->'componentes') c
+                     WHERE c->>'tipo' IN ('frete_seller', 'receita_envio') AND c->'valor' = 'null'::jsonb)
+        AND NOT EXISTS (SELECT 1 FROM ${T_FILA} f WHERE f.cliente_conta_id = l.cliente_conta_id AND f.pedido_id = l.pedido_id)
+      ORDER BY l.atualizado_em ASC LIMIT $4`,
+    [Number(clienteContaId), new Date(antesDeMs).toISOString(), desdeData, Number(limite)]
+  );
+  return rows.map((r) => String(r.pedido_id));
+}
+
+// Marca como verificada agora uma linha incompleta relida sem mudança
+// (evita reler a mesma linha a cada ciclo).
+async function tocarIncompletos(db, { clienteContaId, pedidoIds, agoraMs = Date.now() }) {
+  if (!pedidoIds.length) return 0;
+  const r = await db.query(
+    `UPDATE ${T_PEDIDOS} SET atualizado_em = $3::timestamptz
+      WHERE cliente_conta_id = $1 AND pedido_id = ANY($2::text[]) AND qualidade = 'incompleto' AND atualizado_em < $3::timestamptz`,
+    [Number(clienteContaId), pedidoIds, new Date(agoraMs).toISOString()]
+  );
+  return r.rowCount || 0;
+}
+
 module.exports = {
+  incompletosSemFrete,
+  tocarIncompletos,
   tabelasDisponiveis,
   exigirTabelas,
   enfileirar,
