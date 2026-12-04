@@ -342,6 +342,28 @@ async function filho(url) {
   ok("compatibilidade: conta sem LIVE ⇒ o MESMO snapshot (identidade) e payload byte a byte igual", semLive.snapshot === snap2
     && JSON.stringify(leitura.anotarPayload(buildPayloadFromRange(cliente, ctx, semLive.snapshot), { live: null })) === JSON.stringify(buildPayloadFromRange(cliente, ctx, snap2)));
 
+  // 18b. Releitura de incompleto sem frete (o last_updated não muda quando só o envio muda)
+  add(order({ id: "1098", updated: new Date(agora - 60000).toISOString() }), null);
+  await aviso("1098"); agora += 60000; await live.processarConta(5, deps);
+  ok("releitura: começa incompleto sem frete", (await linha(5, "1098")).qualidade === "incompleto");
+  ml.fretes.set("S1098", 9.9);
+  ml.chamadas.length = 0;
+  await live.processarConta(5, deps);
+  ok("releitura: antes de 30 min a linha incompleta não é relida", ml.por("/shipments/S1098") === 0 && (await linha(5, "1098")).qualidade === "incompleto", ml.chamadas);
+  agora += 31 * 60000;
+  ml.chamadas.length = 0;
+  r = await live.processarConta(5, deps);
+  l = await linha(5, "1098");
+  ok("releitura: incompleto sem frete relido e corrigido sem mudança no ML", l.qualidade === "provisorio" && comp(l, "frete_seller") === -9.9 && Number(l.resultado) === 62.1, { q: l.qualidade, r: l.resultado, e: r.estat });
+  ok("releitura: incompleto só por custo (frete ok) não é relido", ml.por("/orders/1008") === 0, ml.chamadas);
+  ml.chamadas.length = 0;
+  await live.processarConta(5, deps);
+  ok("releitura: corrigido não é relido de novo", ml.por("/orders/1098") === 0, ml.chamadas);
+  // 18c. Fora do horizonte do noturno (antes do mês anterior): ignorado
+  add(order({ id: "1099", created: "2026-10-15T10:00:00.000-03:00", updated: new Date(agora - 30000).toISOString() }));
+  await aviso("1099"); agora += 60000; r = await live.processarConta(5, deps);
+  ok("horizonte: pedido de out/2026 alterado hoje não entra na LIVE", !(await linha(5, "1099")) && r.estat.foraDoHorizonte === 1, r.estat);
+
   // 19. Desativação
   process.env.CENTRAL_VENDAS_LIVE = "false";
   ok("desligada: webhook não enfileira", (await aviso("1001")).motivo === "live_desligada");
