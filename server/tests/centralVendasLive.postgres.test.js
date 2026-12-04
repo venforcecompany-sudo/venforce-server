@@ -364,6 +364,19 @@ async function filho(url) {
   await aviso("1099"); agora += 60000; r = await live.processarConta(5, deps);
   ok("horizonte: pedido de out/2026 alterado hoje não entra na LIVE", !(await linha(5, "1099")) && r.estat.foraDoHorizonte === 1, r.estat);
 
+  // 18d. Prioridade: conta com aviso vencido na fila não espera atrás das varreduras vencidas
+  {
+    const repoL = require("../services/centralVendas/live/centralVendasLiveRepository");
+    await pool.query("UPDATE central_vendas_live_contas SET lease_ate = NULL");
+    await pool.query("UPDATE central_vendas_live_contas SET proxima_varredura_em = $2 WHERE cliente_conta_id = $1", [5, new Date(agora - 10 * 60000).toISOString()]);
+    await pool.query("UPDATE central_vendas_live_contas SET proxima_varredura_em = $2 WHERE cliente_conta_id = $1", [6, new Date(agora + 20 * 60000).toISOString()]);
+    await pool.query("DELETE FROM central_vendas_live_fila");
+    await repoL.enfileirar(pool, { clienteContaId: 6, pedidoId: "6999", agoraMs: agora - 20 * 60000, atrasoMs: 0 });
+    const d = await repoL.contasDevidas(pool, { ids: [5, 6], agoraMs: agora, limite: 1 });
+    ok("prioridade: aviso vencido há 20 min passa à frente de varredura vencida há 10 min", d.length === 1 && d[0].clienteContaId === 6 && d[0].fila === true, d);
+    await pool.query("DELETE FROM central_vendas_live_fila");
+  }
+
   // 19. Desativação
   process.env.CENTRAL_VENDAS_LIVE = "false";
   ok("desligada: webhook não enfileira", (await aviso("1001")).motivo === "live_desligada");
