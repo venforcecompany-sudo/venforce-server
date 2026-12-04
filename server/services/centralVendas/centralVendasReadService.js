@@ -310,6 +310,21 @@ function querLive(params) {
   return !(v === false || v === "0" || v === "false");
 }
 
+// Recorte que chega a hoje: o oficial vem do noturno ATÉ ONTEM (ou até 3 dias
+// antes, se o de hoje ainda não publicou) e a LIVE cobre o resto. Um import
+// que "cobre" o período inteiro (ex.: manual antigo declarando o mês todo) só
+// é usado se não houver nenhum até ontem — senão os dias depois dele sumiriam.
+async function escolherOficialParaLive({ r, ontem, resolver }) {
+  if (r.dateTo <= ontem && r.snapshot) return { snapshot: r.snapshot, oficialAte: r.dateTo };
+  let ate = r.dateTo > ontem ? ontem : r.dateTo;
+  for (let i = 0; i < 3 && ate >= r.dateFrom; i += 1) {
+    const tentativa = await resolver(ate);
+    if (tentativa) return { snapshot: tentativa, oficialAte: ate };
+    ate = liveConfig.diaAnterior(ate);
+  }
+  return r.snapshot ? { snapshot: r.snapshot, oficialAte: r.dateTo } : { snapshot: null, oficialAte: null };
+}
+
 function createCentralVendasReadService(repository = getRepository(), db = pool) {
   const base = createCentralVendasService(repository, db);
 
@@ -320,22 +335,10 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
     const clienteContaId = r.context?.conta?.id ?? null;
     if (!querLive(params) || !liveConfig.isLeituraLiveHabilitada({ clienteContaId })) return { ...r, liveInfo: null };
     try {
-      // Um published só responde se a cobertura CONTÉM o trecho pedido. O
-      // noturno cobre até ontem: com o período chegando a hoje, o oficial é
-      // lido até ontem e a LIVE completa o período inteiro.
-      // Se o noturno de hoje ainda não publicou, tenta até 3 dias para trás.
-      let snapshot = r.snapshot;
-      let oficialAte = snapshot ? r.dateTo : null;
-      if (!snapshot) {
-        let ate = r.dateTo;
-        const ontem = liveConfig.ontemLocal();
-        if (ate > ontem) ate = ontem;
-        for (let i = 0; i < 3 && ate >= r.dateFrom; i += 1) {
-          const tentativa = (await base.resolveRangeContext(clienteSlug, { ...params, dateFrom: r.dateFrom, dateTo: ate })).snapshot;
-          if (tentativa) { snapshot = tentativa; oficialAte = ate; break; }
-          ate = liveConfig.diaAnterior(ate);
-        }
-      }
+      const { snapshot, oficialAte } = await escolherOficialParaLive({
+        r, ontem: liveConfig.ontemLocal(),
+        resolver: async (ate) => (await base.resolveRangeContext(clienteSlug, { ...params, dateFrom: r.dateFrom, dateTo: ate })).snapshot,
+      });
       const s = await liveLeitura.sobreporSnapshot(db, { snapshot, clienteContaId, dateFrom: r.dateFrom, dateTo: r.dateTo });
       return { ...r, snapshot: s.snapshot, liveInfo: { ...s, live: { ...s.live, oficialAte } } };
     } catch (err) {
@@ -656,6 +659,7 @@ function createCentralVendasReadService(repository = getRepository(), db = pool)
 
 module.exports = {
   createCentralVendasReadService,
+  escolherOficialParaLive,
   recortarPelaCobertura,
   getCentralVendasRead: (...args) => createCentralVendasReadService().getCentralVendasRead(...args),
   getCentralVendasReadOrderDetail: (...args) => createCentralVendasReadService().getCentralVendasReadOrderDetail(...args),
