@@ -21,8 +21,8 @@ const sb = { window: { location: { replace() {}, hash: "" } }, document: { getEl
   AbortController: function () { this.signal = {}; this.abort = () => {}; }, requestAnimationFrame: (f) => f(), console, setTimeout, clearTimeout };
 sb.globalThis = sb;
 vm.createContext(sb);
-vm.runInContext(`${src}\n;globalThis.__T__ = { applyReadResponse, tagLive, liveStatusHtml, renderContextStatus, F };`, sb);
-const { applyReadResponse, tagLive, liveStatusHtml, renderContextStatus, F } = sb.__T__;
+vm.runInContext(`${src}\n;globalThis.__T__ = { applyReadResponse, tagLive, liveStatusHtml, renderContextStatus, F, buildCustosOperacionaisBloco, tagFinanceiro };`, sb);
+const { applyReadResponse, tagLive, liveStatusHtml, renderContextStatus, F, buildCustosOperacionaisBloco, tagFinanceiro } = sb.__T__;
 
 let checks = 0;
 const ok = (l, c) => { assert.ok(c, `FALHOU: ${l}`); checks += 1; console.log(`  ✓ ${l}`); };
@@ -43,5 +43,15 @@ ok("pedido LIVE provisório", tagLive({ camada: "live", resultadoStatusLive: "pr
 ok("pedido LIVE incompleto", tagLive({ camada: "live", resultadoStatusLive: "incompleto" }).includes("Hoje · incompleto"));
 const mud = tagLive({ camada: "oficial", alteracaoRecente: { status: "cancelled", mlAtualizadoEm: "2026-12-03T17:40:00Z" } });
 ok("oficial alterado depois do noturno: 'Mudou hoje: cancelado'", mud.includes("Mudou hoje: cancelado") && mud.includes("valores mostrados são os do fechamento"));
+
+// Ads/Full usam só pedidos oficiais: com LIVE, a diferença para o resultado parcial é explicada.
+const co = { disponivel: true, estado: "provisorio", periodo: { dateFrom: "2026-12-01", dateTo: "2026-12-04" }, periodoSelecionado: { dateFrom: "2026-12-01", dateTo: "2026-12-04" }, resultadoVenda: { centavos: 479223 }, ads: {}, full: {}, resultadoOperacional: {} };
+applyReadResponse({ ...base, live: { disponivel: true, pedidosLive: 4, alteracoesRecentes: 0, oficialAte: "2026-12-03", coberturaIncompleta: false } });
+const bl = buildCustosOperacionaisBloco(co);
+ok("Ads/Full com LIVE: avisa que os pedidos de hoje estão fora", bl.includes("só com vendas consolidadas (até 03/12)") && bl.includes("4 pedido(s) de hoje") && !bl.includes("mesma base do resultado parcial"));
+applyReadResponse(base);
+ok("Ads/Full sem LIVE: texto original", buildCustosOperacionaisBloco(co).includes("mesma base do resultado parcial") && !buildCustosOperacionaisBloco(co).includes("vendas consolidadas"));
+ok("modal: 'Cálculo completo' não repete no selo financeiro", tagFinanceiro({ estados: { financeiro: { codigo: "calculo_completo", rotulo: "Cálculo completo" } } }) === "");
+ok("modal: selo provisório continua", tagFinanceiro({ estados: { financeiro: { codigo: "provisorio", rotulo: "Resultado provisório" } } }).includes("Resultado provisório"));
 
 console.log(`fechamentos-api-live.test.js: ${checks} verificacoes OK`);
