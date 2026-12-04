@@ -239,7 +239,10 @@ async function contasDevidas(db, { ids, agoraMs = Date.now(), limite = 10 }) {
         AND (c.lease_ate IS NULL OR c.lease_ate < $2::timestamptz)
         AND (c.proxima_varredura_em <= $2::timestamptz
              OR EXISTS (SELECT 1 FROM ${T_FILA} f WHERE f.cliente_conta_id = c.cliente_conta_id AND f.proxima_em <= $2::timestamptz))
-      ORDER BY c.proxima_varredura_em ASC LIMIT $3`,
+      -- o que vence primeiro (varredura OU aviso na fila): aviso do webhook não espera atrás das varreduras
+      ORDER BY LEAST(c.proxima_varredura_em,
+                     COALESCE((SELECT min(f.proxima_em) FROM ${T_FILA} f WHERE f.cliente_conta_id = c.cliente_conta_id), c.proxima_varredura_em)) ASC
+      LIMIT $3`,
     [ids.map(Number), agora, limite]
   );
   return rows.map((r) => ({ clienteContaId: Number(r.cliente_conta_id), varreduraVencida: r.varredura_vencida, fila: r.fila }));
