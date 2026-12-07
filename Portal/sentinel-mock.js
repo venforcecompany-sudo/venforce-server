@@ -84,6 +84,17 @@
       detalhes: { atrasoSegundos: c.atrasoSegundos, limiteMin: 120, categoria, ultimoErro: c.ultimoErro, ultimaExecucaoEm: c.ultimaExecucaoEm, checkpoint: c.checkpoint }, _pedidos: [] }, o));
   }
 
+  // Pedido em que a tarifa registrada já é a líquida do rebate (como o ML grava no sale_fee).
+  function liquida(p, com) { p.comissao = com; p.margemValor = r2(p.faturamento - com - p.frete - p.custo - p.imposto); p.margemPct = r2((p.margemValor / p.faturamento) * 100); return p; }
+  // Pedido com 2 anúncios: o motor guarda os valores do pedido inteiro e agrupa pela combinação de anúncios.
+  function duplo(h) {
+    const a = { itemId: "MLB-EXEMPLO-0011", sku: "JOGO-PANELAS-5", quantidade: 1, preco: 159.9, custoUnitario: 118, estadoCusto: "ok" };
+    const b = { itemId: "MLB-EXEMPLO-0042", sku: "TAMPA-VIDRO-24", quantidade: 1, preco: 29.9, custoUnitario: 21, estadoCusto: "ok" };
+    const fat = 189.8, comissao = r2(fat * 0.13), frete = 24.9, custo = 139, imposto = r2(fat * 0.04), m = r2(fat - comissao - frete - custo - imposto);
+    return { pedidoId: String(++seq), dataPedido: iso(h), statusMl: "paid", faturamento: fat, comissao, frete, custo, imposto, margemValor: m, margemPct: r2((m / fat) * 100),
+      elegibilidade: "venda", confiabilidade: "calculado", motivosConfiabilidade: ["claims_nao_verificados"], itens: [a, b] };
+  }
+
   const A = "MLB-EXEMPLO-0001", B = "MLB-EXEMPLO-0002", C = "MLB-EXEMPLO-0003", D = "MLB-EXEMPLO-0004", G = "MLB-EXEMPLO-0007", P = "MLB-EXEMPLO-0008", Q = "MLB-EXEMPLO-0009";
   const kit = { com: 0.12, fixa: 6.5, custoUn: 68, frete: 6.9 }, garrafa = { com: 0.11, fixa: 6.5, custoUn: 38 }, semCusto = { com: 0.13, fixa: 0, custoUn: null, frete: 18.9 };
   const incidentes = CEN === "limpo" ? [] : [
@@ -114,6 +125,11 @@
     // 9. Margem negativa só com cálculo provisório (frete ausente): NÃO vira perda observada.
     margemInc({ id: 9, contaId: 9001, chave: Q, severidade: "baixa", abertoEm: iso(20) },
       [[9, 1], [19, 1]].map(([h, q]) => ped(h, Q, "TAPETE-YOGA-6", q, 54.9, { com: 0.12, fixa: 6.5, custoUn: 42, frete: null })), ["TAPETE-YOGA-6"]),
+    // 10. Um pedido só; a tarifa do pedido já é líquida do rebate (Billing: bruta 47,98 − rebate 9,00 = 38,98).
+    margemInc({ id: 10, contaId: 9001, chave: "MLB-EXEMPLO-0010", severidade: "media", abertoEm: iso(31) },
+      [liquida(ped(31, "MLB-EXEMPLO-0010", "FONE-BT-PRO", 1, 299.9, { com: 0.16, fixa: 0, custoUn: 228, frete: 31.9 }), 38.98)], ["FONE-BT-PRO"]),
+    // 11. Pedidos com 2 anúncios: a chave do caso é a combinação, e o resultado é do pedido inteiro.
+    margemInc({ id: 11, contaId: 9002, chave: "MLB-EXEMPLO-0011+MLB-EXEMPLO-0042", severidade: "baixa", abertoEm: iso(60) }, [40, 58].map(duplo), ["JOGO-PANELAS-5", "TAMPA-VIDRO-24"]),
   ];
 
   const ev = (id, evento, ator, antes, depois, h, dados) => ({ id, evento, ator, statusAntes: antes, statusDepois: depois, dados: dados || {}, criadoEm: iso(h) });
@@ -123,6 +139,26 @@
   if (eventos[2]) eventos[2].push(ev(21, "reconhecido", "Ana Exemplo (#2)", "aberto", "reconhecido", 4, { observacao: "Vou conferir a faixa de frete do anúncio." }));
   if (eventos[3]) eventos[3].push(ev(31, "reconhecido", "Bia Exemplo (#3)", "aberto", "reconhecido", 150), ev(32, "resolvido", "Bia Exemplo (#3)", "reconhecido", "resolvido", 100, { motivo: "Custo cadastrado na base" }), ev(33, "reaberto", "sentinel", "resolvido", "reaberto", 14, { novaOcorrencia: { pedidosNovos: incidentes[2]._pedidos.slice(0, 3).map((p) => p.pedidoId) } }));
   if (eventos[7]) eventos[7].push(ev(71, "reconhecido", "Bia Exemplo (#3)", "aberto", "reconhecido", 170), ev(72, "resolvido", "Bia Exemplo (#3)", "reconhecido", "resolvido", 165, { motivo: "Preço ajustado", observacao: "Preço voltou para R$ 46,90 depois do fim da campanha." }), ev(73, "condicao_encerrada", "sentinel", "resolvido", "resolvido", 24));
+
+  // Conferência da tarifa com o Billing, no formato de GET /sentinel/conciliacao/pedidos/:id (sentinelConciliacaoLeitura).
+  const CAT = { sem_registro_billing: "bloqueio", multiplos_itens_nao_validado: "escopo", quantidade_maior_que_1_nao_validada: "escopo", cupom_nao_validado: "escopo", ainda_nao_conciliado: "leitura", sale_fee_pedido_difere_do_net: "divergencia", documento_em_processamento: "aviso" };
+  function conciliacao(contaId, pedidoId) {
+    const inc = incidentes.find((i) => i.contaId === Number(contaId) && i._pedidos.some((p) => p.pedidoId === String(pedidoId)));
+    if (!inc) return null;
+    const p = inc._pedidos.find((x) => x.pedidoId === String(pedidoId)), h = (now() - new Date(p.dataPedido).getTime()) / H, c = Math.round(p.comissao * 100);
+    const mot = (codes) => codes.map((m) => ({ codigo: m, categoria: CAT[m] || "coleta" }));
+    const base = { contaId: inc.contaId, pedidoId: p.pedidoId, efeitoNaMargem: "nenhum", desatualizada: false, disponivel: true, rebateIncorporado: "desconhecido", documento: { documento: null, definitivo: false }, centavos: null, coleta: null };
+    const nao = (codes) => Object.assign(base, { estado: "NAO_CONCILIADO", motivos: mot(codes) });
+    if (inc.contaId === 9004 || inc.contaId === 9006) return nao(["ainda_nao_conciliado"]);
+    if (h < 6) return nao(["sem_registro_billing"]);
+    if (p.itens.length > 1) return nao(["multiplos_itens_nao_validado"]);
+    if (Number(p.itens[0].quantidade) > 1) return nao(["quantidade_maior_que_1_nao_validada"]);
+    const prov = h < 48, doc = prov ? { documento: "PROCESSING", definitivo: false } : { documento: "BILLED", definitivo: true }, avisos = prov ? mot(["documento_em_processamento"]) : [];
+    if (inc.id === 2 && Math.abs(h - 29) < 0.6) return nao(["cupom_nao_validado"]);
+    if (inc.id === 1 && Math.abs(h - 11) < 0.6) return Object.assign(base, { estado: "DIVERGENTE", motivos: mot(["sale_fee_pedido_difere_do_net"]).concat(avisos), documento: doc, centavos: { comissao: c, gross: c + 40, net: c + 40, rebate: 0 } });
+    if (inc.id === 10) return Object.assign(base, { estado: "TARIFA_LIQUIDA_COMPROVADA", rebateIncorporado: "comprovado", motivos: [], documento: { documento: "BILLED", definitivo: true }, centavos: { comissao: c, gross: 4798, net: 3898, rebate: 900 } });
+    return Object.assign(base, { estado: "TARIFA_LIQUIDA_COMPROVADA", rebateIncorporado: "nao_aplicavel", motivos: avisos, documento: doc, centavos: { comissao: c, gross: c, net: c, rebate: 0 } });
+  }
 
   const copia = (o) => JSON.parse(JSON.stringify(o));
   const publico = (i) => { const o = copia(i); delete o._pedidos; o.contaAtiva = porConta(i.contaId).ativo !== false; return o; };
@@ -209,6 +245,12 @@
       eventos[i.id].push({ id: Date.now(), evento: "resolvido", ator: EU, statusAntes: antes, statusDepois: "resolvido", dados: Object.assign({ motivo: body.motivo }, body.observacao ? { observacao: body.observacao } : {}), criadoEm: iso(0) });
       return publico(i);
     },
+  };
+
+  api.conciliacaoPedido = async (conta, pedidoId) => {
+    const c = conciliacao(conta, pedidoId);
+    if (!c) throw err(404, "PEDIDO_NAO_ENCONTRADO", "Pedido não encontrado.");
+    return copia(c);
   };
 
   root.SENTINEL_MOCK = { api, cenario: CEN };

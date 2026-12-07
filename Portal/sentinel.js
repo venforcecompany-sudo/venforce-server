@@ -19,7 +19,7 @@
     operacional: ["Operacional", "falha de leitura, não de margem"],
   };
   const IMPACTO = {
-    perda_contribuicao: ["Perda calculada", "contribuição negativa dos pedidos; sujeita a devoluções"],
+    perda_contribuicao: ["Contribuição negativa", "contribuição negativa calculada dos pedidos; não é prejuízo confirmado e é sujeita a devoluções"],
     receita_sem_custo: ["Receita sem custo", "NÃO é prejuízo: falta custo para calcular a margem"],
   };
   const SITUACAO = { ok: ["is-success", "Em dia"], atrasada: ["is-warning", "Atrasada"], erro: ["is-danger", "Com erro"], nunca_lida: ["is-empty", "Nunca lida"], ok_com_erro: ["is-warning", "Em dia, com erro"], nao_monitorada: ["is-empty", "Fora do monitoramento"], desativada: ["is-empty", "Desativada"] };
@@ -29,7 +29,8 @@
   const TELA_VELHA_MS = 5 * 60 * 1000;
   const LIMITE_LISTA = 200;
   const VISOES = {
-    acao: ["Precisa de ação", "Casos abertos da sua carteira que ninguém reconheceu ainda. Ordem: severidade, depois impacto."],
+    abertos: ["Todos abertos", "Casos ainda não resolvidos, com ou sem responsável. Ordem: severidade, depois impacto."],
+    acao: ["Sem responsável", "Casos abertos da sua carteira que ninguém reconheceu ainda. Ordem: severidade, depois impacto."],
     tratamento: ["Em tratamento", "Casos que alguém reconheceu e ainda não resolveu."],
     resolvidos: ["Resolvidos", "Histórico. O Sentinel reabre um caso se aparecer pedido novo com o mesmo problema."],
   };
@@ -139,10 +140,11 @@
     const valor = (i) => (i.impacto && i.impacto.valor) || 0;
     const ord = (a, b) => SEV_RANK[a.severidade] - SEV_RANK[b.severidade] || ativo(a) - ativo(b) || valor(b) - valor(a) || tempo(b.ultimaOcorrencia) - tempo(a.ultimaOcorrencia);
     acao.sort(ord); tratamento.sort(ord);
+    const abertos = acao.concat(tratamento).sort(ord);
     resolvidos.sort((a, b) => tempo(b.resolvido && b.resolvido.em) - tempo(a.resolvido && a.resolvido.em));
     const faltam = Math.max(0, (total == null ? l.length : total) - l.length);
     const abertosParciais = faltam > 0 && l.length > 0 && l[l.length - 1].status !== "resolvido";
-    return { acao, tratamento, resolvidos, faltam, abertosParciais, totalResolvidos: abertosParciais ? null : resolvidos.length + faltam };
+    return { abertos, acao, tratamento, resolvidos, faltam, abertosParciais, totalResolvidos: abertosParciais ? null : resolvidos.length + faltam };
   }
 
   // Agrupa casos por conta (visão "por cliente"): pior severidade primeiro; perda e receita
@@ -180,8 +182,8 @@
   function impactoVisivel(i) {
     const t = i.impacto && i.impacto.tipo, v = i.impacto ? i.impacto.valor : null, d = i.detalhes || {};
     if (t === "perda_contribuicao") {
-      if (!v && d.perdaPendente) return { valor: brl(d.perdaPendente), natureza: "perda provisória — fora do total", tom: "muted" };
-      return { valor: brl(v), natureza: "perda calculada", tom: v ? "danger" : "muted" };
+      if (!v && d.perdaPendente) return { valor: brl(d.perdaPendente), natureza: "contribuição provisória — fora do total", tom: "muted" };
+      return { valor: brl(v), natureza: "contribuição negativa calculada", tom: v ? "danger" : "muted" };
     }
     if (t === "receita_sem_custo") return { valor: brl(v), natureza: "receita sem custo · não é prejuízo", tom: "warn" };
     return { valor: null, natureza: "sem valor em R$", tom: "muted" };
@@ -288,11 +290,183 @@
       incidente: (id) => req("GET", "/incidentes/" + encodeURIComponent(id)).then((j) => j.incidente),
       reconhecer: (id, body) => req("POST", "/incidentes/" + encodeURIComponent(id) + "/reconhecer", { body: body || {} }).then((j) => j.incidente),
       resolver: (id, body) => req("POST", "/incidentes/" + encodeURIComponent(id) + "/resolver", { body }).then((j) => j.incidente),
+      // Conferência da tarifa com o Billing (somente leitura do banco; nenhuma chamada ao Mercado Livre).
+      conciliacaoPedido: (conta, pedidoId) => req("GET", "/conciliacao/pedidos/" + encodeURIComponent(pedidoId), { params: { conta } }).then((j) => j.conciliacao),
     };
   }
 
+  /* ── Opção D: leitura de negócio, só com o que a API entrega (puro) ── */
+  // Contribuição negativa calculada, cálculo provisório, custo pendente e falha de leitura são coisas
+  // diferentes e nunca somadas no mesmo número.
+  const NATUREZA = {
+    perda: { tag: "Contribuição negativa", sec: "Vendas com contribuição negativa", desc: "Pedidos com cálculo completo cuja contribuição ficou negativa. Pode mudar com devoluções e reclamações, que o Sentinel ainda não consulta.", ordem: 0 },
+    prov: { tag: "Cálculo provisório", sec: "Possível contribuição negativa, cálculo incompleto", desc: "Falta um componente em parte dos pedidos (por exemplo, o frete). O valor fica fora do total.", ordem: 1 },
+    custo: { tag: "Custo pendente", sec: "Vendas sem custo confiável", desc: "Sem custo não há margem: o valor é receita, não prejuízo.", ordem: 2 },
+    leitura: { tag: "Falha de leitura", sec: "Contas sem leitura", desc: "Não é problema de margem: as vendas dessas contas não estão sendo conferidas.", ordem: 3 },
+  };
+  function naturezaCaso(i) {
+    if (i.tipo === "leitura_atrasada") return "leitura";
+    if (i.tipo === "custo_pendente") return "custo";
+    return i.impacto && Number(i.impacto.valor) > 0 ? "perda" : "prov";
+  }
+  // Grupos por natureza na ordem da lista recebida. Total só de casos não resolvidos com condição ativa.
+  function agruparPorNatureza(itens) {
+    const g = new Map();
+    (itens || []).forEach((i) => {
+      const k = naturezaCaso(i), e = g.get(k) || { natureza: k, itens: [], total: 0 };
+      e.itens.push(i);
+      const v = k === "prov" ? Number((i.detalhes || {}).perdaPendente) || 0 : Number(i.impacto && i.impacto.valor) || 0;
+      if (i.status !== "resolvido" && i.condicaoAtiva !== false) e.total = r2(e.total + v);
+      g.set(k, e);
+    });
+    return [...g.values()].sort((a, b) => NATUREZA[a.natureza].ordem - NATUREZA[b.natureza].ordem);
+  }
+
+  const CERTEZA_PASSOS = ["Sem margem", "Provisório", "Calculado", "Confirmado"];
+  const CERTEZA_IDX = { inconclusivo: 0, pendente: 1, calculado: 2, confirmado: 3 };
+  const certezaIdx = (conf) => (Object.prototype.hasOwnProperty.call(CERTEZA_IDX, conf) ? CERTEZA_IDX[conf] : -1);
+
+  const STATUS_ML = { paid: "Pago", partially_refunded: "Pago, com reembolso parcial", partially_paid: "Pagamento parcial", cancelled: "Cancelado", invalid: "Inválido", confirmed: "Aguardando pagamento", payment_required: "Aguardando pagamento", payment_in_process: "Pagamento em processamento", pending_cancel: "Cancelamento pendente" };
+  const MOTIVO_CONF = {
+    claims_nao_verificados: "devoluções e reclamações ainda não verificadas",
+    sem_frete: "o valor do frete ainda não chegou", frete_pack_incompleto: "envio compartilhado com pedido que o Sentinel não leu: frete desconhecido",
+    frete_coleta_falhou: "falha ao ler o frete do envio", sem_comissao: "a tarifa de venda não veio no pedido", sem_imposto: "alíquota de imposto do cliente não configurada",
+    sem_custo: "SKU sem custo na base do cliente", custo_ambiguo: "mais de um custo possível para o anúncio, sem variação que desempate",
+    mlb_repetido_com_custos_diferentes: "o mesmo anúncio aparece com custos diferentes no pedido", reembolso_parcial: "pedido com reembolso parcial",
+    provisoria: "cálculo provisório", erro: "erro ao calcular a margem", estado_desconhecido: "estado do cálculo desconhecido",
+  };
+  const motivoConfTxt = (m) => MOTIVO_CONF[m] || String(m).replace(/_/g, " ");
+
+  // Origem de cada componente da conta.
+  const FONTES = {
+    pedido: ["Pedido ML", "Valor lido do pedido no Mercado Livre"],
+    envio: ["Envio ML", "Custo do envio pago pelo vendedor, lido do Mercado Livre"],
+    base: ["Base de custos", "Custo cadastrado na base de custos do cliente"],
+    aliquota: ["Alíquota do cliente", "Imposto calculado com a alíquota configurada para o cliente"],
+    calculo: ["Cálculo do Sentinel", "Calculado pelo Sentinel a partir dos valores acima"],
+    billing: ["Billing ML", "Cobrança registrada no extrato de faturamento do Mercado Livre"],
+  };
+  const FONTE_COMP = { faturamento: "pedido", comissao: "pedido", frete: "envio", custo: "base", imposto: "aliquota" };
+
+  // Conta de UM pedido. Ausente fica null (nunca 0). "outros" = diferença entre a contribuição do motor
+  // e a soma exibida: aparece quando existe, nunca é escondida nem inventada.
+  function contaPedido(p) {
+    const num = (v) => (v == null ? null : Number(v));
+    const fat = num(p.faturamento);
+    const linhas = COMPONENTES.map(([chave, rotulo]) => { const v = num(p[chave]); return { chave, rotulo, valor: v, fonte: FONTE_COMP[chave], pctReceita: v != null && fat ? r2((Math.abs(v) / fat) * 100) : null }; });
+    const lc = num(p.margemValor);
+    const completos = linhas.every((x) => x.valor != null) && lc != null;
+    const outros = completos ? r2(lc - (fat - linhas.slice(1).reduce((s, x) => s + x.valor, 0))) : null;
+    const fechado = (p.confiabilidade === "calculado" || p.confiabilidade === "confirmado") && lc != null;
+    return { linhas, lc, mc: num(p.margemPct), completos, fechado, provisorio: p.confiabilidade === "pendente" && lc != null, outros: outros != null && Math.abs(outros) >= 0.01 ? outros : null };
+  }
+  const anunciosDoPedido = (p) => [...new Set((p.itens || []).map((it) => it.itemId).filter(Boolean))];
+  const contribNegativa = (p) => (p.confiabilidade === "calculado" || p.confiabilidade === "confirmado") && p.margemValor != null && Number(p.margemValor) < 0;
+  const pedidoAtencao = (p) => !(p.confiabilidade === "calculado" || p.confiabilidade === "confirmado") || anunciosDoPedido(p).length > 1 || p.elegibilidade === "ressalva";
+  function filtrarPedidos(pedidos, filtro, ordem) {
+    let l = (pedidos || []).slice();
+    if (filtro === "negativa") l = l.filter(contribNegativa);
+    if (filtro === "atencao") l = l.filter(pedidoAtencao);
+    const lc = (p) => (p.margemValor == null ? Infinity : Number(p.margemValor));
+    if (ordem === "recente") l.sort((a, b) => tempo(b.dataPedido) - tempo(a.dataPedido));
+    else l.sort((a, b) => (lc(a) === lc(b) ? 0 : lc(a) < lc(b) ? -1 : 1) || tempo(b.dataPedido) - tempo(a.dataPedido));
+    return l;
+  }
+  function resumoPedidos(pedidos) {
+    const l = pedidos || [], n = (f) => l.filter(f).length;
+    return { total: l.length, negativos: n(contribNegativa), provisorios: n((p) => p.confiabilidade === "pendente"), semMargem: n((p) => p.confiabilidade === "inconclusivo"), atencao: n(pedidoAtencao), multiAnuncio: n((p) => anunciosDoPedido(p).length > 1) };
+  }
+  // O que olhar num pedido, comparado aos outros do caso. Fato = leitura dos dados; hipótese = ponto a conferir.
+  function sinaisPedido(pedidos, p) {
+    const out = [], l = pedidos || [];
+    const preco = (x) => ((x.itens || []).length === 1 && x.itens[0].preco != null ? Number(x.itens[0].preco) : null);
+    const precos = l.map(preco).filter((v) => v != null), pp = preco(p);
+    if (pp != null && precos.length > 1 && pp < Math.max(...precos) * 0.95) {
+      out.push({ tipo: "fato", texto: "Vendido a " + brl(pp) + " por unidade, abaixo dos " + brl(Math.max(...precos)) + " de outros pedidos deste caso." });
+      out.push({ tipo: "hipotese", texto: "Pode ter havido promoção ou desconto. O pedido não informa quem bancou o desconto: confira na Central de Margem." });
+    }
+    const fretes = l.map((x) => x.frete).filter((v) => v != null).map(Number).sort((a, b) => a - b), med = fretes.length ? fretes[Math.floor(fretes.length / 2)] : null;
+    if (p.frete != null && fretes.length > 1 && Number(p.frete) - med >= 5) {
+      out.push({ tipo: "fato", texto: "Frete de " + brl(p.frete) + ", acima do frete típico deste caso (" + brl(med) + ")." });
+      out.push({ tipo: "hipotese", texto: "Pode ser faixa de peso, distância ou envio compartilhado. Compare a forma de envio deste pedido." });
+    }
+    (p.itens || []).forEach((it) => { if (it.preco != null && it.custoUnitario != null && Number(it.custoUnitario) >= Number(it.preco)) out.push({ tipo: "fato", texto: "No SKU " + (it.sku || it.itemId) + ", o custo unitário cadastrado (" + brl(it.custoUnitario) + ") é igual ou maior que o preço (" + brl(it.preco) + ")." }); });
+    if (p.custo == null) out.push({ tipo: "incerteza", texto: "Sem o custo do produto não dá para afirmar lucro nem contribuição negativa nesta venda." });
+    if (p.frete == null) out.push({ tipo: "incerteza", texto: "O pedido não trouxe o valor do frete: o resultado é provisório e fica fora do total." });
+    if (p.confiabilidade === "calculado") out.push({ tipo: "incerteza", texto: "Devoluções e reclamações deste pedido não foram verificadas." });
+    return out;
+  }
+
+  // Conferência da tarifa com o Billing (GET /sentinel/conciliacao/pedidos/:id). Camada de EVIDÊNCIA:
+  // não altera a conta da venda; DIVERGENTE não é prejuízo comprovado.
+  const MOTIVO_BILLING = {
+    sem_registro_billing: "o Billing ainda não tem a cobrança deste pedido", billing_parcial: "a cobrança no Billing veio incompleta",
+    campo_billing_ausente: "faltou um campo na cobrança do Billing", sem_cobrancas_de_tarifa: "o Billing não trouxe cobrança de tarifa para o pedido",
+    multiplos_itens_nao_validado: "pedido com mais de um item: a conferência ainda não foi validada para esse formato",
+    quantidade_maior_que_1_nao_validada: "pedido com mais de uma unidade: a conferência ainda não foi validada para esse formato",
+    cupom_nao_validado: "pedido com cupom: o Sentinel não validou quem pagou o desconto", cashback_nao_validado: "pedido com cashback não validado",
+    desconto_tipo_desconhecido: "desconto de tipo desconhecido", cancelamento_ou_reembolso_nao_validado: "pedido cancelado ou reembolsado",
+    pedido_nao_pago_nao_validado: "pedido ainda não pago", descontos_nao_verificados: "os descontos do pedido ainda não foram consultados",
+    descontos_indisponiveis_nao_validado: "o Mercado Livre não informou os descontos do pedido", comissao_ausente: "o pedido não trouxe a tarifa de venda",
+    calculo_provisorio: "o cálculo do pedido ainda é provisório", ainda_nao_conciliado: "a conferência deste pedido ainda não foi feita",
+    migration_20261119_nao_aplicada: "a conferência com o Billing não está ativa neste ambiente",
+    sale_fee_pedido_difere_do_net: "a tarifa do pedido difere da tarifa líquida cobrada", rebate_possivelmente_contado_duas_vezes: "o rebate pode estar contado duas vezes",
+    cobrancas_nao_somam_net: "as cobranças não somam a tarifa líquida", identidade_gross_net_violada: "bruta, rebate e líquida não fecham entre si",
+    rebate_billing_difere_do_calculado: "o rebate do Billing difere do calculado pelos descontos",
+    documento_em_processamento: "documento de cobrança ainda em processamento", conta_nao_verificada: "vínculo da conta não verificado",
+    cruzamento_com_descontos_indisponivel: "cruzamento com os descontos indisponível", tarifa_do_pedido_e_bruta: "a tarifa registrada no pedido é a bruta",
+  };
+  const motivoBillingTxt = (m) => MOTIVO_BILLING[m] || "motivo técnico: " + String(m).replace(/_/g, " ");
+  const centavosParaReais = (v) => (v == null || !Number.isFinite(Number(v)) ? null : r2(Number(v) / 100));
+  function billingVista(c) {
+    if (!c) return { cls: "na", ic: "—", curto: "sem dado", titulo: "Conferência com o Billing indisponível", texto: "Não foi possível consultar a conferência deste pedido agora.", valores: null, motivos: [], avisos: [], documento: "", desatualizada: false };
+    const lista = (c.motivos || []).map((m) => (typeof m === "string" ? { codigo: m, categoria: "" } : m));
+    const ct = c.centavos || null;
+    const valores = ct ? { pedido: centavosParaReais(ct.comissao), bruta: centavosParaReais(ct.gross), rebate: centavosParaReais(ct.rebate), liquida: centavosParaReais(ct.net) } : null;
+    const d = c.documento || {};
+    const documento = d.definitivo ? "Documento de cobrança processado." : d.documento === "PROCESSING" || d.documento === "MISTO" ? "Documento de cobrança ainda em processamento: o valor pode mudar." : "";
+    const base = { valores, motivos: lista.filter((m) => m.categoria !== "aviso").map((m) => motivoBillingTxt(m.codigo)), avisos: lista.filter((m) => m.categoria === "aviso").map((m) => motivoBillingTxt(m.codigo)), documento, desatualizada: !!c.desatualizada };
+    if (c.disponivel === false) return Object.assign(base, { cls: "na", ic: "—", curto: "indisponível", titulo: "Conferência com o Billing indisponível", texto: "A conferência com o Billing ainda não está ativa neste ambiente.", motivos: [] });
+    if (c.estado === "TARIFA_LIQUIDA_COMPROVADA") {
+      const reb = valores && valores.rebate > 0 && valores.bruta != null && valores.liquida != null;
+      return Object.assign(base, { cls: "ok", ic: "✓", curto: "confere", titulo: reb ? "Tarifa confere com o Billing, com rebate" : "Tarifa confere com o Billing",
+        texto: reb ? "Tarifa bruta " + brl(valores.bruta) + " − rebate " + brl(valores.rebate) + " = líquida " + brl(valores.liquida) + ". A tarifa do pedido já é a líquida: o rebate está dentro dela e não é somado de novo." : "A tarifa registrada no pedido é a mesma que o Mercado Livre cobrou." });
+    }
+    const dif = valores && valores.pedido != null && valores.liquida != null ? r2(Math.abs(valores.pedido - valores.liquida)) : null;
+    if (c.estado === "TARIFA_BRUTA_COMPROVADA") return Object.assign(base, { cls: "warn", ic: "≠", curto: "em revisão", titulo: "O pedido registra a tarifa bruta", texto: "O Mercado Livre cobrou menos que a tarifa registrada no pedido. É uma inconsistência a investigar; nenhum crédito é aplicado à conta da venda." });
+    if (c.estado === "DIVERGENTE") return Object.assign(base, { cls: "warn", ic: "≠", curto: dif ? "diferença " + brl(dif) : "em revisão", titulo: dif ? "Diferença de " + brl(dif) + " na tarifa" : "Pedido e Billing não fecham", texto: "Os valores do pedido e da cobrança não batem. Vai para revisão e não é prejuízo comprovado. A conta da venda continua usando a tarifa do pedido." });
+    return Object.assign(base, { cls: "pend", ic: "…", curto: "não conferido", titulo: "Ainda sem comprovação no Billing", texto: "Nada a afirmar sobre a tarifa deste pedido por enquanto." });
+  }
+
+  // Ordem de verificação: próxima ação do backend + fatos dos pedidos. Nunca afirma causa.
+  function passosCaso(i, pedidos) {
+    const token = /token|conex/i.test(String(i.proximaAcao) + " " + JSON.stringify(i.detalhes || {}));
+    const P = [{ t: i.proximaAcao, pq: "Próxima ação registrada pelo Sentinel para este tipo de caso.", dest: i.tipo === "custo_pendente" ? "bases" : i.tipo === "margem_negativa" ? "central" : token ? "clientes" : null }];
+    if (i.tipo === "margem_negativa") {
+      const s = sinais(pedidos), f = (a, re) => s.find((x) => x.tipo === "fato" && x.area === a && (!re || re.test(x.texto)));
+      if (f("preco")) P.push({ t: "Confira o preço e as promoções do anúncio", pq: f("preco").texto + " É um ponto a conferir, não a causa comprovada.", dest: "central" });
+      if (f("custo")) P.push({ t: "Confira o custo cadastrado na base", pq: f("custo").texto + " Um custo errado (kit, variação, unidade) muda todo o resultado.", dest: "bases" });
+      if (f("frete", /variou/)) P.push({ t: "Compare os pedidos de frete mais alto", pq: f("frete", /variou/).texto, secao: "pedidos" });
+      P.push({ t: "Registre o que foi feito ao resolver", pq: "Se aparecer pedido novo com o mesmo problema depois da resolução, o Sentinel reabre o caso." });
+    } else if (i.tipo === "custo_pendente") {
+      P.push({ t: "Depois do cadastro, resolva o caso", pq: "Se entrar pedido novo sem custo, o caso reabre sozinho." + (i.vezesReaberto ? " Este caso já reabriu " + i.vezesReaberto + "×: confira se o custo foi salvo no SKU certo." : "") });
+    } else {
+      P.push({ t: "Confirme que a leitura voltou", pq: "Quando a conta voltar a ser lida, o caso mostra que a condição deixou de ocorrer. Então resolva com o motivo." });
+    }
+    return P;
+  }
+
+  // "Como ler" de cada indicador.
+  const AJUDA = {
+    perda: { o: "Soma da contribuição negativa dos pedidos com cálculo completo nos casos abertos.", e: "Pedidos do período com receita, comissão, frete, custo e imposto conhecidos.", f: "Cálculo provisório, receita sem custo e casos resolvidos.", l: "É contribuição calculada, não prejuízo confirmado: devoluções e reclamações ainda não entram." },
+    custo: { o: "Receita de pedidos cujo produto não tem custo confiável na base do cliente.", e: "Casos abertos de custo ausente ou ambíguo.", f: "Não entra na contribuição negativa: o resultado dessas vendas é desconhecido.", l: "Desce quando os custos são cadastrados. Não indica lucro nem prejuízo." },
+    casos: { o: "Casos ainda não resolvidos, inclusive os que alguém já reconheceu.", e: "Contribuição negativa, custo pendente e falhas de leitura.", f: "Casos resolvidos.", l: "Críticos primeiro. Um caso resolvido reabre se o problema voltar." },
+    cob: { o: "Quantas vendas lidas têm todos os dados para calcular a margem.", e: "Vendas pagas lidas pelo Sentinel no período.", f: "Pedidos cancelados ou não pagos.", l: "Mostra o quanto o Sentinel enxerga. Não diz se as vendas dão lucro." },
+  };
+
   const api0 = { OFF_TXT, agruparAlertas, idadeTxt, WORKER, NIVEL, esc, brl, pct, duracao, desde, linkCentral, linkBases, periodoParaDesde, prioridadeExplicada, estadoDaTela, criarApi, TIPOS, STATUS, SEV, CONF, IMPACTO,
-    VISOES, MOTIVOS, estadoMotor, particionar, agruparPorConta, atividade, impactoVisivel, coberturaInfo, composicao, sinais, eventoTxt, ehMeu, nomeAtor };
+    VISOES, MOTIVOS, estadoMotor, particionar, agruparPorConta, atividade, impactoVisivel, coberturaInfo, composicao, sinais, eventoTxt, ehMeu, nomeAtor,
+    NATUREZA, naturezaCaso, agruparPorNatureza, CERTEZA_PASSOS, certezaIdx, STATUS_ML, motivoConfTxt, FONTES, FONTE_COMP, contaPedido, anunciosDoPedido, contribNegativa, pedidoAtencao, filtrarPedidos, resumoPedidos, sinaisPedido, motivoBillingTxt, billingVista, passosCaso, AJUDA };
   if (typeof module !== "undefined" && module.exports) module.exports = api0;
   root.Sentinel = api0;
   if (typeof document === "undefined") return;
@@ -315,8 +489,8 @@
 
   let api = null;
   const S = { carregando: true, atualizando: false, erro: null, saude: null, saudeErro: false, resumo: null, contas: [], incidentes: null, carregadoEm: null,
-    aba: "fila", visao: "acao", agrupar: "prioridade", soMeus: false, filaErro: null, ocupadoId: null,
-    detalhe: null, form: null, acaoErro: null, pedTodos: false };
+    aba: "fila", visao: "abertos", agrupar: "natureza", soMeus: false, filaErro: null, ocupadoId: null, ajuda: null,
+    detalhe: null, form: null, acaoErro: null, pedTodos: false, ped: null, pedFiltro: "todos", pedOrdem: "negativa", conc: {} };
   const F = { squad: "", conta: "", tipo: "", severidade: "", periodo: "todos", busca: "" };
   const F0 = Object.assign({}, F);
   let lastFocus = null, reqSeq = 0;
@@ -399,66 +573,105 @@
     return '<div class="sn-cob__bar" role="img" aria-label="' + esc(c.calculadas + " calculadas, " + c.provisorias + " provisórias, " + c.inconclusivas + " sem margem, de " + c.vendas + " vendas lidas") + '">' + seg(c.calculadas, "is-calc", "calculadas") + seg(c.provisorias, "is-prov", "provisórias") + seg(c.inconclusivas, "is-inc", "sem margem") + "</div>";
   }
 
-  function renderSintese() {
-    const el = $("#sn-sintese"), r = S.resumo;
-    if (!r || S.erro) { el.innerHTML = ""; el.hidden = true; return; }
-    el.hidden = false;
-    const c = coberturaInfo(r.cobertura), dias = r.janelaDias || 30;
-    const fig = (rot, val, pe, tom) => '<div class="sn-fig"><span class="sn-fig__rot">' + rot + '</span><span class="sn-fig__val' + (tom ? " is-" + tom : "") + '">' + val + '</span><span class="sn-fig__pe">' + pe + "</span></div>";
-    el.innerHTML =
-      fig("Perda calculada em casos abertos", brl(r.perdaContribuicaoObservada), "contribuição negativa nos últimos " + dias + " dias · sujeita a devoluções", r.perdaContribuicaoObservada > 0 ? "danger" : "") +
-      fig("Receita sem custo conferido", brl(r.receitaCustoPendente), "não é prejuízo: falta custo para calcular a margem", "") +
-      fig("Casos abertos", esc(r.incidentesAbertos), plural(r.incidentesCriticos || 0, "crítico", "críticos") + " · inclui os já reconhecidos", "") +
-      '<div class="sn-fig sn-fig--cob"><span class="sn-fig__rot">Margem calculável</span><span class="sn-fig__val">' + (c.vendas ? esc(c.calculadas) + '<small> de ' + esc(c.vendas) + " vendas lidas</small>" : "—") + "</span>" + barraCobertura(c) +
-      '<span class="sn-fig__pe">' + (c.vendas ? esc(c.provisorias) + " provisórias · " + esc(c.inconclusivas) + " sem margem · " + esc(c.excluidos) + " fora (cancelados/não pagos)" : "nenhuma venda lida no período") + "</span></div>";
-  }
-
-  /* ── Render: fila de casos ──────────────────────────────────────────── */
+  /* ── Opção D: peças comuns ─────────────────────────────────────────── */
+  const ICONE = {
+    perda: '<path d="M3 6l5 5 3-3 6 6"/><path d="M17 9.5V14h-4.5"/>',
+    prov: '<path d="M6 3h8M6 17h8M7 3v2.5L10 10l3-4.5V3M7 17v-2.5L10 10l3 4.5V17"/>',
+    custo: '<path d="M3 10.2V4a1 1 0 0 1 1-1h6.2l7 7-7.2 7.2z"/><circle cx="7" cy="7" r="1.2"/>',
+    leitura: '<path d="M2.5 7.5a10.5 10.5 0 0 1 15 0M5.5 10.5a6.2 6.2 0 0 1 9 0M8.4 13.4a2.2 2.2 0 0 1 3.2 0"/><path d="M3 3l14 14"/>',
+  };
+  const icone = (k, s) => '<svg width="' + (s || 18) + '" height="' + (s || 18) + '" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONE[k] + "</svg>";
+  const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
+  const iniciais = (n) => String(n || "").split(/\s+/).filter((x) => /^\p{L}/u.test(x)).slice(0, 2).map((x) => x[0]).join("").toUpperCase() || "?";
+  const statusTag = (i) => '<span class="sn-status sn-status--' + esc(i.status) + '">' + esc(i.status === "reaberto" ? "Reaberto " + (i.vezesReaberto || 1) + "×" : STATUS[i.status]) + "</span>";
   function quemTrata(i) {
     if (i.status === "resolvido") return "Resolvido por " + esc(nomeAtor(i.resolvido && i.resolvido.por)) + (i.resolvido && i.resolvido.motivo ? " — " + esc(i.resolvido.motivo) : "");
     if (i.status === "reconhecido") return "Em tratamento por <strong>" + esc(nomeAtor(i.reconhecido && i.reconhecido.por)) + "</strong> · há " + desde(i.reconhecido && i.reconhecido.em);
     return "Ninguém reconheceu ainda · aberto há " + desde(i.reabertoEm || i.abertoEm);
   }
-
-  function cardCaso(i, semOnde) {
-    const imp = impactoVisivel(i), at = atividade(i, null, semLeituraDe(i)), conta = contaDe(i.contaId);
-    const lado = i.tipo === "leitura_atrasada"
-      ? '<div class="sn-case__valor is-muted">' + (conta && conta.atrasoSegundos != null && i.condicaoAtiva !== false ? esc(idadeTxt(conta.atrasoSegundos)) : "—") + '</div><div class="sn-case__natureza">sem leitura · vendas não conferidas</div>'
-      : '<div class="sn-case__valor is-' + imp.tom + '">' + esc(imp.valor) + '</div><div class="sn-case__natureza">' + esc(imp.natureza) + (i.pedidosAfetados ? " · " + plural(i.pedidosAfetados, "pedido", "pedidos") : "") + "</div>";
-    const podeReconhecer = i.status === "aberto" || i.status === "reaberto";
-    return '<article class="sn-case sn-row sn-case--' + esc(i.severidade) + (i.status === "resolvido" ? " is-resolvido" : "") + '" tabindex="0" data-inc="' + esc(i.id) + '" aria-label="' + esc(SEV[i.severidade] + ": " + tituloCaso(i) + " — " + i.clienteNome) + '">' +
-      '<div class="sn-case__main">' +
-        '<div class="sn-case__meta">' + sevTag(i.severidade, prioridadeExplicada(i)) + '<span class="sn-case__tipo">' + esc(TIPOS[i.tipo] || i.tipo) + "</span>" + (i.status === "reaberto" || i.vezesReaberto ? '<span class="sn-tag">reaberto ' + esc(i.vezesReaberto || 1) + "×</span>" : "") + '<span class="sn-ativ sn-ativ--' + at.nivel + '">' + esc(at.texto) + "</span></div>" +
-        '<h3 class="sn-case__titulo">' + esc(tituloCaso(i)) + "</h3>" +
-        (semOnde ? "" : '<div class="sn-case__onde"><strong>' + esc(i.clienteNome) + "</strong> · " + esc(i.contaNome) + (i.squad ? " · " + esc(i.squad.nome) : "") + (skusTxt(i) ? " · " + esc(skusTxt(i)) : "") + " " + offBadge(i.contaAtiva) + "</div>") +
-        '<p class="sn-case__motivo">' + esc(i.motivo) + "</p>" +
-        '<p class="sn-case__acao"><span aria-hidden="true">→</span> ' + esc(i.proximaAcao) + "</p>" +
-      "</div>" +
-      '<div class="sn-case__lado">' + lado +
-        '<div class="sn-case__conf">' + confTag(i.confiabilidade) + "</div>" +
-        '<div class="sn-case__quem">' + quemTrata(i) + "</div>" +
-        '<div class="sn-case__btns">' + (podeReconhecer ? '<button type="button" class="vf-btn vf-btn--sm vf-btn--secondary" data-reconhecer="' + esc(i.id) + '"' + (S.ocupadoId === i.id ? " disabled" : "") + ' title="Registra que você viu e está tratando este caso">' + (S.ocupadoId === i.id ? "Registrando…" : "Reconhecer") + "</button>" : "") +
-        '<button type="button" class="vf-btn vf-btn--sm vf-btn--primary" data-abrir="' + esc(i.id) + '">Investigar</button></div>' +
-      "</div></article>";
+  function donoCurto(i) {
+    if (i.status === "resolvido") { const n = nomeAtor(i.resolvido && i.resolvido.por); return '<span class="sn-av is-ok" aria-hidden="true">' + esc(iniciais(n)) + "</span><span>Resolvido por " + esc(n) + " · há " + desde(i.resolvido && i.resolvido.em) + "</span>"; }
+    if (i.status === "reconhecido") { const n = nomeAtor(i.reconhecido && i.reconhecido.por); return '<span class="sn-av" aria-hidden="true">' + esc(iniciais(n)) + "</span><span>" + esc(n) + " está tratando · há " + desde(i.reconhecido && i.reconhecido.em) + "</span>"; }
+    return '<span class="sn-av is-vazio" aria-hidden="true">?</span><span>Sem responsável · aberto há ' + desde(i.reabertoEm || i.abertoEm) + "</span>";
+  }
+  const podeReconhecer = (i) => i.status === "aberto" || i.status === "reaberto";
+  const btnReconhecer = (i) => (podeReconhecer(i) ? '<button type="button" class="vf-btn vf-btn--sm vf-btn--secondary" data-reconhecer="' + esc(i.id) + '"' + (S.ocupadoId === i.id ? " disabled" : "") + ' title="Registra que você viu e está tratando este caso">' + (S.ocupadoId === i.id ? "Registrando…" : "Reconhecer") + "</button>" : "");
+  // Valor em destaque do caso, com a natureza escrita (nunca só a cor).
+  function valorCaso(i) {
+    const nat = naturezaCaso(i);
+    if (nat === "leitura") { const conta = contaDe(i.contaId); return { valor: conta && conta.atrasoSegundos != null && i.condicaoAtiva !== false ? idadeTxt(conta.atrasoSegundos) : "—", natureza: "sem leitura · vendas não conferidas", tom: "slate" }; }
+    const imp = impactoVisivel(i);
+    return { valor: imp.valor, natureza: imp.natureza, tom: nat === "custo" ? "warn" : imp.tom };
+  }
+  function legendaCaso(i) {
+    const d = i.detalhes || {}, nat = naturezaCaso(i);
+    if (nat === "perda" && d.margemMediaPct != null && d.faturamentoObservado != null) return "MC média " + pct(d.margemMediaPct) + " sobre " + brl(d.faturamentoObservado) + " de receita";
+    if (nat === "prov" && d.pedidosPendentes) return plural(d.pedidosPendentes, "pedido com cálculo provisório", "pedidos com cálculo provisório");
+    if (nat === "custo" && d.motivos) return [d.motivos.sem_custo ? plural(d.motivos.sem_custo, "item sem custo", "itens sem custo") : "", d.motivos.custo_ambiguo ? plural(d.motivos.custo_ambiguo, "item com custo ambíguo", "itens com custo ambíguo") : ""].filter(Boolean).join(" · ");
+    return "";
   }
 
-  function listaCasos(itens) {
-    if (S.agrupar !== "cliente") return '<div class="sn-lista">' + itens.map((i) => cardCaso(i)).join("") + "</div>";
+  /* ── Render: indicadores ───────────────────────────────────────────── */
+  function ajudaHtml(k) {
+    const a = AJUDA[k];
+    return '<div class="sn-ajuda" id="sn-ajuda-' + k + '"' + (S.ajuda === k ? "" : " hidden") + "><p><b>O que é:</b> " + esc(a.o) + "</p><p><b>Entra:</b> " + esc(a.e) + "</p><p><b>Não entra:</b> " + esc(a.f) + "</p><p><b>Como ler:</b> " + esc(a.l) + "</p></div>";
+  }
+  function renderSintese() {
+    const el = $("#sn-sintese"), r = S.resumo;
+    if (!r || S.erro) { el.innerHTML = ""; el.hidden = true; return; }
+    el.hidden = false;
+    const c = coberturaInfo(r.cobertura), dias = r.janelaDias || 30;
+    const P = S.incidentes ? particionar(S.incidentes.itens, S.incidentes.total) : null;
+    const kpi = (k, rot, nat, valor, tom, pe, extra) => '<div class="sn-kpi"><div class="sn-kpi__top"><span class="sn-kpi__rot">' + rot + '</span><button type="button" class="sn-ajuda-btn" data-ajuda="' + k + '" aria-expanded="' + (S.ajuda === k) + '" aria-controls="sn-ajuda-' + k + '" aria-label="Como ler: ' + esc(rot) + '">?</button></div>' +
+      (nat ? '<span class="sn-kpi__nat is-' + nat[0] + '">' + nat[1] + "</span>" : "") + '<span class="sn-kpi__val' + (tom ? " is-" + tom : "") + '">' + valor + '</span><span class="sn-kpi__pe">' + pe + "</span>" + (extra || "") + ajudaHtml(k) + "</div>";
+    el.innerHTML =
+      kpi("perda", "Contribuição negativa", ["perda", "calculada · não é prejuízo confirmado"], esc(brl(r.perdaContribuicaoObservada)), r.perdaContribuicaoObservada > 0 ? "danger" : "", "casos abertos · últimos " + dias + " dias · sujeita a devoluções") +
+      kpi("custo", "Receita sem custo conferido", ["custo", "não é prejuízo"], esc(brl(r.receitaCustoPendente)), "", "falta custo para calcular a margem") +
+      kpi("casos", "Casos abertos", null, esc(r.incidentesAbertos), "", plural(r.incidentesCriticos || 0, "crítico", "críticos") + (P ? " · " + P.acao.length + (P.abertosParciais ? "+" : "") + " sem responsável" : "")) +
+      kpi("cob", "Margem calculável", null, c.vendas ? esc(c.calculadas) + "<small> de " + esc(c.vendas) + " vendas</small>" : "—", "", c.vendas ? esc(c.provisorias) + " provisórias · " + esc(c.inconclusivas) + " sem margem · " + esc(c.excluidos) + " fora (cancelados/não pagos)" : "nenhuma venda lida no período", barraCobertura(c));
+  }
+
+  /* ── Render: fila de casos (cards por natureza) ────────────────────── */
+  const COLS = '<div class="sn-cols" aria-hidden="true"><span></span><span>Problema</span><span>Impacto</span><span>Próxima ação</span></div>';
+  function cardCaso(i, semOnde) {
+    const nat = naturezaCaso(i), v = valorCaso(i), at = atividade(i, null, semLeituraDe(i)), leg = legendaCaso(i), titulo = tituloCaso(i);
+    const onde = [semOnde ? "" : "<strong>" + esc(i.clienteNome) + "</strong> · " + esc(i.contaNome), i.chave && i.chave !== "conta" && !String(titulo).includes(i.chave) ? "<code>" + esc(i.chave) + "</code>" : "", skusTxt(i) ? esc(skusTxt(i)) : ""].filter(Boolean).join(" · ");
+    const proxima = i.status === "resolvido" ? (i.resolvido && i.resolvido.motivo ? "Resolvido: " + i.resolvido.motivo : "Resolvido") : i.proximaAcao;
+    return '<article class="sn-card sn-card--' + nat + (i.status === "resolvido" ? " is-resolvido" : "") + '" tabindex="0" data-inc="' + esc(i.id) + '" aria-label="' + esc(SEV[i.severidade] + ": " + titulo + ", " + (v.valor || "") + " " + v.natureza + ", " + i.clienteNome) + '">' +
+      '<span class="sn-card__ic sn-ic--' + nat + '" title="' + esc(NATUREZA[nat].tag) + '">' + icone(nat) + "</span>" +
+      '<div class="sn-card__col sn-card__prob"><div class="sn-card__meta">' + sevTag(i.severidade, prioridadeExplicada(i)) + (i.status !== "aberto" ? statusTag(i) : "") + (i.vezesReaberto && i.status !== "reaberto" ? '<span class="sn-tag">reaberto ' + esc(i.vezesReaberto) + "×</span>" : "") + offBadge(i.contaAtiva) + "</div>" +
+        '<h3 class="sn-card__titulo">' + esc(titulo) + "</h3>" + (onde ? '<div class="sn-card__onde">' + onde + "</div>" : "") + '<span class="sn-ativ sn-ativ--' + at.nivel + '">' + esc(at.texto) + "</span></div>" +
+      '<div class="sn-card__col"><span class="sn-lbl">Impacto</span><div class="sn-card__valor is-' + v.tom + '">' + esc(v.valor || "—") + '</div><div class="sn-card__nat">' + esc(v.natureza) + (i.pedidosAfetados ? " · " + plural(i.pedidosAfetados, "pedido", "pedidos") : "") + "</div>" + (leg ? '<div class="sn-card__leg">' + esc(leg) + "</div>" : "") + "<div>" + confTag(i.confiabilidade) + "</div></div>" +
+      '<div class="sn-card__col"><span class="sn-lbl">Próxima ação</span><div class="sn-card__acao">' + esc(proxima) + '</div><div class="sn-card__dono">' + donoCurto(i) + btnReconhecer(i) + "</div></div></article>";
+  }
+  function comeceHtml(i) {
+    const nat = naturezaCaso(i), v = valorCaso(i);
+    const por = ["Severidade " + SEV[i.severidade].toLowerCase(), v.valor && v.valor !== "—" ? v.valor + " · " + v.natureza : "", "ninguém reconheceu ainda"].filter(Boolean).join(" · ");
+    return '<section class="sn-comece" aria-label="Comece por aqui"><span class="sn-card__ic sn-ic--' + nat + '">' + icone(nat) + '</span><div class="sn-comece__txt"><span class="sn-comece__eb">Comece por aqui</span><strong>' + esc(tituloCaso(i)) + '</strong><span class="sn-sub">' + esc(i.clienteNome + " · " + i.contaNome) + " — " + esc(por) + '</span><p><span aria-hidden="true">→</span> ' + esc(i.proximaAcao) + '</p></div><div class="sn-comece__btns"><button type="button" class="vf-btn vf-btn--sm vf-btn--primary" data-abrir="' + esc(i.id) + '">Investigar</button>' + btnReconhecer(i) + "</div></section>";
+  }
+  function listaPorNatureza(itens) {
+    return agruparPorNatureza(itens).map((g) => {
+      const N = NATUREZA[g.natureza];
+      const tot = !g.total ? "" : g.natureza === "custo" ? brl(g.total) + " de receita sem custo" : g.natureza === "prov" ? brl(g.total) + " provisório, fora do total" : brl(g.total) + " de contribuição negativa";
+      return '<section class="sn-nat sn-nat--' + g.natureza + '"><header class="sn-nat__h"><h2>' + esc(N.sec) + ' <span class="sn-n">' + g.itens.length + "</span></h2>" + (tot ? '<span class="sn-nat__tot">' + esc(tot) + "</span>" : "") + "<p>" + esc(N.desc) + "</p></header>" + COLS + '<div class="sn-cards">' + g.itens.map((i) => cardCaso(i)).join("") + "</div></section>";
+    }).join("");
+  }
+  function listaPorCliente(itens) {
     return agruparPorConta(itens).map((g) => {
       const c = contaDe(g.contaId), sit = c ? (c.ativo === false ? null : SITUACAO[c.situacao]) : null;
-      return '<section class="sn-grupo"><header class="sn-grupo__head"><div><h3>' + esc(g.clienteNome) + ' <span>· ' + esc(g.contaNome) + (g.squad ? " · " + esc(g.squad.nome) : "") + "</span></h3>" + offBadge(g.contaAtiva) + (sit ? '<span class="vf-status ' + sit[0] + '">Leitura ' + esc(sit[1].toLowerCase()) + "</span>" : "") + "</div>" +
-        '<div class="sn-grupo__nums"><span>' + plural(g.itens.length, "caso", "casos") + "</span>" + (g.perda ? '<span class="is-danger">perda calculada ' + brl(g.perda) + "</span>" : "") + (g.semCusto ? "<span>sem custo " + brl(g.semCusto) + "</span>" : "") + "</div></header>" +
-        '<div class="sn-lista">' + g.itens.map((i) => cardCaso(i, true)).join("") + "</div></section>";
+      return '<section class="sn-nat"><header class="sn-nat__h sn-grupo__head"><div><h2>' + esc(g.clienteNome) + ' <span class="sn-sub">· ' + esc(g.contaNome) + (g.squad ? " · " + esc(g.squad.nome) : "") + "</span></h2>" + offBadge(g.contaAtiva) + (sit ? '<span class="vf-status ' + sit[0] + '">Leitura ' + esc(sit[1].toLowerCase()) + "</span>" : "") + "</div>" +
+        '<div class="sn-grupo__nums"><span>' + plural(g.itens.length, "caso", "casos") + "</span>" + (g.perda ? '<span class="is-danger">contribuição negativa ' + brl(g.perda) + "</span>" : "") + (g.semCusto ? "<span>receita sem custo " + brl(g.semCusto) + "</span>" : "") + "</div></header>" +
+        COLS + '<div class="sn-cards">' + g.itens.map((i) => cardCaso(i, true)).join("") + "</div></section>";
     }).join("");
   }
 
   function vazioFila(P) {
     const m = estadoMotor(S), filtrado = filtrosAtivos();
-    if (S.visao === "acao" && !filtrado) {
-      if (m.confiavel) return vazio("Nada pede ação agora", "Nenhum caso aberto sem reconhecimento. " + esc(m.detalhe) + (P.tratamento.length ? " Há " + plural(P.tratamento.length, "caso", "casos") + " em tratamento." : ""));
+    if ((S.visao === "acao" || S.visao === "abertos") && !filtrado) {
+      if (m.confiavel) return vazio("Nada pede ação agora", (S.visao === "acao" ? "Nenhum caso aberto sem reconhecimento. " : "Nenhum caso aberto. ") + esc(m.detalhe) + (S.visao === "acao" && P.tratamento.length ? " Há " + plural(P.tratamento.length, "caso", "casos") + " em tratamento." : ""));
       return vazio("Nenhum caso aberto — mas isso não comprova saúde", esc(m.titulo) + ". " + esc(m.detalhe), '<button type="button" class="vf-btn vf-btn--sm vf-btn--secondary" data-tab="motor">Ver motor e contas</button>');
     }
-    return vazio(filtrado ? "Nenhum caso com esses filtros" : "Nenhum caso em “" + VISOES[S.visao][0] + "”", filtrado ? "Os filtros valem para as três visões." : "", filtrado ? '<button type="button" class="vf-btn vf-btn--sm vf-btn--secondary" data-limpar>Limpar filtros</button>' : "");
+    return vazio(filtrado ? "Nenhum caso com esses filtros" : "Nenhum caso em “" + VISOES[S.visao][0] + "”", filtrado ? "Os filtros valem para todas as visões." : "", filtrado ? '<button type="button" class="vf-btn vf-btn--sm vf-btn--secondary" data-limpar>Limpar filtros</button>' : "");
   }
 
   function painelFila() {
@@ -466,16 +679,18 @@
     let itens = P[S.visao];
     const meus = P.tratamento.filter((i) => ehMeu(i, me)).length;
     if (S.visao === "tratamento" && S.soMeus) itens = itens.filter((i) => ehMeu(i, me));
-    const n = { acao: P.acao.length + (P.abertosParciais ? "+" : ""), tratamento: P.tratamento.length + (P.abertosParciais ? "+" : ""), resolvidos: P.totalResolvidos == null ? P.resolvidos.length + "+" : P.totalResolvidos };
+    const mais = P.abertosParciais ? "+" : "";
+    const n = { abertos: P.abertos.length + mais, acao: P.acao.length + mais, tratamento: P.tratamento.length + mais, resolvidos: P.totalResolvidos == null ? P.resolvidos.length + "+" : P.totalResolvidos };
     const seg = Object.keys(VISOES).map((k) => '<button type="button" class="vf-segmented__item' + (S.visao === k ? " is-active" : "") + '" role="tab" aria-selected="' + (S.visao === k) + '" data-visao="' + k + '">' + VISOES[k][0] + ' <span class="sn-n">' + esc(n[k]) + "</span></button>").join("");
-    const agr = ["prioridade", "cliente"].map((k) => '<button type="button" class="vf-segmented__item' + (S.agrupar === k ? " is-active" : "") + '" aria-pressed="' + (S.agrupar === k) + '" data-agrupar="' + k + '">' + (k === "prioridade" ? "Por prioridade" : "Por cliente") + "</button>").join("");
+    const agr = [["natureza", "Por natureza"], ["cliente", "Por cliente"]].map(([k, r]) => '<button type="button" class="vf-segmented__item' + (S.agrupar === k ? " is-active" : "") + '" aria-pressed="' + (S.agrupar === k) + '" data-agrupar="' + k + '">' + r + "</button>").join("");
     const avisos =
       (S.filaErro ? '<div class="sn-aviso is-danger" role="alert">' + esc(S.filaErro) + "</div>" : "") +
       (P.abertosParciais ? '<div class="sn-aviso is-warn" role="status">Há mais casos abertos do que os ' + S.incidentes.itens.length + " carregados (" + S.incidentes.total + " no total). A lista e as contagens estão incompletas: filtre por conta ou tipo.</div>" : "") +
       (S.visao === "resolvidos" && P.faltam && !P.abertosParciais ? '<div class="sn-aviso" role="status">Mostrando os ' + P.resolvidos.length + " resolvidos mais recentes de " + P.totalResolvidos + ". Use período, conta ou busca para ver os demais.</div>" : "");
+    const comece = S.visao !== "resolvidos" && P.acao.length ? comeceHtml(P.acao[0]) : "";
     return '<div class="sn-fila-head"><div class="vf-segmented" role="tablist" aria-label="Visão da fila">' + seg + '</div><div class="vf-segmented sn-agr" aria-label="Organização">' + agr + "</div></div>" +
       '<p class="sn-visao-desc">' + esc(VISOES[S.visao][1]) + (S.visao === "tratamento" && me.id != null && meus ? ' <label class="sn-meus"><input type="checkbox" id="sn-so-meus"' + (S.soMeus ? " checked" : "") + "> só os que eu reconheci (" + meus + ")</label>" : "") + "</p>" +
-      avisos + (itens.length ? listaCasos(itens) : vazioFila(P));
+      avisos + comece + (itens.length ? (S.agrupar === "cliente" ? listaPorCliente(itens) : listaPorNatureza(itens)) : vazioFila(P));
   }
 
   /* ── Render: motor e contas ─────────────────────────────────────────── */
@@ -511,8 +726,7 @@
   }
 
   const vazio = (t, d, acoes) => '<div class="vf-empty"><div class="vf-empty__title">' + t + "</div>" + (d ? '<div class="vf-empty__description">' + d + "</div>" : "") + (acoes ? '<div class="vf-empty__actions">' + acoes + "</div>" : "") + "</div>";
-  const esqueleto = () => '<div class="sn-lista" aria-hidden="true">' + [0, 1, 2].map(() => '<div class="sn-case sn-case--skel"><div class="sn-case__main"><span class="vf-skeleton vf-skeleton--title"></span><span class="vf-skeleton vf-skeleton--row"></span><span class="vf-skeleton vf-skeleton--row"></span></div></div>').join("") + '</div><span class="sn-sr">Carregando casos…</span>';
-
+  const esqueleto = () => '<div class="sn-cards" aria-hidden="true">' + [0, 1, 2].map(() => '<div class="sn-card sn-card--skel"><span class="vf-skeleton vf-skeleton--title"></span><span class="vf-skeleton vf-skeleton--row"></span><span class="vf-skeleton vf-skeleton--row"></span></div>').join("") + '</div><span class="sn-sr">Carregando casos…</span>';
   function renderFiltros() {
     const squads = [...new Map(S.contas.filter((c) => c.squad).map((c) => [c.squad.id, c.squad])).values()];
     const contas = S.contas.filter((c) => !F.squad || (c.squad && String(c.squad.id) === F.squad));
@@ -546,27 +760,169 @@
     if (S.detalhe) renderDrawer();
   }
 
-  /* ── Drawer: diagnóstico ────────────────────────────────────────────── */
-  const sec = (n, titulo, corpo) => (corpo ? '<section class="sn-sec"><h3 class="sn-sec__h"><span>' + n + "</span>" + titulo + "</h3>" + corpo + "</section>" : "");
+  /* ── Janela do caso (modal da opção D): investigação ───────────────── */
+  const srcTag = (k) => '<span class="sn-src sn-src--' + k + '" title="' + esc(FONTES[k][1]) + '">' + esc(FONTES[k][0]) + "</span>";
+  const sec = (id, titulo, corpo, extra) => (corpo ? '<section class="sn-sec" id="sn-s-' + id + '"><h3 class="sn-sec__h">' + titulo + (extra || "") + "</h3>" + corpo + "</section>" : "");
+  const DESTINO_ROT = { central: "Abrir na Central de Margem", bases: "Abrir Bases de custo", clientes: "Abrir Clientes" };
+  const destinoHref = (i, d) => (d === "central" ? linkCentral(i) : d === "bases" ? linkBases(i) : d === "clientes" ? "clientes.html" : null);
+  const COR = { faturamento: "rec", comissao: "com", frete: "fre", custo: "cus", imposto: "imp" };
+  // Linha da conta (caso ou pedido). `det` já vem escapado; ausência nunca vira zero.
+  function lgRow(r) {
+    const v = r.val == null ? '<em class="sn-aus" title="Ausência não é zero">' + esc(r.aus || "—") + "</em>" : r.html != null ? r.html : (r.menos || r.val < 0 ? "− " : "") + brl(Math.abs(r.val));
+    const bar = r.pct == null ? (r.val == null && r.aus && !r.semBarra ? '<i class="is-aus" style="width:100%"></i>' : "") : '<i class="sn-c-' + r.cor + '" style="width:' + Math.min(100, Math.max(0, r.pct)) + '%"></i>';
+    return '<div class="sn-lg ' + (r.cls || "") + '"><span class="sn-lg__l"><b>' + r.rot + "</b>" + (r.det ? "<small>" + r.det + "</small>" : "") + "</span>" + (r.fonte ? srcTag(r.fonte) : "<span></span>") +
+      '<span class="sn-lg__bar">' + bar + '</span><span class="sn-lg__p">' + (r.pct == null ? "" : pct(r.pct)) + '</span><span class="sn-lg__v">' + v + "</span></div>";
+  }
+  const mcRow = (mc, neg) => '<div class="sn-lg is-sub"><span class="sn-lg__l"><b>Margem de contribuição (MC)</b><small>LC ÷ receita</small></span>' + srcTag("calculo") + '<span></span><span></span><span class="sn-lg__v">' + (mc == null ? '<em class="sn-aus">—</em>' : '<b class="' + (neg ? "is-neg" : "") + '">' + pct(mc) + "</b>") + "</span></div>";
 
   function secResumo(i) {
-    const imp = impactoVisivel(i), at = atividade(i, null, semLeituraDe(i)), conta = contaDe(i.contaId);
-    const numero = i.tipo === "leitura_atrasada"
-      ? '<div class="sn-kv"><span class="sn-kv__v">' + (conta && conta.atrasoSegundos != null && i.condicaoAtiva !== false ? esc(idadeTxt(conta.atrasoSegundos)) : "—") + '</span><span class="sn-kv__r">sem leitura agora — vendas novas desta conta não estão sendo conferidas</span></div>'
-      : '<div class="sn-kv"><span class="sn-kv__v is-' + imp.tom + '">' + esc(imp.valor) + '</span><span class="sn-kv__r">' + esc(imp.natureza) + " — " + esc((IMPACTO[i.impacto && i.impacto.tipo] || ["", ""])[1]) + "</span></div>";
+    const v = valorCaso(i), at = atividade(i, null, semLeituraDe(i)), conta = contaDe(i.contaId), ce = certezaIdx(i.confiabilidade);
+    const avisos = (i.contaAtiva === false ? '<div class="sn-aviso is-warn" role="status"><strong>' + OFF_TXT + ".</strong> Você pode consultar, reconhecer e resolver; o Sentinel não coleta pedidos novos desta conta.</div>" : "") +
+      (i.tipo !== "leitura_atrasada" && leituraRuim(conta) ? '<div class="sn-aviso is-warn" role="status"><strong>A leitura desta conta não está em dia</strong> (última há ' + desde(conta.ultimaExecucaoEm) + "). Os números deste caso podem não incluir as vendas mais recentes.</div>" : "");
+    const sum = '<div class="sn-sum"><div class="sn-sum__v"><span class="sn-sum__valor is-' + v.tom + '">' + esc(v.valor || "—") + '</span><span class="sn-sum__nat">' + esc(v.natureza) + (i.pedidosAfetados ? " · " + plural(i.pedidosAfetados, "pedido", "pedidos") : "") + "</span></div>" +
+      '<p class="sn-lead">' + esc(i.motivo) + '</p><span class="sn-ativ sn-ativ--' + at.nivel + '">' + esc(at.texto) + "</span></div>";
+    const certeza = ce < 0 ? "" : '<div class="sn-box"><h4 class="sn-box__h">Quão certo é este número</h4><div class="sn-passos4" role="img" aria-label="Certeza do cálculo: ' + CERTEZA_PASSOS[ce] + '">' +
+      CERTEZA_PASSOS.map((p, k) => '<span class="' + (k < ce ? "is-feito" : k === ce ? "is-atual" : "") + '">' + p + "</span>").join("") + '</div><p class="sn-nota">' + esc(cap((CONF[i.confiabilidade] || ["", ""])[1])) + ". “Confirmado” exige conferir devoluções e reclamações, que o Sentinel ainda não consulta.</p></div>";
+    const dono = '<div class="sn-box sn-box--dono"><div class="sn-card__dono">' + donoCurto(i) + "</div>" + (podeReconhecer(i) ? '<button type="button" class="vf-btn vf-btn--sm vf-btn--primary" data-rec-detalhe title="Registra que você viu e está tratando este caso">Reconhecer</button>' : "") + "</div>";
+    const ps = passosCaso(i, i.pedidos || []);
+    const ordem = '<h4 class="sn-h4">O que fazer, nesta ordem</h4><ol class="sn-passos">' + ps.map((s, k) => {
+      const h = s.dest ? destinoHref(i, s.dest) : null;
+      return '<li><span class="sn-passos__n">' + (k + 1) + "</span><div><b>" + esc(s.t) + "</b><p>" + esc(s.pq) + "</p>" +
+        (h ? '<a class="vf-btn vf-btn--sm vf-btn--secondary" href="' + esc(h) + '">' + DESTINO_ROT[s.dest] + "</a>" : s.secao && (i.pedidos || []).length ? '<button type="button" class="sn-link" data-secao="sn-s-' + s.secao + '">Ver pedidos afetados</button>' : "") + "</div></li>";
+    }).join("") + "</ol>" + (i.tipo === "custo_pendente" && i.chave !== "conta" ? '<p class="sn-nota">Em Bases, o link abre o cliente; procure o anúncio <code>' + esc(i.chave) + "</code> na lista de custos da base dele.</p>" : "");
     const outros = ((S.incidentes && S.incidentes.itens) || []).filter((x) => x.contaId === i.contaId && x.id !== i.id && x.status !== "resolvido");
-    return (i.contaAtiva === false ? '<div class="sn-aviso is-warn" role="status"><strong>' + OFF_TXT + ".</strong> Você pode consultar, reconhecer e resolver; o Sentinel não coleta pedidos novos desta conta.</div>" : "") +
-      (i.tipo !== "leitura_atrasada" && leituraRuim(conta) ? '<div class="sn-aviso is-warn" role="status"><strong>A leitura desta conta não está em dia</strong> (última há ' + desde(conta.ultimaExecucaoEm) + "). Os números deste caso podem não incluir as vendas mais recentes.</div>" : "") +
-      numero + '<p class="sn-lead">' + esc(i.motivo) + "</p>" +
-      '<dl class="sn-facts sn-facts--3">' +
-        "<div><dt>Onde</dt><dd>" + esc(i.clienteNome) + " · " + esc(i.contaNome) + (i.squad ? '<span class="sn-sub"> · ' + esc(i.squad.nome) + "</span>" : "") + "</dd></div>" +
-        (i.chave !== "conta" ? "<div><dt>Anúncio</dt><dd><code>" + esc(i.chave) + "</code>" + (skusTxt(i) ? '<span class="sn-sub"> · ' + esc(skusTxt(i)) + "</span>" : "") + "</dd></div>" : "") +
-        "<div><dt>Continua acontecendo?</dt><dd><span class=\"sn-ativ sn-ativ--" + at.nivel + '">' + esc(at.texto) + "</span></dd></div>" +
-        "<div><dt>Quem está tratando</dt><dd>" + quemTrata(i) + "</dd></div>" +
-        "<div><dt>Por que esta prioridade</dt><dd>" + esc(prioridadeExplicada(i)) + '<span class="sn-sub"> · os limites de severidade são configurados no motor</span></dd></div>' +
-        (i.primeiraOcorrencia ? "<div><dt>Período</dt><dd>" + dt(i.primeiraOcorrencia) + (i.tipo === "leitura_atrasada" ? " (início do atraso)" : " → " + dt(i.ultimaOcorrencia)) + "</dd></div>" : "") +
-      "</dl>" +
+    const fatos = '<dl class="sn-facts sn-facts--3"><div><dt>Por que esta prioridade</dt><dd>' + esc(prioridadeExplicada(i)) + '<span class="sn-sub"> · os limites de severidade são configurados no motor</span></dd></div>' +
+      (i.primeiraOcorrencia ? "<div><dt>Período</dt><dd>" + dt(i.primeiraOcorrencia) + (i.tipo === "leitura_atrasada" ? " (início do atraso)" : " → " + dt(i.ultimaOcorrencia)) + "</dd></div>" : "") + "</dl>" +
       (outros.length ? '<p class="sn-nota">Mais ' + plural(outros.length, "caso aberto", "casos abertos") + " nesta conta: " + outros.slice(0, 4).map((x) => '<button type="button" class="sn-link" data-abrir="' + esc(x.id) + '">' + esc(TIPOS[x.tipo]) + (x.chave !== "conta" ? " " + esc(x.chave) : "") + "</button>").join(", ") + (outros.length > 4 ? "…" : "") + "</p>" : "");
+    return avisos + sum + '<div class="sn-resumo2">' + certeza + dono + "</div>" + ordem + fatos;
+  }
+
+  function secConta(i) {
+    const ped = i.pedidos || [], comp = composicao(ped), d = i.detalhes || {};
+    if (!comp || i.tipo === "leitura_atrasada") return "";
+    const fat = comp.linhas[0];
+    const linhas = [lgRow({ rot: "Receita dos itens", det: plural(comp.pedidos, "pedido", "pedidos"), val: fat.valor, pct: fat.valor != null ? 100 : null, cor: "rec", aus: "ausente em " + fat.ausentes + " de " + comp.pedidos, fonte: "pedido", cls: "is-receita" })]
+      .concat(comp.linhas.slice(1).map((x) => lgRow({ rot: "− " + x.rotulo, val: x.valor, menos: true, pct: x.pctReceita, cor: COR[x.chave], aus: "ausente em " + x.ausentes + " de " + comp.pedidos, fonte: FONTE_COMP[x.chave] })));
+    if (comp.outros != null) linhas.push(lgRow({ rot: "± Outros componentes do cálculo", det: "diferença entre a contribuição do motor e os itens acima; esta tela não os detalha", val: comp.outros, fonte: "calculo", cls: "is-outros" }));
+    const neg = comp.contribuicao != null && comp.contribuicao < 0;
+    linhas.push(lgRow({ rot: "= Lucro de contribuição (LC)", det: comp.contribuicao == null ? "não fecha: falta componente em parte dos pedidos" : "", val: comp.contribuicao, aus: "ausente em " + comp.contribuicaoAusentes + " de " + comp.pedidos, semBarra: true, fonte: "calculo", cls: "is-total" + (neg ? " is-neg" : "") }));
+    linhas.push(mcRow(comp.pctContribuicao, neg));
+    const completa = comp.linhas.every((x) => x.valor != null) && comp.contribuicao != null;
+    const formula = completa ? brl(fat.valor) + " − " + comp.linhas.slice(1).map((x) => brl(x.valor)).join(" − ") + (comp.outros != null ? " ± " + brl(Math.abs(comp.outros)) : "") + " = " + brl(comp.contribuicao) : "";
+    return '<div class="sn-box sn-conta">' + linhas.join("") + (formula ? '<p class="sn-formula">' + esc(formula) + "</p>" : "") + "</div>" +
+      '<p class="sn-nota">Soma ' + (comp.pedidos === 1 ? "do pedido" : "dos " + comp.pedidos + " pedidos") + " da seção Pedidos afetados; percentuais sobre a receita." +
+      (d.pedidosPendentes && i.tipo === "margem_negativa" && d.pedidosObservados ? " Inclui " + plural(d.pedidosPendentes, "pedido com cálculo provisório", "pedidos com cálculo provisório") + "; o número em destaque considera só os de cálculo completo." : "") +
+      (i.tipo === "custo_pendente" ? " Sem custo confiável não há margem: o valor é receita, não prejuízo." : " Contribuição pelo mesmo motor da Central de Vendas; não é lucro final.") + "</p>";
+  }
+
+  const qtdPreco = (p) => { const it = p.itens || []; return it.length === 1 ? esc(it[0].quantidade) + " × " + brl(it[0].preco) : it.length ? plural(it.length, "item", "itens") : "—"; };
+  const lcTxt = (p) => { const c = contaPedido(p); if (c.lc == null) return '<span class="sn-aus">não calculado</span>'; if (!c.fechado) return '<span class="sn-aus">provisório ' + esc(brl(c.lc)) + "</span>"; return esc(brl(c.lc)); };
+  function linhaPedido(p) {
+    const on = S.ped === p.pedidoId, an = anunciosDoPedido(p).length, c = contaPedido(p);
+    return '<button type="button" class="sn-pl__row' + (contribNegativa(p) ? " is-neg" : "") + '" data-ped="' + esc(p.pedidoId) + '" aria-expanded="' + on + '"><span class="sn-pl__chev" aria-hidden="true">▸</span><span class="sn-pl__dt">' + dt(p.dataPedido) + "</span>" +
+      '<span class="sn-pl__id"><code>' + esc(p.pedidoId) + "</code>" + (an > 1 ? ' <span class="sn-tag">' + an + " anúncios</span>" : "") + '</span><span class="sn-pl__qp">' + qtdPreco(p) + '</span><span class="sn-num sn-pl__lc">' + lcTxt(p) + '</span><span class="sn-num sn-pl__mc">' + (c.fechado ? pct(c.mc) : "—") + '</span><span class="sn-pl__cf">' + confTag(p.confiabilidade) + "</span></button>";
+  }
+  function secPedidos(i) {
+    const ped = i.pedidos || [];
+    if (!ped.length || i.tipo === "leitura_atrasada") return "";
+    const R = resumoPedidos(ped);
+    const chips = [[R.negativos, "com contribuição negativa"], [R.provisorios, "com cálculo provisório"], [R.semMargem, "sem margem"], [R.multiAnuncio, "com mais de um anúncio"]].filter((x) => x[0]).map(([n, t]) => "<span>" + n + " " + t + "</span>").join("");
+    const head = (chips ? '<div class="sn-pchips">' + chips + "</div>" : "") + '<div class="sn-srcleg"><span>De onde vem cada valor:</span>' + ["pedido", "envio", "base", "aliquota", "calculo", "billing"].map(srcTag).join("") + "</div>" +
+      (i.pedidosAfetados > ped.length ? '<p class="sn-nota">O caso tem ' + i.pedidosAfetados + " pedidos; o detalhe traz os " + ped.length + " mais recentes.</p>" : "");
+    if (ped.length === 1) return head + '<div class="sn-pl sn-pl--unico">' + detalhePedido(i, ped[0], ped) + "</div>";
+    const lista = filtrarPedidos(ped, S.pedFiltro, S.pedOrdem);
+    const seg = [["todos", "Todos", R.total], ["negativa", "Contribuição negativa", R.negativos], ["atencao", "Pedem atenção", R.atencao]].map(([v, r, c]) => '<button type="button" class="vf-segmented__item' + (S.pedFiltro === v ? " is-active" : "") + '" aria-pressed="' + (S.pedFiltro === v) + '" data-ped-filtro="' + v + '">' + r + ' <span class="sn-n">' + c + "</span></button>").join("");
+    const tools = '<div class="sn-pl-tools"><div class="vf-segmented" role="group" aria-label="Filtrar pedidos">' + seg + '</div><select class="vf-select vf-select--sm" id="sn-ped-ordem" aria-label="Ordenar pedidos"><option value="negativa"' + (S.pedOrdem === "negativa" ? " selected" : "") + '>Menor contribuição primeiro</option><option value="recente"' + (S.pedOrdem === "recente" ? " selected" : "") + ">Mais recentes primeiro</option></select></div>";
+    const cols = '<div class="sn-pl__cols" aria-hidden="true"><span></span><span>Data</span><span>Pedido</span><span>Qtd × preço</span><span class="sn-num">Resultado (LC)</span><span class="sn-num">MC</span><span>Certeza</span></div>';
+    return head + tools + '<div class="sn-pl">' + cols + (lista.length ? lista.map((p) => linhaPedido(p) + (S.ped === p.pedidoId ? detalhePedido(i, p, lista) : "")).join("") : '<p class="sn-nota sn-pl__vazio">Nenhum pedido neste filtro.</p>') + "</div>" +
+      '<p class="sn-nota">Abra um pedido para ver a conta completa e a conferência com o Billing.</p>';
+  }
+
+  function blocoBilling(p) {
+    const cs = S.conc[p.pedidoId], h = '<h4 class="sn-box__h">';
+    if (!cs || cs.estado === "carregando") return '<div class="sn-bill is-pend">' + h + "Conferência com o Billing " + srcTag("billing") + '</h4><p class="sn-nota">Consultando…</p></div>';
+    if (cs.estado === "erro") return '<div class="sn-bill is-na">' + h + "Conferência com o Billing " + srcTag("billing") + "</h4><p>" + esc(cs.erro) + '</p><button type="button" class="sn-link" data-conc-retry="' + esc(p.pedidoId) + '">Tentar de novo</button></div>';
+    const b = billingVista(cs.dado), g = (v) => (v == null ? '<span class="sn-sub">—</span>' : brl(v)), vl = b.valores || {};
+    return '<div class="sn-bill is-' + b.cls + '">' + h + '<span><span class="sn-bl sn-bl--' + b.cls + '" aria-hidden="true">' + b.ic + "</span> " + esc(b.titulo) + "</span>" + srcTag("billing") + "</h4>" +
+      '<dl class="sn-bill__g"><div class="is-usado"><dt>Tarifa no pedido · usada na conta</dt><dd>' + g(p.comissao) + "</dd></div><div><dt>Billing · tarifa bruta</dt><dd>" + g(vl.bruta) + "</dd></div><div><dt>Billing · rebate</dt><dd>" + g(vl.rebate) + "</dd></div><div><dt>Billing · tarifa líquida</dt><dd>" + g(vl.liquida) + "</dd></div></dl>" +
+      "<p>" + esc(b.texto) + "</p>" + (b.motivos.length ? '<ul class="sn-bill__mot">' + b.motivos.map((m) => "<li>" + esc(cap(m)) + "</li>").join("") + "</ul>" : "") +
+      (b.documento || b.avisos.length ? '<p class="sn-nota">' + esc([b.documento].concat(b.avisos.map(cap)).filter(Boolean).join(" · ")) + "</p>" : "") +
+      (b.desatualizada ? '<p class="sn-nota">O pedido mudou depois da conferência: ela vale para o cálculo anterior.</p>' : "") + '<p class="sn-nota">A conferência com o Billing não altera a conta da venda.</p></div>';
+  }
+  function detalhePedido(i, p, lista) {
+    const idx = lista.indexOf(p), ant = lista[idx - 1], prox = lista[idx + 1], c = contaPedido(p), its = p.itens || [], an = anunciosDoPedido(p), um = its.length === 1 ? its[0] : null;
+    const nav = lista.length > 1 ? '<div class="sn-po__nav"><span>Pedido ' + (idx + 1) + " de " + lista.length + ' neste filtro</span><div><button type="button" class="vf-btn vf-btn--sm vf-btn--ghost" data-ped-ir="' + (ant ? esc(ant.pedidoId) : "") + '"' + (ant ? "" : " disabled") + '>‹ Anterior</button><button type="button" class="vf-btn vf-btn--sm vf-btn--ghost" data-ped-ir="' + (prox ? esc(prox.pedidoId) : "") + '"' + (prox ? "" : " disabled") + '>Próximo ›</button><button type="button" class="vf-btn vf-btn--sm vf-btn--ghost" data-ped="' + esc(p.pedidoId) + '">Fechar</button></div></div>' : "";
+    const id = [["Pedido no Mercado Livre", "<code>" + esc(p.pedidoId) + "</code>"], ["Data e hora da venda", dt(p.dataPedido)], ["Situação", esc(STATUS_ML[p.statusMl] || p.statusMl || "—")], ["Conta", esc(i.clienteNome + " · " + i.contaNome)],
+      ["Anúncio", an.length ? an.map((x) => "<code>" + esc(x) + "</code>").join(", ") : "—"], ["SKU · quantidade", um ? "<code>" + esc(um.sku || "—") + "</code> · " + esc(um.quantidade) + (Number(um.quantidade) === 1 ? " unidade" : " unidades") : plural(its.length, "item", "itens")],
+      ["Variação", '<span class="sn-indisp">não informada pela API</span>'], ["Preço unitário", um ? brl(um.preco) : "ver itens abaixo"]];
+    const idHtml = '<dl class="sn-po__id">' + id.map(([d, v]) => "<div><dt>" + d + "</dt><dd>" + v + "</dd></div>").join("") + "</dl>";
+    const multi = an.length > 1 ? '<div class="sn-po__atr"><b>Pedido com ' + an.length + " anúncios.</b> Os valores abaixo são do pedido inteiro. Este caso reúne os pedidos com essa mesma combinação de anúncios, por isso o resultado não é atribuído a um anúncio só.</div>" : "";
+    const itensTab = its.length > 1 ? '<div class="vf-table-scroll"><table class="vf-table vf-table--compact sn-po__itens"><thead><tr><th>Anúncio</th><th>SKU</th><th class="sn-num">Qtd</th><th class="sn-num">Preço</th><th class="sn-num">Custo unit.</th></tr></thead><tbody>' +
+      its.map((it) => "<tr><td><code>" + esc(it.itemId) + "</code></td><td><code>" + esc(it.sku || "—") + '</code></td><td class="sn-num">' + esc(it.quantidade) + '</td><td class="sn-num">' + brl(it.preco) + '</td><td class="sn-num">' + (it.custoUnitario == null ? '<span class="sn-aus">sem custo</span>' : brl(it.custoUnitario)) + "</td></tr>").join("") + "</tbody></table></div>" : "";
+    const fat = c.linhas[0].valor;
+    const det = { comissao: "registrada no pedido", frete: "pago pelo vendedor no envio", custo: p.custo == null ? "SKU sem custo confiável na base" : um && um.custoUnitario != null ? esc(um.quantidade) + " × " + brl(um.custoUnitario) : "soma dos itens", imposto: p.imposto == null ? "calculado depois que o custo existir" : fat ? pct(r2((Number(p.imposto) / fat) * 100)) + " sobre a receita" : "" };
+    const aus = { comissao: "ausente", frete: "ausente", custo: "sem custo", imposto: "aguarda custo" };
+    const rows = [lgRow({ rot: "Receita do pedido", det: um ? esc(um.quantidade) + " × " + brl(um.preco) : "soma dos itens", val: fat, pct: fat != null ? 100 : null, cor: "rec", aus: "ausente", fonte: "pedido", cls: "is-receita" })]
+      .concat(c.linhas.slice(1).map((x) => lgRow({ rot: "− " + x.rotulo, det: det[x.chave], val: x.valor, menos: true, pct: x.pctReceita, cor: COR[x.chave], aus: aus[x.chave], fonte: x.fonte })));
+    if (c.outros != null) rows.push(lgRow({ rot: "± Outros componentes do cálculo", det: "diferença entre a contribuição do motor e os valores acima", val: c.outros, fonte: "calculo", cls: "is-outros" }));
+    else if (c.completos) rows.push(lgRow({ rot: "Ajustes financeiros comprovados", det: "descontos, subsídios ou estornos", val: 0, html: '<span class="sn-sub">nenhum no cálculo</span>', fonte: "calculo" }));
+    const neg = c.lc != null && c.lc < 0;
+    rows.push(c.lc == null ? lgRow({ rot: "= Lucro de contribuição (LC)", det: "não calculado: falta componente", val: null, aus: "não calculado", semBarra: true, fonte: "calculo", cls: "is-total" })
+      : lgRow({ rot: "= Lucro de contribuição (LC)", det: c.fechado ? "receita menos os componentes acima" : "provisório: o valor pode mudar", val: c.lc, html: c.fechado ? null : '<span class="sn-aus">provisório</span> ' + (neg ? "− " : "") + brl(Math.abs(c.lc)), fonte: "calculo", cls: "is-total" + (neg && c.fechado ? " is-neg" : "") }));
+    rows.push(mcRow(c.fechado ? c.mc : null, neg));
+    const formula = c.completos ? brl(fat) + " − " + c.linhas.slice(1).map((x) => brl(x.valor)).join(" − ") + (c.outros != null ? " ± " + brl(Math.abs(c.outros)) : "") + " = " + brl(c.lc) + (c.fechado && c.mc != null ? "   ·   MC = " + pct(c.mc) : "") : brl(fat) + " − " + c.linhas.slice(1).map((x) => (x.valor == null ? "?" : brl(x.valor))).join(" − ") + " = ?";
+    const conf = '<div class="sn-box"><h4 class="sn-box__h">Grau de confiança ' + confTag(p.confiabilidade) + '</h4><p class="sn-nota">' + esc(cap((CONF[p.confiabilidade] || ["", ""])[1])) + ".</p>" +
+      ((p.motivosConfiabilidade || []).length ? '<ul class="sn-po__mot">' + p.motivosConfiabilidade.map((m) => "<li>" + esc(cap(motivoConfTxt(m))) + "</li>").join("") + "</ul>" : "") + "</div>";
+    const sg = sinaisPedido(S.detalhe ? S.detalhe.pedidos : lista, p);
+    const olhar = sg.length ? '<div class="sn-box"><h4 class="sn-box__h">O que olhar nesta venda</h4><ul class="sn-sinais">' + sg.map((s) => '<li class="is-' + s.tipo + '"><span class="sn-sinais__tag">' + { fato: "Fato", hipotese: "Hipótese", incerteza: "Incerteza" }[s.tipo] + "</span>" + esc(s.texto) + "</li>").join("") + "</ul></div>" : "";
+    return '<div class="sn-po" id="sn-po-' + esc(p.pedidoId) + '" role="region" aria-label="Pedido ' + esc(p.pedidoId) + '">' + nav + idHtml + multi + itensTab +
+      '<div class="sn-box sn-conta"><h4 class="sn-box__h">Conta da venda ' + confTag(p.confiabilidade) + "</h4>" + rows.join("") + '<p class="sn-formula">' + esc(formula) + "</p></div>" +
+      blocoBilling(p) + '<div class="sn-po__2">' + conf + olhar + "</div></div>";
+  }
+
+  function secEvidencias(i) {
+    const ped = i.pedidos || [], d = i.detalhes || {};
+    const calc = secCalculo(i);
+    if (i.tipo === "leitura_atrasada") return calc;
+    const evol = Array.isArray(d.evolucao) && d.evolucao.length > 1 ? d.evolucao : null;
+    const maxPerda = evol ? Math.max(...evol.map((e) => Number(e.perda) || 0), 0.01) : 0;
+    const evolHtml = evol ? '<h4 class="sn-h4">Evolução semanal da contribuição negativa</h4><div class="sn-evol">' + evol.map((e) => '<div class="sn-evol__col" title="' + esc(e.semana + ": " + e.pedidos + " pedido(s), " + brl(e.perda)) + '"><span class="sn-evol__val">' + brl(e.perda) + '</span><span class="sn-evol__bar"><i style="height:' + Math.round(((Number(e.perda) || 0) / maxPerda) * 100) + '%"></i></span><span class="sn-evol__rot">' + esc(String(e.semana).replace(/^\d{4}-/, "")) + " · " + esc(e.pedidos) + " ped.</span></div>").join("") + "</div>" : "";
+    const sg = sinais(ped);
+    const inc = [i.confiabilidade !== "confirmado" ? "Devoluções e reclamações não são consultadas: o resultado pode mudar." : "", "A conferência da tarifa com o Billing aparece por pedido, na seção Pedidos afetados.",
+      i.contaAtiva === false ? "Conta desativada: o Sentinel não lê pedidos novos dela." : "", semLeituraDe(i) ? "A leitura desta conta não está em dia: pedidos recentes podem não estar aqui." : ""].filter(Boolean);
+    const bloco = (k, rot, arr) => (arr.length ? '<div class="sn-evg sn-evg--' + k + '"><h4 class="sn-h4">' + rot + "</h4><ul>" + arr.map((t) => "<li>" + esc(t) + "</li>").join("") + "</ul></div>" : "");
+    const hips = sg.filter((s) => s.tipo === "hipotese").map((s) => s.texto);
+    return calc + evolHtml + '<div class="sn-evgs">' + bloco("fato", "Fatos nos dados", sg.filter((s) => s.tipo === "fato").map((s) => s.texto)) + bloco("hip", "Hipóteses para conferir", hips) + bloco("inc", "Incertezas", inc) + "</div>" +
+      (hips.length ? '<p class="sn-nota">Hipóteses são pontos de partida para investigar, não causas comprovadas. O Sentinel não identifica promoção, rebate nem subsídio pelos pedidos.</p>' : "");
+  }
+
+  async function carregarConciliacao(contaId, pedidoId) {
+    if (S.conc[pedidoId]) return;
+    S.conc[pedidoId] = { estado: "carregando" };
+    const caso = S.detalhe && S.detalhe.id;
+    try { S.conc[pedidoId] = { estado: "ok", dado: await api.conciliacaoPedido(contaId, pedidoId) }; }
+    catch (e) { S.conc[pedidoId] = { estado: "erro", erro: e.status === 404 ? "Este pedido ainda não tem registro de conferência." : e.status === 403 ? "Seu perfil não acessa a conferência com o Billing." : "Não foi possível consultar o Billing agora." }; }
+    if (S.detalhe && S.detalhe.id === caso) renderDrawer();
+  }
+
+  function renderDrawer() {
+    const i = S.detalhe, body = $("#sn-drawer-body"), st = body.scrollTop, nat = naturezaCaso(i), fin = i.tipo !== "leitura_atrasada", nped = (i.pedidos || []).length;
+    $("#sn-drawer-title").textContent = tituloCaso(i);
+    $("#sn-drawer-sub").innerHTML = '<span class="sn-nat-tag is-' + nat + '">' + esc(NATUREZA[nat].tag) + "</span>" + sevTag(i.severidade) + statusTag(i) + '<span class="sn-sub">caso #' + esc(i.id) + "</span>";
+    $("#sn-drawer-onde").innerHTML = esc(i.clienteNome) + " · " + esc(i.contaNome) + (i.squad ? " · " + esc(i.squad.nome) : "") + (i.chave && i.chave !== "conta" ? " · <code>" + esc(i.chave) + "</code>" : "") + (skusTxt(i) ? " · " + esc(skusTxt(i)) : "") + " " + offBadge(i.contaAtiva);
+    const secoes = [["resumo", "Resumo"]].concat(fin && nped ? [["conta", "Conta do caso"], ["pedidos", "Pedidos afetados (" + nped + ")"]] : []).concat([["evidencias", fin ? "Evidências" : "Estado da leitura"], ["historico", "Histórico"]]);
+    $("#sn-drawer-nav").innerHTML = secoes.map(([k, r]) => '<button type="button" class="sn-navchip" data-secao="sn-s-' + k + '">' + esc(r) + "</button>").join("");
+    body.innerHTML = (S.acaoErro ? '<div class="sn-aviso is-danger" role="alert">' + esc(S.acaoErro) + "</div>" : "") +
+      sec("resumo", "Resumo", secResumo(i)) +
+      (fin ? sec("conta", "Conta do caso", secConta(i)) + sec("pedidos", "Pedidos afetados", secPedidos(i), ' <span class="sn-n">' + nped + "</span>") : "") +
+      sec("evidencias", fin ? "Evidências" : "Estado da leitura", secEvidencias(i)) +
+      sec("historico", "Histórico e tratamento", secHistorico(i));
+    body.scrollTop = st;
+    $("#sn-drawer-foot").innerHTML = i.status === "resolvido"
+      ? '<span class="sn-sub">Caso resolvido. Ele reabre sozinho se o problema voltar.</span>'
+      : (S.form ? "" : (podeReconhecer(i) ? '<button type="button" class="vf-btn vf-btn--secondary" id="sn-reconhecer" title="Registra que você viu e está tratando este caso">Reconhecer</button>' : "") + '<button type="button" class="vf-btn vf-btn--primary" id="sn-resolver">Resolver…</button>');
+    const alvo = nped === 1 ? i.pedidos[0].pedidoId : S.ped;
+    if (fin && alvo && !S.conc[alvo]) carregarConciliacao(i.contaId, alvo);
   }
 
   function secCalculo(i) {
@@ -596,43 +952,6 @@
       '<p class="sn-nota">' + (i.tipo === "custo_pendente" ? "Sem custo confiável não há margem: o valor em destaque é receita, não prejuízo. O resultado real só aparece depois que o custo for corrigido." : "Contribuição = receita − comissão − frete − custo − imposto, pelo mesmo motor da Central de Vendas. Não é lucro final: devoluções e reclamações posteriores não entram.") + "</p>";
   }
 
-  function secComposicao(i) {
-    const ped = i.pedidos || [], comp = composicao(ped);
-    if (!comp || i.tipo === "leitura_atrasada") return "";
-    const fat = comp.linhas[0].valor;
-    const barra = (p) => (p == null ? "" : '<span class="sn-comp__bar"><i style="width:' + Math.min(100, Math.max(0, p)) + '%"></i></span>');
-    const linha = (rot, val, p, aus, cls) => '<div class="sn-comp__row ' + (cls || "") + '"><span class="sn-comp__rot">' + rot + '</span><span class="sn-comp__viz">' + barra(p) + '</span><span class="sn-comp__pct">' + (p == null ? "" : pct(p)) + '</span><span class="sn-comp__val">' + (val == null ? '<em title="Ausência não é zero">ausente em ' + aus + " de " + comp.pedidos + "</em>" : brl(val)) + "</span></div>";
-    const sg = sinais(ped);
-    return '<div class="sn-comp" role="table" aria-label="Composição financeira dos pedidos do caso">' +
-      linha(comp.linhas[0].rotulo, fat, fat != null ? 100 : null, comp.linhas[0].ausentes, "is-receita") +
-      comp.linhas.slice(1).map((x) => linha("− " + x.rotulo, x.valor, x.pctReceita, x.ausentes)).join("") +
-      (comp.outros != null ? linha("± Outros componentes do motor", comp.outros, null, 0, "is-outros") : "") +
-      linha("= Contribuição", comp.contribuicao, null, comp.contribuicaoAusentes, "is-total" + (comp.contribuicao != null && comp.contribuicao < 0 ? " is-neg" : "")) + "</div>" +
-      '<p class="sn-nota">Soma dos ' + plural(comp.pedidos, "pedido listado", "pedidos listados") + " abaixo; percentuais sobre a receita." + (comp.pctContribuicao != null ? " Contribuição: " + pct(comp.pctContribuicao) + " da receita." : "") + (comp.outros != null ? " “Outros componentes” é a diferença entre os itens exibidos e a contribuição calculada pelo motor; esta tela não os detalha." : "") + "</p>" +
-      (sg.length ? '<h4 class="sn-h4">Sinais nos dados</h4><ul class="sn-sinais">' + sg.map((s) => '<li class="is-' + s.tipo + '"><span class="sn-sinais__tag">' + (s.tipo === "hipotese" ? "Hipótese" : "Fato") + "</span>" + esc(s.texto) + "</li>").join("") + '</ul><p class="sn-nota">Hipóteses são pontos de partida para investigar, não causas comprovadas. O Sentinel não identifica promoção, rebate nem subsídio.</p>' : "");
-  }
-
-  function secEvidencias(i) {
-    const ped = i.pedidos || [], d = i.detalhes || {};
-    if (i.tipo === "leitura_atrasada") return "";
-    const evol = Array.isArray(d.evolucao) && d.evolucao.length > 1 ? d.evolucao : null;
-    const maxPerda = evol ? Math.max(...evol.map((e) => Number(e.perda) || 0), 0.01) : 0;
-    const v = (x) => (x == null ? '<span class="sn-aus" title="Ausente — não é zero">—</span>' : brl(x));
-    const mostrados = S.pedTodos ? ped : ped.slice(0, 8);
-    const total = (d.pedidos || []).length || ped.length;
-    return (evol ? '<h4 class="sn-h4">Evolução semanal</h4><div class="sn-evol">' + evol.map((e) => '<div class="sn-evol__col" title="' + esc(e.semana + ": " + e.pedidos + " pedido(s), " + brl(e.perda)) + '"><span class="sn-evol__val">' + brl(e.perda) + '</span><span class="sn-evol__bar"><i style="height:' + Math.round(((Number(e.perda) || 0) / maxPerda) * 100) + '%"></i></span><span class="sn-evol__rot">' + esc(String(e.semana).replace(/^\d{4}-/, "")) + " · " + esc(e.pedidos) + " ped.</span></div>").join("") + "</div>" : "") +
-      (ped.length ? '<h4 class="sn-h4">Pedidos relacionados <span>' + ped.length + (i.pedidosAfetados > ped.length ? " de " + i.pedidosAfetados : "") + '</span></h4><div class="vf-table-scroll"><table class="vf-table vf-table--compact sn-ped"><thead><tr><th>Pedido</th><th>Data</th><th class="sn-num">Receita</th><th class="sn-num">Comissão</th><th class="sn-num">Frete</th><th class="sn-num">Custo</th><th class="sn-num">Imposto</th><th class="sn-num">Contribuição</th><th>Confiança</th></tr></thead><tbody>' +
-        mostrados.map((p) => "<tr><td><code>" + esc(p.pedidoId) + "</code></td><td>" + dia(p.dataPedido) + '</td><td class="sn-num">' + v(p.faturamento) + '</td><td class="sn-num">' + v(p.comissao) + '</td><td class="sn-num">' + v(p.frete) + '</td><td class="sn-num">' + v(p.custo) + '</td><td class="sn-num">' + v(p.imposto) + '</td><td class="sn-num' + (p.margemValor != null && p.margemValor < 0 ? " is-neg" : "") + '">' + (p.margemValor == null ? v(null) : brl(p.margemValor) + ' <span class="sn-sub">' + pct(p.margemPct) + "</span>") + "</td><td>" + confTag(p.confiabilidade) + "</td></tr>").join("") + "</tbody></table></div>" +
-        (ped.length > 8 ? '<button type="button" class="sn-link" id="sn-ped-todos">' + (S.pedTodos ? "Mostrar só os 8 mais recentes" : "Mostrar os " + ped.length + " pedidos") + "</button>" : "") +
-        (i.pedidosAfetados > total ? '<p class="sn-nota">O caso tem ' + i.pedidosAfetados + " pedidos; o detalhe traz os " + total + " mais recentes.</p>" : "")
-        : '<p class="sn-nota">Nenhum pedido detalhado disponível para este caso.</p>');
-  }
-
-  function secAcao(i) {
-    const extra = i.tipo === "custo_pendente" && i.chave !== "conta" ? '<p class="sn-nota">Em Bases, o link abre o cliente; procure o anúncio <code>' + esc(i.chave) + "</code> na lista de custos da base dele.</p>" : "";
-    return '<p class="sn-acao-lead"><span aria-hidden="true">→</span> ' + esc(i.proximaAcao) + "</p>" + extra + '<div class="sn-acao-links">' + ctxLinks(i) + "</div>";
-  }
-
   function secHistorico(i) {
     const ev = i.eventos || [];
     const form = S.form === "resolver"
@@ -646,33 +965,15 @@
     return '<ol class="sn-hist">' + (ev.length ? ev.map((e) => { const t = eventoTxt(e); return '<li class="sn-hist__item sn-hist__item--' + esc(e.evento) + '"><div><strong>' + esc(t.titulo) + '</strong> <span class="sn-sub">' + dt(e.criadoEm) + "</span></div>" + (t.nota ? '<div class="sn-hist__nota">' + esc(t.nota) + "</div>" : "") + "</li>"; }).join("") : '<li class="sn-sub">Sem eventos registrados.</li>') + "</ol>" + form;
   }
 
-  function renderDrawer() {
-    const i = S.detalhe;
-    $("#sn-drawer-title").textContent = tituloCaso(i);
-    $("#sn-drawer-sub").innerHTML = sevTag(i.severidade) + '<span class="sn-case__tipo">' + esc(TIPOS[i.tipo] || i.tipo) + '</span><span class="sn-status sn-status--' + esc(i.status) + '">' + esc(STATUS[i.status]) + '</span><span class="sn-sub">caso #' + esc(i.id) + "</span>";
-    $("#sn-drawer-body").innerHTML =
-      (S.acaoErro ? '<div class="sn-aviso is-danger" role="alert">' + esc(S.acaoErro) + "</div>" : "") +
-      sec(1, "O que aconteceu", secResumo(i)) +
-      sec(2, i.tipo === "leitura_atrasada" ? "Estado da leitura" : "Como este número foi calculado", secCalculo(i)) +
-      sec(3, "Composição financeira", secComposicao(i)) +
-      sec(i.tipo === "leitura_atrasada" ? 3 : 4, "Evidências", secEvidencias(i)) +
-      sec(i.tipo === "leitura_atrasada" ? 3 : 5, "O que fazer agora", secAcao(i)) +
-      sec(i.tipo === "leitura_atrasada" ? 4 : 6, "Histórico e tratamento", secHistorico(i));
-    const encerrado = i.status === "resolvido", podeRec = i.status === "aberto" || i.status === "reaberto";
-    $("#sn-drawer-foot").innerHTML = encerrado
-      ? '<span class="sn-sub">Caso resolvido. Ele reabre sozinho se o problema voltar.</span>'
-      : (S.form ? "" : (podeRec ? '<button type="button" class="vf-btn vf-btn--secondary" id="sn-reconhecer" title="Registra que você viu e está tratando este caso">Reconhecer</button>' : "") + '<button type="button" class="vf-btn vf-btn--primary" id="sn-resolver">Resolver…</button>');
-  }
-
   function urlCaso(id) {
     try { const u = new URL(location.href); if (id == null) u.searchParams.delete("caso"); else u.searchParams.set("caso", id); history.replaceState(null, "", u); } catch (e) { /* sem history */ }
   }
 
   async function abrirDrawer(id) {
     if (!$("#sn-drawer").classList.contains("is-open")) lastFocus = document.activeElement;
-    Object.assign(S, { detalhe: null, form: null, acaoErro: null, pedTodos: false });
+    Object.assign(S, { detalhe: null, form: null, acaoErro: null, pedTodos: false, ped: null, pedFiltro: "todos", pedOrdem: "negativa", conc: {} });
     $("#sn-drawer").classList.add("is-open"); $("#sn-backdrop").classList.add("is-open"); $("#sn-drawer").setAttribute("aria-hidden", "false");
-    $("#sn-drawer-title").textContent = "Carregando…"; $("#sn-drawer-sub").textContent = ""; $("#sn-drawer-body").innerHTML = '<div class="vf-loading-state"><span class="vf-spinner"></span></div>'; $("#sn-drawer-foot").innerHTML = "";
+    $("#sn-drawer-title").textContent = "Carregando…"; $("#sn-drawer-sub").textContent = ""; $("#sn-drawer-onde").textContent = ""; $("#sn-drawer-nav").innerHTML = ""; $("#sn-drawer-body").innerHTML = '<div class="vf-loading-state"><span class="vf-spinner"></span></div>'; $("#sn-drawer-foot").innerHTML = "";
     $("#sn-drawer-close").focus();
     urlCaso(id);
     try { S.detalhe = await api.incidente(id); renderDrawer(); $("#sn-drawer-body").scrollTop = 0; }
@@ -712,7 +1013,11 @@
     $("#sn-f-busca").addEventListener("input", (e) => { F.busca = e.target.value; clearTimeout(t); t = setTimeout(() => carregar(true), 300); });
     const limpar = () => { Object.assign(F, F0); carregar(true); };
     $("#sn-clear").addEventListener("click", limpar);
-    document.addEventListener("change", (e) => { if (e.target.id === "sn-so-meus") { S.soMeus = e.target.checked; render(); } });
+    document.addEventListener("change", (e) => {
+      if (e.target.id === "sn-so-meus") { S.soMeus = e.target.checked; render(); }
+      if (e.target.id === "sn-ped-ordem") { S.pedOrdem = e.target.value; S.ped = null; renderDrawer(); }
+    });
+    const rolarPedido = () => { if (!S.ped) return; const el = document.getElementById("sn-po-" + S.ped); if (el) el.scrollIntoView({ block: "nearest" }); };
     document.addEventListener("click", (e) => {
       const alvo = (sel) => e.target.closest(sel);
       let x;
@@ -727,7 +1032,13 @@
       if (alvo("#sn-resolver")) { S.form = "resolver"; renderDrawer(); const m = $("#sn-motivo"); if (m) { m.focus(); m.scrollIntoView({ block: "center" }); } return; }
       if (alvo("#sn-resolver-cancel")) { S.form = null; renderDrawer(); return; }
       if ((x = alvo("[data-motivo]"))) { const m = $("#sn-motivo"); m.value = x.dataset.motivo; m.focus(); return; }
-      if (alvo("#sn-ped-todos")) { S.pedTodos = !S.pedTodos; renderDrawer(); return; }
+      if ((x = alvo("[data-ajuda]"))) { const k = x.dataset.ajuda; S.ajuda = S.ajuda === k ? null : k; renderSintese(); const bt = document.querySelector('[data-ajuda="' + k + '"]'); if (bt) bt.focus(); return; }
+      if ((x = alvo("[data-secao]"))) { const el = document.getElementById(x.dataset.secao); if (el) el.scrollIntoView({ block: "start", behavior: "smooth" }); return; }
+      if ((x = alvo("[data-ped-filtro]"))) { S.pedFiltro = x.dataset.pedFiltro; S.ped = null; renderDrawer(); return; }
+      if ((x = alvo("[data-ped-ir]"))) { if (x.dataset.pedIr) { S.ped = x.dataset.pedIr; renderDrawer(); rolarPedido(); } return; }
+      if ((x = alvo("[data-ped]"))) { S.ped = S.ped === x.dataset.ped ? null : x.dataset.ped; renderDrawer(); rolarPedido(); return; }
+      if ((x = alvo("[data-conc-retry]"))) { delete S.conc[x.dataset.concRetry]; renderDrawer(); return; }
+      if (alvo("[data-rec-detalhe]")) return acao(() => api.reconhecer(S.detalhe.id));
       if ((x = alvo("[data-abrir]"))) return abrirDrawer(x.dataset.abrir);
       const row = alvo("[data-inc]");
       if (row && !alvo("a, button, input, label")) abrirDrawer(row.dataset.inc);
@@ -742,7 +1053,7 @@
     document.addEventListener("keydown", (e) => {
       const aberto = $("#sn-drawer").classList.contains("is-open");
       if (e.key === "Escape") fecharDrawer();
-      else if (e.key === "Enter" && e.target.matches && e.target.matches("article[data-inc]")) abrirDrawer(e.target.dataset.inc);
+      else if (e.key === "Enter" && e.target.matches && e.target.matches("article[data-inc]")) { e.preventDefault(); abrirDrawer(e.target.dataset.inc); }
       else if (e.key === "Tab" && aberto) { // foco preso no drawer enquanto aberto
         const f = [...$("#sn-drawer").querySelectorAll('a[href], button:not([disabled]), textarea, input, select, [tabindex="0"]')].filter((n) => n.offsetParent !== null);
         if (!f.length) return;

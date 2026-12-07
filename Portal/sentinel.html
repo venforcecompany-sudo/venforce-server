@@ -11,7 +11,7 @@
   <link rel="stylesheet" href="css/vf-tokens-v2.css">
   <link rel="stylesheet" href="css/vf-components-v2.css">
   <link rel="stylesheet" href="css/vf-shell.css">
-  <link rel="stylesheet" href="sentinel.css">
+  <link rel="stylesheet" href="sentinel.css?v=b9a87d240f">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
 </head>
 <!-- Sentinel no Shell V3 (scope global, como o Painel de Contas): sidebar, login
@@ -76,17 +76,23 @@
     </div>
   </main>
 
-  <div class="vf-drawer-backdrop" id="sn-backdrop"></div>
-  <aside class="vf-drawer vf-drawer--lg sn-drawer" id="sn-drawer" role="dialog" aria-modal="true" aria-labelledby="sn-drawer-title" aria-hidden="true">
-    <div class="vf-drawer__header">
-      <div class="vf-drawer__heading"><div class="vf-drawer__subtitle sn-drawer__sub" id="sn-drawer-sub"></div><h2 class="vf-drawer__title" id="sn-drawer-title"></h2></div>
+  <!-- Opção D: o caso abre num modal largo (tela cheia no celular). Os ids sn-drawer* foram mantidos. -->
+  <div class="sn-backdrop" id="sn-backdrop"></div>
+  <section class="sn-modal" id="sn-drawer" role="dialog" aria-modal="true" aria-labelledby="sn-drawer-title" aria-hidden="true">
+    <header class="sn-modal__head">
+      <div class="sn-modal__heading">
+        <div class="sn-drawer__sub" id="sn-drawer-sub"></div>
+        <h2 class="sn-modal__title" id="sn-drawer-title"></h2>
+        <div class="sn-modal__onde" id="sn-drawer-onde"></div>
+      </div>
       <button type="button" class="vf-btn vf-btn--icon vf-btn--ghost" id="sn-drawer-close" aria-label="Fechar">✕</button>
-    </div>
-    <div class="vf-drawer__body" id="sn-drawer-body"></div>
-    <div class="vf-drawer__footer" id="sn-drawer-foot"></div>
-  </aside>
+    </header>
+    <nav class="sn-modal__nav" id="sn-drawer-nav" aria-label="Seções do caso"></nav>
+    <div class="sn-modal__body" id="sn-drawer-body"></div>
+    <footer class="sn-modal__foot" id="sn-drawer-foot"></footer>
+  </section>
 
-  <script src="sentinel.js"></script>
+  <script src="sentinel.js?v=c28083f61b"></script>
   <script>
     if (!/[?&]demo=1(&|$)/.test(location.search)) {
       var sh = document.createElement("script"); sh.type = "module"; sh.src = "vf-shell.js"; document.body.appendChild(sh);

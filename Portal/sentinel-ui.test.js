@@ -231,5 +231,85 @@ require("./sentinel-mock.js");
   for (const id of ids) if (!dinamicos.has(id)) assert(html.includes('id="' + id + '"'), "sentinel.html sem #" + id);
   // a tela não promete o que o backend não entrega: nada de destinatário/entrega/leitura de aviso
   assert(!/notifica|destinat|entregue|lido por/i.test(js.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "")), "UI não simula notificação individual");
+
+  /* ── Opção D ──────────────────────────────────────────────────────── */
+  // natureza: contribuição negativa, provisório, custo e leitura nunca se misturam
+  assert.strictEqual(S.naturezaCaso({ tipo: "margem_negativa", impacto: { valor: 10 } }), "perda");
+  assert.strictEqual(S.naturezaCaso({ tipo: "margem_negativa", impacto: { valor: 0 }, detalhes: { perdaPendente: 4 } }), "prov");
+  assert.strictEqual(S.naturezaCaso({ tipo: "custo_pendente", impacto: { valor: 300 } }), "custo");
+  assert.strictEqual(S.naturezaCaso({ tipo: "leitura_atrasada" }), "leitura");
+  const nats = S.agruparPorNatureza([
+    { tipo: "custo_pendente", status: "aberto", condicaoAtiva: true, impacto: { valor: 300 } },
+    { tipo: "margem_negativa", status: "aberto", condicaoAtiva: true, impacto: { valor: 10 } },
+    { tipo: "margem_negativa", status: "resolvido", condicaoAtiva: true, impacto: { valor: 99 } },
+    { tipo: "margem_negativa", status: "aberto", condicaoAtiva: true, impacto: { valor: 0 }, detalhes: { perdaPendente: 4.5 } },
+  ]);
+  assert.deepStrictEqual(nats.map((g) => [g.natureza, g.total]), [["perda", 10], ["prov", 4.5], ["custo", 300]], "resolvido fora do total; receita sem custo em grupo separado");
+  assert(!/perda/i.test(S.IMPACTO.perda_contribuicao[0]) && /não é prejuízo confirmado/.test(S.IMPACTO.perda_contribuicao[1]), "rótulo não diz 'perda' nem 'dinheiro perdido'");
+  assert.deepStrictEqual([S.certezaIdx("inconclusivo"), S.certezaIdx("pendente"), S.certezaIdx("calculado"), S.certezaIdx("confirmado"), S.certezaIdx("operacional")], [0, 1, 2, 3, -1]);
+  assert.deepStrictEqual(P.abertos.map((i) => i.id), [3, 2, 4, 1], "todos abertos: ação e tratamento juntos, por severidade");
+  assert.strictEqual(Object.keys(S.VISOES)[0], "abertos");
+
+  // conta do pedido: ausência é null (nunca 0); "outros" só quando existe diferença
+  const pc = S.contaPedido({ faturamento: 100, comissao: 15, frete: 10, custo: 70, imposto: 4, margemValor: 1, margemPct: 1, confiabilidade: "calculado" });
+  assert(pc.fechado && pc.outros === null && pc.completos && pc.linhas[3].fonte === "base" && pc.linhas[1].fonte === "pedido");
+  assert.strictEqual(S.contaPedido({ faturamento: 100, comissao: 15, frete: 10, custo: 70, imposto: 4, margemValor: 6, confiabilidade: "calculado" }).outros, 5);
+  const ps = S.contaPedido({ faturamento: 100, comissao: 15, frete: 10, custo: null, imposto: null, margemValor: null, confiabilidade: "inconclusivo" });
+  assert(ps.lc === null && !ps.fechado && ps.linhas[3].valor === null && ps.outros === null, "sem custo: nada vira zero");
+  const pp = S.contaPedido({ faturamento: 100, comissao: 15, frete: null, custo: 70, imposto: 4, margemValor: 11, confiabilidade: "pendente" });
+  assert(pp.provisorio && !pp.fechado, "provisório nunca é mostrado como resultado fechado");
+
+  // pedidos: filtros e ordem; pedido com 2 anúncios pede atenção (valor é do pedido inteiro)
+  const pd = (id, conf, m, data, itens) => ({ pedidoId: id, confiabilidade: conf, margemValor: m, dataPedido: data, itens: itens || [{ itemId: "MLB1" }] });
+  const lp = [pd("a", "calculado", -5, "2026-11-01T00:00:00Z"), pd("b", "calculado", -20, "2026-11-03T00:00:00Z"), pd("c", "pendente", -2, "2026-11-05T00:00:00Z"), pd("d", "calculado", -1, "2026-11-04T00:00:00Z", [{ itemId: "MLB1" }, { itemId: "MLB2" }]), pd("e", "inconclusivo", null, "2026-11-06T00:00:00Z")];
+  assert.deepStrictEqual(S.filtrarPedidos(lp, "todos", "negativa").map((p) => p.pedidoId), ["b", "a", "c", "d", "e"], "menor contribuição primeiro; sem valor por último");
+  assert.deepStrictEqual(S.filtrarPedidos(lp, "todos", "recente").map((p) => p.pedidoId), ["e", "c", "d", "b", "a"]);
+  assert.deepStrictEqual(S.filtrarPedidos(lp, "negativa").map((p) => p.pedidoId).sort(), ["a", "b", "d"], "só cálculo completo conta como contribuição negativa");
+  assert.deepStrictEqual(S.filtrarPedidos(lp, "atencao").map((p) => p.pedidoId).sort(), ["c", "d", "e"]);
+  assert.deepStrictEqual(S.resumoPedidos(lp), { total: 5, negativos: 3, provisorios: 1, semMargem: 1, atencao: 3, multiAnuncio: 1 });
+  assert.deepStrictEqual(S.anunciosDoPedido(lp[3]), ["MLB1", "MLB2"]);
+
+  // sinais do pedido: fatos e hipóteses separados; nenhuma causa afirmada
+  const sp = (preco, frete, custoU) => ({ faturamento: preco, frete, custo: custoU == null ? null : custoU, confiabilidade: "calculado", itens: [{ itemId: "MLB1", sku: "X", preco, custoUnitario: custoU }] });
+  const grupo = [sp(100, 10, 60), sp(100, 10, 60), sp(80, 30, 85)];
+  const sgp = S.sinaisPedido(grupo, grupo[2]);
+  assert(sgp.some((x) => x.tipo === "fato" && /abaixo/.test(x.texto)) && sgp.some((x) => x.tipo === "hipotese" && /Pode ter havido/.test(x.texto)));
+  assert(sgp.some((x) => x.tipo === "fato" && /acima do frete típico/.test(x.texto)) && sgp.some((x) => /igual ou maior que o preço/.test(x.texto)));
+  assert(!sgp.some((x) => x.tipo === "fato" && /promo|rebate|subs[ií]dio/i.test(x.texto)), "fato nunca afirma promoção, rebate ou subsídio");
+
+  // Billing: rebate não é somado de novo; divergência não é prejuízo; ausência de dado não vira conferência
+  const bOk = S.billingVista({ estado: "TARIFA_LIQUIDA_COMPROVADA", disponivel: true, motivos: [], centavos: { comissao: 3898, gross: 4798, net: 3898, rebate: 900 }, documento: { definitivo: true } });
+  assert(bOk.cls === "ok" && /não é somado de novo/.test(bOk.texto) && bOk.valores.liquida === 38.98 && bOk.valores.rebate === 9);
+  const bDiv = S.billingVista({ estado: "DIVERGENTE", disponivel: true, motivos: [{ codigo: "sale_fee_pedido_difere_do_net", categoria: "divergencia" }], centavos: { comissao: 1000, gross: 1040, net: 1040, rebate: 0 } });
+  assert(bDiv.cls === "warn" && /não é prejuízo comprovado/.test(bDiv.texto) && /0,40/.test(bDiv.titulo));
+  const bNao = S.billingVista({ estado: "NAO_CONCILIADO", disponivel: true, motivos: [{ codigo: "cupom_nao_validado", categoria: "escopo" }, { codigo: "documento_em_processamento", categoria: "aviso" }], centavos: null });
+  assert(bNao.cls === "pend" && bNao.valores === null && /cupom/.test(bNao.motivos[0]) && bNao.avisos.length === 1);
+  assert.strictEqual(S.billingVista({ disponivel: false, estado: "NAO_CONCILIADO", motivos: [] }).cls, "na");
+  assert.strictEqual(S.billingVista(null).cls, "na");
+  assert(/motivo técnico/.test(S.motivoBillingTxt("codigo_novo_qualquer")), "código desconhecido não vira explicação inventada");
+
+  // próximos passos: o primeiro é sempre o do backend; nada de causa afirmada
+  const pass = S.passosCaso({ tipo: "margem_negativa", proximaAcao: "Revisar preço, custo e frete.", detalhes: {} }, [base, p({ faturamento: 80, frete: 40, itens: [{ itemId: "MLB1", preco: 80, custoUnitario: 85 }] })]);
+  assert(pass[0].t === "Revisar preço, custo e frete." && pass[0].dest === "central" && pass.some((x) => /não a causa comprovada/.test(x.pq)));
+  assert.strictEqual(S.passosCaso({ tipo: "custo_pendente", proximaAcao: "Cadastrar o custo.", vezesReaberto: 2 }, [])[1].pq.includes("2×"), true);
+  for (const k of ["perda", "custo", "casos", "cob"]) assert(S.AJUDA[k].o && S.AJUDA[k].e && S.AJUDA[k].f && S.AJUDA[k].l, "ajuda completa: " + k);
+
+  // demo: conciliação no mesmo formato do backend e casos de pedido único e de 2 anúncios
+  const d10 = await m.incidente(10);
+  assert(d10.pedidos.length === 1 && d10.pedidos[0].comissao === 38.98);
+  const c10 = await m.conciliacaoPedido(9001, d10.pedidos[0].pedidoId);
+  assert(c10.estado === "TARIFA_LIQUIDA_COMPROVADA" && c10.centavos.net === Math.round(d10.pedidos[0].comissao * 100) && c10.efeitoNaMargem === "nenhum", "pedido já guarda a tarifa líquida");
+  const d11 = await m.incidente(11);
+  assert(d11.chave.includes("+") && d11.pedidos.every((x) => S.anunciosDoPedido(x).length === 2));
+  assert.strictEqual((await m.conciliacaoPedido(9002, d11.pedidos[0].pedidoId)).estado, "NAO_CONCILIADO");
+  await assert.rejects(() => m.conciliacaoPedido(9001, "999"), (e) => e.status === 404);
+  const est = new Set();
+  for (const x of (await m.incidente(1)).pedidos) est.add((await m.conciliacaoPedido(9002, x.pedidoId)).estado);
+  assert(est.has("DIVERGENTE") && est.has("TARIFA_LIQUIDA_COMPROVADA") && est.has("NAO_CONCILIADO"), "demo cobre os estados do Billing");
+  // cliente HTTP da conciliação: conta na query, pedido no caminho
+  chamadas.length = 0;
+  api = S.criarApi({ base: "http://x", getToken: () => "T", fetchImpl: fake({ status: 200, body: { ok: true, conciliacao: { estado: "NAO_CONCILIADO" } } }) });
+  assert.strictEqual((await api.conciliacaoPedido(41, "200001")).estado, "NAO_CONCILIADO");
+  assert.strictEqual(chamadas[0].url, "http://x/sentinel/conciliacao/pedidos/200001?conta=41");
   console.log("sentinel-ui.test.js OK");
 })().catch((e) => { console.error(e); process.exit(1); });
