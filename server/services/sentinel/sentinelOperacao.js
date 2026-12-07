@@ -475,7 +475,7 @@ function somarCobertura(lista) {
 // Severidade da leitura atrasada pela regra EXISTENTE (detectarLeituraAtrasada): null quando não está atrasada.
 function severidadeLeitura(inc, s, agoraMs, cfgInc) {
   if (!s.monitorada || typeof inc.detectarLeituraAtrasada !== "function") return null;
-  const cand = inc.detectarLeituraAtrasada({ ultimo_date_last_updated: s.checkpoint, ultima_execucao_em: s.ultimaExecucaoEm, ultimo_erro: s.ultimoErro }, agoraMs, cfgInc);
+  const cand = inc.detectarLeituraAtrasada({ ultimo_date_last_updated: s.checkpoint, ultima_execucao_em: s.ultimaExecucaoEm, ultimo_erro: s.ultimoErro, ciclos_sem_progresso: s.ciclosSemProgresso }, agoraMs, cfgInc);
   return cand && cand[0] ? cand[0].severidade : null;
 }
 

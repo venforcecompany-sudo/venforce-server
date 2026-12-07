@@ -33,3 +33,29 @@ test("orçamento em conta atendida não abre caso; grant ausente é falha de aut
   const [caso] = inc.detectarLeituraAtrasada(cp("ML_GRANT_NOT_FOUND: Grant não encontrado", 3), AGORA, cfg);
   assert.equal(caso.detalhes.categoria, "token");
 });
+
+test("sem progresso persistente não vira carga saudável nem é ocultado pela tolerância", () => {
+  const parada = { categoriaErro: "orcamento", situacao: "erro", atrasoSegundos: 6 * 3600 };
+  assert.equal(estado({ ...parada, ciclosSemProgresso: 2 }), "limitado_orcamento");
+  assert.equal(estado({ ...parada, ciclosSemProgresso: 3 }), "falha_persistente");
+  assert.equal(estado({ ...parada, contaId: 2, checkpoint: null, atrasoSegundos: null, ciclosSemProgresso: 5 }), "falha_persistente");
+  const cp = { ultimo_date_last_updated: new Date(AGORA - 6 * 3600000), ultima_execucao_em: new Date(AGORA - 60000), ultimo_erro: "SENTINEL_ORCAMENTO_CHAMADAS: teto", ciclos_sem_progresso: 3 };
+  assert.equal(inc.detectarLeituraAtrasada(cp, AGORA, { leituraLimiteMin: 120 }).length, 1);
+});
+
+test("conta fora da seleção do worker não conta como monitorada, mesmo com checkpoint", async () => {
+  const linha = (id) => ({ conta_id: id, ativo: true, ck_conta: id, ultimo_date_last_updated: new Date(AGORA - 9 * 3600000), ultima_execucao_em: new Date(AGORA - 9 * 3600000), ultimo_erro: null });
+  const db = (hbAt, contas) => ({ query: async (sql) => {
+    if (sql.includes("to_regclass")) return { rows: [{ t: "x" }] };
+    if (sql.includes("worker_processo")) return { rows: [{ motivo: JSON.stringify({ polling: { contas } }), atualizado_em: hbAt }] };
+    return { rows: [linha(1), linha(13)] };
+  } });
+  const ler = async (d) => inc.saudeContas(d, { contaIds: [1, 13], agora: AGORA, env: {} });
+  for (const hbAt of [new Date(AGORA), new Date(AGORA - 5 * 3600000)]) {
+    const [a, b] = await ler(db(hbAt, [1]));
+    assert.equal(a.monitorada, true);
+    assert.deepEqual([b.monitorada, b.situacao, b.estadoOperacional], [false, "nao_monitorada", "nao_monitorada"]);
+  }
+  const [, semEvidencia] = await ler(db(new Date(AGORA), []));
+  assert.equal(semEvidencia.monitorada, true);
+});
