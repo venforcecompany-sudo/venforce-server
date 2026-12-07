@@ -236,7 +236,7 @@ function sanitizarErro(erro) {
 function categoriaErro(erro) {
   const e = String(erro || "");
   if (!e) return null;
-  if (/TOKEN/i.test(e)) return "token";
+  if (/TOKEN|ML_GRANT|REAUTH/i.test(e)) return "token";
   if (/ORCAMENTO/i.test(e)) return "orcamento";
   if (/SEM_SELLER/i.test(e)) return "conta";
   if (/LOCK/i.test(e)) return "concorrencia";
@@ -261,12 +261,55 @@ function avaliarLeitura(checkpoint, agoraMs, cfg) {
   return { ...base, situacao: categoria ? "ok_com_erro" : "ok" };
 }
 
+// Carga inicial = 24 h de pedidos (SENTINEL_LOOKBACK_HOURS) + sobreposição de 2 h.
+const ATRASO_CARGA_MAX_S = 26 * 3600;
+
+// Contador persistido pelo worker (ciclos seguidos parados por orçamento sem avançar o checkpoint), mesmo limiar do alerta.
+const semProgresso = (ciclos, env = process.env) => Number(ciclos || 0) >= numEnv(env, "SENTINEL_ALERTA_SEM_PROGRESSO_CICLOS", 3);
+
+// Estado operacional por conta, só com evidência gravada: checkpoint + heartbeat do worker (`hb` = estado.polling,
+// null quando o heartbeat falta ou está velho). `situacao` continua existindo (contrato anterior).
+function estadoOperacional({ contaId, desativada, temCheckpoint, situacao, categoriaErro: cat, atrasoSegundos, checkpoint, ciclosSemProgresso }, hb, agoraMs) {
+  if (desativada) return "desativada";
+  const selecao = hb && Array.isArray(hb.contas) ? hb.contas.map(Number) : null;
+  const selecionada = selecao ? selecao.includes(Number(contaId)) : null;
+  if (!temCheckpoint) return selecionada ? "aguardando_admissao" : "nao_monitorada";
+  if (cat === "token") return "falha_autenticacao";
+  if (selecionada === false) return "nao_monitorada";
+  if (semProgresso(ciclosSemProgresso)) return "falha_persistente";
+  if (hb && ms(hb.pausa429Ate) > agoraMs) return "pausa_api";
+  const atrasada = situacao === "atrasada" || situacao === "erro";
+  if (cat === "orcamento" && (atrasoSegundos === null || atrasoSegundos <= ATRASO_CARGA_MAX_S)) return "limitado_orcamento";
+  const admitidaAgora = !!(hb && Array.isArray(hb.admitidas) && hb.admitidas.map(Number).includes(Number(contaId)));
+  if (!cat && (checkpoint === null || checkpoint === undefined) && situacao === "nunca_lida") return "carga_inicial";
+  if (!cat && admitidaAgora && atrasada) return "carga_inicial";
+  if (atrasada) return "falha_persistente";
+  return cat ? "ativo_com_erro" : "ativo";
+}
+
+// Heartbeat do worker (linha 'worker_processo'). A seleção é configuração (vale a última publicada);
+// pausa e admissão são do momento (só com heartbeat fresco). Lista vazia (boot, polling desligado) = sem evidência.
+async function lerHeartbeatPolling(db, agoraMs, limiteMs) {
+  const t = await db.query("SELECT to_regclass('sentinel_conciliacao_controle') AS t");
+  if (!t.rows[0]?.t) return null;
+  const r = await db.query("SELECT motivo, atualizado_em FROM sentinel_conciliacao_controle WHERE chave = 'worker_processo'");
+  const linha = r.rows[0];
+  if (!linha) return null;
+  let p;
+  try { p = JSON.parse(linha.motivo).polling; } catch { return null; }
+  if (!p || !Array.isArray(p.contas) || !p.contas.length) return null;
+  return agoraMs - ms(linha.atualizado_em) <= limiteMs ? p : { contas: p.contas };
+}
+
 function detectarLeituraAtrasada(checkpoint, agoraMs, cfg) {
   const l = avaliarLeitura(checkpoint, agoraMs, cfg);
   if (l.situacao !== "atrasada" && l.situacao !== "erro") return [];
   const limiteMs = cfg.leituraLimiteMin * 60 * 1000;
   const exec = ms(checkpoint.ultima_execucao_em);
   const workerParado = exec === null || agoraMs - exec > limiteMs;
+  // Teto de chamadas numa conta que o worker segue atendendo é o comportamento previsto (retoma no próximo ciclo).
+  // Falta de progresso real vira SENTINEL_SEM_PROGRESSO; atraso além da carga inicial volta a ser caso.
+  if (/SENTINEL_ORCAMENTO_CHAMADAS/.test(checkpoint.ultimo_erro || "") && !workerParado && !semProgresso(checkpoint.ciclos_sem_progresso) && (l.atrasoSegundos === null || l.atrasoSegundos <= ATRASO_CARGA_MAX_S)) return [];
   const critica = l.categoriaErro === "token" || (l.atrasoSegundos !== null && l.atrasoSegundos * 1000 > 4 * limiteMs);
   const horas = l.atrasoSegundos === null ? null : Math.round((l.atrasoSegundos / 3600) * 10) / 10;
   let motivo;
@@ -666,7 +709,7 @@ async function saudeContas(db, { contaIds, agora, env } = {}) {
   const rows = (await db.query(
     `SELECT cc.id AS conta_id, cc.nome AS conta_nome, cc.cliente_id, cc.ativo, cl.nome AS cliente_nome, cl.slug AS cliente_slug,
             sq.id AS squad_id, sq.nome AS squad_nome, ck.cliente_conta_id AS ck_conta, ck.ultimo_date_last_updated,
-            ck.ultima_execucao_em, ck.ultimo_erro, ck.pedidos_processados_ultima
+            ck.ultima_execucao_em, ck.ultimo_erro, ck.pedidos_processados_ultima, ck.ciclos_sem_progresso
        FROM cliente_contas cc
        JOIN clientes cl ON cl.id = cc.cliente_id
        LEFT JOIN sentinel_checkpoints ck ON ck.cliente_conta_id = cc.id
@@ -676,20 +719,26 @@ async function saudeContas(db, { contaIds, agora, env } = {}) {
        ) sq ON TRUE
       WHERE cc.id = ANY($1::int[])
       ORDER BY cl.nome, cc.nome`, [contas])).rows;
+  const hb = await lerHeartbeatPolling(db, agoraMs, cfg.leituraLimiteMin * 60 * 1000);
   return rows.map((r) => {
     // Conta desativada não é monitorada (o worker não a lê): nunca "atrasada".
     const desativada = r.ativo !== true;
     const l = desativada ? { situacao: "desativada", atrasoSegundos: null } : avaliarLeitura(r.ck_conta ? r : null, agoraMs, cfg);
+    // Fora da seleção do worker (excluída): o checkpoint antigo não a torna monitorada.
+    const excluida = !!hb && !hb.contas.map(Number).includes(Number(r.conta_id));
     return {
       contaId: r.conta_id, clienteId: r.cliente_id, clienteNome: r.cliente_nome, clienteSlug: r.cliente_slug, contaNome: r.conta_nome,
       squad: r.squad_id ? { id: r.squad_id, nome: r.squad_nome } : null,
       ativo: !desativada,
-      monitorada: !!r.ck_conta && !desativada,
+      monitorada: !!r.ck_conta && !desativada && !excluida,
       ultimaExecucaoEm: r.ultima_execucao_em || null,
       checkpoint: r.ultimo_date_last_updated || null,
-      atrasoSegundos: l.atrasoSegundos ?? null,
+      atrasoSegundos: excluida ? null : l.atrasoSegundos ?? null,
       ultimoErro: sanitizarErro(r.ultimo_erro),
-      situacao: l.situacao,
+      ciclosSemProgresso: Number(r.ciclos_sem_progresso || 0),
+      situacao: excluida && !desativada ? "nao_monitorada" : l.situacao,
+      estadoOperacional: estadoOperacional({ contaId: r.conta_id, desativada, temCheckpoint: !!r.ck_conta, situacao: l.situacao,
+        categoriaErro: l.categoriaErro, atrasoSegundos: l.atrasoSegundos ?? null, checkpoint: r.ultimo_date_last_updated, ciclosSemProgresso: r.ciclos_sem_progresso }, hb, agoraMs),
       limiteMin: cfg.leituraLimiteMin,
     };
   });
@@ -881,6 +930,7 @@ function iniciarVigiaLeitura({ db, intervaloMs, env = process.env } = {}) {
 }
 
 module.exports = {
+  estadoOperacional,
   sanitizarErro,
   resumoOperacional,
   avaliarContasMonitoradas,

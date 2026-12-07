@@ -22,6 +22,10 @@
     perda_contribuicao: ["Contribuição negativa", "contribuição negativa calculada dos pedidos; não é prejuízo confirmado e é sujeita a devoluções"],
     receita_sem_custo: ["Receita sem custo", "NÃO é prejuízo: falta custo para calcular a margem"],
   };
+  // Estado operacional vindo da API; `situacao` é o reserva para API anterior.
+  const ESTADO = { aguardando_admissao: ["is-info", "Aguardando admissão"], carga_inicial: ["is-info", "Carga inicial"], limitado_orcamento: ["is-info", "Processando em partes"], ativo: ["is-success", "Monitorando"], ativo_com_erro: ["is-warning", "Monitorando, com erro"], pausa_api: ["is-warning", "Pausa temporária da API"], falha_autenticacao: ["is-danger", "Falha de autenticação"], falha_persistente: ["is-danger", "Falha persistente"], desativada: ["is-empty", "Desativada"], nao_monitorada: ["is-empty", "Fora do monitoramento"] };
+  const emPreparo = (c) => c.estadoOperacional === "carga_inicial" || c.estadoOperacional === "limitado_orcamento";
+  const estadoDe = (c) => ESTADO[c.estadoOperacional] || (c.monitorada ? SITUACAO[c.situacao] || ["is-empty", c.situacao] : SITUACAO.nao_monitorada);
   const SITUACAO = { ok: ["is-success", "Em dia"], atrasada: ["is-warning", "Atrasada"], erro: ["is-danger", "Com erro"], nunca_lida: ["is-empty", "Nunca lida"], ok_com_erro: ["is-warning", "Em dia, com erro"], nao_monitorada: ["is-empty", "Fora do monitoramento"], desativada: ["is-empty", "Desativada"] };
   const PERIODOS = { "24h": 24, "7d": 168, "30d": 720, todos: 0 };
   const OFF_TXT = "conta desativada — não monitorada";
@@ -109,12 +113,16 @@
   function estadoMotor(s) {
     const ativas = (s.contas || []).filter((c) => c.ativo !== false);
     const monit = ativas.filter((c) => c.monitorada);
-    const fora = ativas.length - monit.length;
-    const semLeitura = monit.filter((c) => c.situacao === "atrasada" || c.situacao === "erro" || c.situacao === "nunca_lida").length;
-    const emDia = monit.length - semLeitura;
+    const aguardando = ativas.filter((c) => c.estadoOperacional === "aguardando_admissao").length;
+    const fora = ativas.length - monit.length - aguardando;
+    const preparo = monit.filter(emPreparo).length;
+    const semLeitura = monit.filter((c) => !emPreparo(c) && (c.situacao === "atrasada" || c.situacao === "erro" || c.situacao === "nunca_lida")).length;
+    const emDia = monit.length - semLeitura - preparo;
     const fatos = [];
     if (monit.length) fatos.push({ n: emDia + " de " + monit.length, texto: monit.length === 1 ? "conta com leitura em dia" : "contas com leitura em dia", nivel: semLeitura ? "" : "ok" });
     if (semLeitura) fatos.push({ n: semLeitura, texto: semLeitura === 1 ? "conta sem leitura confiável" : "contas sem leitura confiável", nivel: "warn" });
+    if (preparo) fatos.push({ n: preparo, texto: preparo === 1 ? "conta em carga" : "contas em carga", nivel: "muted" });
+    if (aguardando) fatos.push({ n: aguardando, texto: aguardando === 1 ? "conta aguardando admissão" : "contas aguardando admissão", nivel: "muted" });
     if (fora) fatos.push({ n: fora, texto: fora === 1 ? "conta da carteira fora do monitoramento" : "contas da carteira fora do monitoramento", nivel: "muted" });
     const base = { fatos, monitoradas: monit.length, semLeitura, fora, confiavel: false };
     if (!monit.length || (s.resumo && s.resumo.monitoramentoAtivo === false)) {
@@ -128,6 +136,7 @@
     if (w.estado === "atrasado") return Object.assign(base, { nivel: "warn", titulo: "Monitoramento atrasado", detalhe: "Última leitura há " + idade + ", acima do intervalo esperado. Os números podem não incluir as vendas mais recentes." });
     if (w.estado !== "ativo") return Object.assign(base, { nivel: "unknown", titulo: "Sem leitura registrada", detalhe: "Ainda não há execução do Sentinel para as contas do seu recorte." });
     if (semLeitura) return Object.assign(base, { nivel: "warn", titulo: "Monitoramento ativo, com ressalva", detalhe: "Última leitura há " + idade + ". " + plural(semLeitura, "conta está", "contas estão") + " sem leitura confiável: os números dela(s) podem estar desatualizados." });
+    if (preparo || aguardando) return Object.assign(base, { nivel: "ok", titulo: "Monitoramento ativo, em expansão", detalhe: "Última leitura há " + idade + ". Há contas aguardando admissão ou em carga: a lista de casos ainda não cobre a carteira toda." });
     return Object.assign(base, { nivel: "ok", confiavel: true, titulo: "Monitoramento ativo", detalhe: "Última leitura há " + idade + "." });
   }
 
@@ -658,8 +667,8 @@
   }
   function listaPorCliente(itens) {
     return agruparPorConta(itens).map((g) => {
-      const c = contaDe(g.contaId), sit = c ? (c.ativo === false ? null : SITUACAO[c.situacao]) : null;
-      return '<section class="sn-nat"><header class="sn-nat__h sn-grupo__head"><div><h2>' + esc(g.clienteNome) + ' <span class="sn-sub">· ' + esc(g.contaNome) + (g.squad ? " · " + esc(g.squad.nome) : "") + "</span></h2>" + offBadge(g.contaAtiva) + (sit ? '<span class="vf-status ' + sit[0] + '">Leitura ' + esc(sit[1].toLowerCase()) + "</span>" : "") + "</div>" +
+      const c = contaDe(g.contaId), sit = c ? (c.ativo === false ? null : estadoDe(c)) : null;
+      return '<section class="sn-nat"><header class="sn-nat__h sn-grupo__head"><div><h2>' + esc(g.clienteNome) + ' <span class="sn-sub">· ' + esc(g.contaNome) + (g.squad ? " · " + esc(g.squad.nome) : "") + "</span></h2>" + offBadge(g.contaAtiva) + (sit ? '<span class="vf-status ' + sit[0] + '">' + esc(sit[1]) + "</span>" : "") + "</div>" +
         '<div class="sn-grupo__nums"><span>' + plural(g.itens.length, "caso", "casos") + "</span>" + (g.perda ? '<span class="is-danger">contribuição negativa ' + brl(g.perda) + "</span>" : "") + (g.semCusto ? "<span>receita sem custo " + brl(g.semCusto) + "</span>" : "") + "</div></header>" +
         COLS + '<div class="sn-cards">' + g.itens.map((i) => cardCaso(i, true)).join("") + "</div></section>";
     }).join("");
@@ -709,9 +718,9 @@
     const alertas = ["critico", "aviso", "info"].map((nv) => g[nv].map((a) => '<li class="sn-alerta"><span class="vf-status ' + NIVEL[nv][0] + '">' + NIVEL[nv][1] + "</span><span>" + esc(a.mensagem) + "</span>" + (a.contaId && contaDe(a.contaId) ? '<button type="button" class="sn-link" data-alerta-conta="' + esc(a.contaId) + '">ver casos da conta</button>' : "") + "</li>").join("")).join("");
     const contas = '<section class="sn-bloco"><h2 class="sn-h2">Contas da carteira <span>' + cs.length + '</span></h2><div class="vf-table-wrap"><div class="vf-table-scroll"><table class="vf-table vf-table--compact sn-contas"><thead><tr><th>Cliente · conta</th><th>Squad</th><th>Leitura</th><th>Última execução</th><th>Último erro</th><th class="sn-num">Casos abertos</th><th></th></tr></thead><tbody>' +
       cs.map((c) => {
-        const s = c.ativo === false ? null : c.monitorada ? SITUACAO[c.situacao] || ["is-empty", c.situacao] : SITUACAO.nao_monitorada;
+        const s = c.ativo === false ? null : estadoDe(c);
         const n = abertosPorConta.get(c.contaId) || 0;
-        return "<tr><td><strong>" + esc(c.clienteNome) + '</strong><div class="sn-sub">' + esc(c.contaNome) + "</div></td><td>" + esc(c.squad ? c.squad.nome : "—") + "</td><td>" + (s ? '<span class="vf-status ' + s[0] + '">' + esc(s[1]) + "</span>" + (leituraRuim(c) && c.atrasoSegundos != null ? '<div class="sn-sub">sem avançar há ' + esc(idadeTxt(c.atrasoSegundos)) + "</div>" : "") : offBadge(false)) + "</td><td>" + (c.ultimaExecucaoEm ? "há " + desde(c.ultimaExecucaoEm) : "—") + '</td><td class="sn-sub sn-erro">' + esc(c.ultimoErro || "—") + '</td><td class="sn-num">' + (n ? '<button type="button" class="sn-link" data-alerta-conta="' + esc(c.contaId) + '">' + n + (parcial ? "+" : "") + "</button>" : parcial ? "?" : "0") + '</td><td class="sn-actions"><a class="vf-btn vf-btn--sm vf-btn--ghost" href="' + esc(linkCentral({ clienteSlug: c.clienteSlug, contaId: c.contaId })) + '">Central de Margem</a></td></tr>';
+        return "<tr><td><strong>" + esc(c.clienteNome) + '</strong><div class="sn-sub">' + esc(c.contaNome) + "</div></td><td>" + esc(c.squad ? c.squad.nome : "—") + "</td><td>" + (s ? '<span class="vf-status ' + s[0] + '">' + esc(s[1]) + "</span>" + (leituraRuim(c) && !emPreparo(c) && c.atrasoSegundos != null ? '<div class="sn-sub">sem avançar há ' + esc(idadeTxt(c.atrasoSegundos)) + "</div>" : "") : offBadge(false)) + "</td><td>" + (c.ultimaExecucaoEm ? "há " + desde(c.ultimaExecucaoEm) : "—") + '</td><td class="sn-sub sn-erro">' + esc(c.ultimoErro || "—") + '</td><td class="sn-num">' + (n ? '<button type="button" class="sn-link" data-alerta-conta="' + esc(c.contaId) + '">' + n + (parcial ? "+" : "") + "</button>" : parcial ? "?" : "0") + '</td><td class="sn-actions"><a class="vf-btn vf-btn--sm vf-btn--ghost" href="' + esc(linkCentral({ clienteSlug: c.clienteSlug, contaId: c.contaId })) + '">Central de Margem</a></td></tr>';
       }).join("") + "</tbody></table></div></div>" +
       (m.fora ? '<p class="sn-nota">' + plural(m.fora, "conta ativa não está", "contas ativas não estão") + " na lista de contas monitoradas: o Sentinel não lê pedidos dela(s) e nunca abrirá casos para ela(s). A inclusão é uma decisão de operação.</p>" : "") + "</section>";
     const limites = '<section class="sn-bloco"><h2 class="sn-h2">Cobertura e limites do que você vê</h2>' +
