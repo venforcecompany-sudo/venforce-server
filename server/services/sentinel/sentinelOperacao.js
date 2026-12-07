@@ -192,9 +192,16 @@ function lerWorker(linha, { agoraMs, cfg, contaIds }) {
       ultimoCicloEm: isoDe(p.ultimoCicloEm), ultimoCicloMs: num(p.ultimoCicloMs), ultimoCicloPedidos: num(p.ultimoCicloPedidos),
       ultimoCicloEstado: texto(p.ultimoCicloEstado, 20), ultimoCicloErro: semIdConta(sanitizar(p.ultimoCicloErro)),
       falhasSeguidas: int0(p.falhasSeguidas), falhaBoot: sanitizar(p.falhaBoot),
+      // S2 — agendamento justo (aditivo; null em worker anterior ao S2). Listas filtradas pelas contas visíveis.
+      todas: p.todas === true,
+      elegiveis: num(p.elegiveis), atendidas: num(p.atendidas),
+      adiadas: Array.isArray(p.adiadas) ? filtrar(p.adiadas) : null, totalAdiadas: Number.isFinite(Number(p.totalAdiadas)) && p.totalAdiadas !== null ? Number(p.totalAdiadas) : Array.isArray(p.adiadas) ? ids(p.adiadas).length : null,
+      admitidas: Array.isArray(p.admitidas) ? filtrar(p.admitidas) : null,
+      aguardandoAdmissao: num(p.aguardandoAdmissao), admissaoLiberada: typeof p.admissaoLiberada === "boolean" ? p.admissaoLiberada : null,
+      maiorEsperaS: num(p.maiorEsperaS), inalterados: num(p.inalterados), pausa429Ate: isoDe(p.pausa429Ate),
     } : null,
     billing: b ? {
-      habilitado: bool(b.habilitado), contas: filtrar(b.contas), totalContas: ids(b.contas).length, intervaloMs: num(b.intervaloMs),
+      habilitado: bool(b.habilitado), todas: b.todas === true, contas: filtrar(b.contas), totalContas: ids(b.contas).length, intervaloMs: num(b.intervaloMs),
       emExecucao: bool(b.emExecucao), ultimaVerificacaoEm: isoDe(b.ultimaVerificacaoEm),
     } : null,
   };
@@ -578,6 +585,8 @@ async function lerOperacao(db, { contaIds, agora, env = process.env, incidentes,
 //   grant_indisponivel       — grant da conta indisponível (sem grant/expirado/revogado) em conta monitorada ou do Billing (alta).
 //   pedidos_em_quarentena    — exceções em quarentena > 0 (media).
 //   custo_ausente            — pedidos pagos sem_custo/custo_ambiguo na janela > 0 (info; NÃO é sinal financeiro).
+//   polling_pausado_429      — S2: pausa global do polling por 429 (polling_429/live_orders_429) em vigor (media).
+//   polling_contas_adiadas   — S2: maior espera de conta monitorada > pollingEsperaMaxS (900 s) (media).
 //   billing_pausado_429      — pausa global por 429 ativa (media; alta com ≥ 3 ocorrências seguidas).
 //   billing_falhas_seguidas  — execuções seguidas com falha/aborto ≥ billingFalhasSeguidas (alta).
 //   billing_atrasado         — Billing HABILITADO, fora de execução, worker não parado e a próxima execução vencida há mais
@@ -594,7 +603,8 @@ const ORDEM_SEV = Object.fromEntries(SEVERIDADES.map((s, i) => [s, i]));
 function avaliarSinais(snapshot, { agoraMs = Date.now(), cfg = {}, contaIds = null } = {}) {
   const c = {
     semProgressoCiclos: 3, pollingFalhasSeguidas: 3, billingFalhasSeguidas: 2, billingAtrasoMaxMs: HORA_MS,
-    reconsultaAtrasoHoras: 24, docProvisorioDias: 45, reinicioJanelaHoras: 24, janelaReconsultaDias: 60, janelaDias: 30, ...cfg,
+    reconsultaAtrasoHoras: 24, docProvisorioDias: 45, reinicioJanelaHoras: 24, janelaReconsultaDias: 60, janelaDias: 30,
+    pollingEsperaMaxS: 900, ...cfg,
   };
   const detectadoEm = new Date(agoraMs).toISOString();
   const out = [];
@@ -639,6 +649,17 @@ function avaliarSinais(snapshot, { agoraMs = Date.now(), cfg = {}, contaIds = nu
     add("polling_parado", null, "alta", wp.falhaBoot ? "O polling falhou no boot do worker." : `${wp.falhasSeguidas} ciclos de polling seguidos com falha.`,
       { falhasSeguidas: wp.falhasSeguidas, ultimoCicloEstado: wp.ultimoCicloEstado, ultimoCicloErro: wp.ultimoCicloErro, falhaBoot: wp.falhaBoot, ultimoCicloEm: wp.ultimoCicloEm },
       "Investigar o erro do ciclo no log do worker.");
+  }
+
+  // S2 — pausa 429 do polling e contas adiadas (carteira inteira)
+  if (wp && wp.pausa429Ate && Date.parse(wp.pausa429Ate) > agoraMs) {
+    add("polling_pausado_429", null, "media", `Polling pausado por HTTP 429 do Mercado Livre até ${wp.pausa429Ate}.`,
+      { ate: wp.pausa429Ate }, "Aguardar a pausa; se repetir, reduzir SENTINEL_MAX_CHAMADAS_CICLO ou SENTINEL_NOVAS_CONTAS_POR_CICLO.");
+  }
+  if (wp && wp.habilitado === true && Number.isFinite(wp.maiorEsperaS) && wp.maiorEsperaS > c.pollingEsperaMaxS) {
+    add("polling_contas_adiadas", null, "media", `Conta monitorada aguarda atendimento há ${Math.round(wp.maiorEsperaS / 60)} min.`,
+      { maiorEsperaS: wp.maiorEsperaS, totalAdiadas: wp.totalAdiadas, elegiveis: wp.elegiveis, atendidas: wp.atendidas },
+      "Ver o [sentinel-op] do worker: orçamento global/fatia por conta insuficientes ou pausa 429.");
   }
 
   // Billing (global)

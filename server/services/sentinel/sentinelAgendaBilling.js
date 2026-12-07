@@ -57,6 +57,9 @@ function configAgenda(env = process.env) {
   return {
     habilitado: ligado(env.SENTINEL_CONCILIACAO_AGENDADA_ENABLED),
     contas: lerIds(env.SENTINEL_CONCILIACAO_CONTAS),
+    // S2: "*" = todas as contas elegíveis JÁ monitoradas pelo polling (resolvidas a cada execução), menos SENTINEL_CONTAS_BLOQUEADAS
+    todas: String(env.SENTINEL_CONCILIACAO_CONTAS || "").trim() === "*",
+    bloqueadas: lerIds(env.SENTINEL_CONTAS_BLOQUEADAS),
     intervaloMs,
     poolMax: inteiro(env.SENTINEL_CONCILIACAO_DB_POOL_MAX, 1, 1, 5),
     adiarMaxMs: inteiro(env.SENTINEL_CONCILIACAO_ADIAR_MAX_MS, 120000, 0, 30 * MIN_MS),
@@ -377,7 +380,7 @@ function criarAgendadorBilling(deps) {
     const t0 = agora();
     try {
       r = await executar({
-        ...(deps.depsColeta || {}), db, contaIds: cfg.contas, deveParar: () => parando, agenda: gancho, agora, agoraMs: inicioMs,
+        ...(deps.depsColeta || {}), db, contaIds: cfg.contas, todas: !!cfg.todas, bloqueadas: cfg.bloqueadas || [], deveParar: () => parando, agenda: gancho, agora, agoraMs: inicioMs,
       });
     } catch (err) {
       erro = err;

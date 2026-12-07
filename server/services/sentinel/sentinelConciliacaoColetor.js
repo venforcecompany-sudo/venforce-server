@@ -385,7 +385,7 @@ const PARADAS_ROTINA = new Set([null, undefined, "orcamento", "prazo", "parada_s
 const contaComFalha = (c) => !PARADAS_ROTINA.has(c.parada);
 
 // ── uma execução ─────────────────────────────────────────────────────────────────────────────────
-// deps: { db (obrigatório), contaIds (obrigatório; allowlist), mlFetchBase, resolverConta, criarClient, dormir,
+// deps: { db (obrigatório), contaIds (obrigatório; allowlist — ou deps.todas=true + deps.bloqueadas), mlFetchBase, resolverConta, criarClient, dormir,
 //         agoraMs, agora (relógio; padrão Date.now — só a pausa 429 e a agenda), config, deveParar, dbEscrita (teste),
 //         agenda (S1.5, opcional) }
 //
@@ -398,12 +398,16 @@ const contaComFalha = (c) => !PARADAS_ROTINA.has(c.parada);
 async function executarColeta({ contaIds, ...deps } = {}) {
   const db = deps.db;
   if (!db || typeof db.query !== "function") throw Object.assign(new Error("Coletor exige `db` explícito."), { code: "SENTINEL_DB_OBRIGATORIO" });
-  const ids = [...new Set((contaIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
-  if (!ids.length) return { executado: false, motivo: "sem_contas", contas: [] };
+  // deps.todas (S2, SENTINEL_CONCILIACAO_CONTAS=*): as contas elegíveis já monitoradas pelo polling, resolvidas agora.
+  if (!deps.todas && !(contaIds || []).length) return { executado: false, motivo: "sem_contas", contas: [] };
   if (!(await conciliacaoSchemaPronto(db, { lancar: true }))) {
     console.warn("[sentinel-conciliacao] tabelas da migration 20261119 ausentes: conciliação suspensa (nenhuma chamada ao ML).");
     return { executado: false, motivo: "schema_ausente", contas: [] };
   }
+  const ids = deps.todas
+    ? await repo.contasMonitoradasMeli(db, { bloqueadas: deps.bloqueadas || [] })
+    : [...new Set((contaIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return { executado: false, motivo: "sem_contas", contas: [] };
   const ativas = new Set(await repo.contasAtivasMeli(db, ids));
   const ignoradas = ids.filter((id) => !ativas.has(id));
   if (ignoradas.length) console.warn(`[sentinel-conciliacao] contas ignoradas (inexistentes, inativas ou não ML): ${ignoradas.join(",")}`);

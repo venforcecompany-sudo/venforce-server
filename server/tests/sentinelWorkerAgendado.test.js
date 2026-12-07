@@ -258,7 +258,9 @@ test("S1 8 h simuladas, polling + Billing: ~160 ciclos de polling sem sobreposi�
   // log estruturado: uma linha por ciclo/execução, sem dados sensíveis
   const opP = logger.op().filter((o) => o.tarefa === "polling");
   assert.equal(opP.length, polling.ciclos);
-  assert.deepEqual(Object.keys(opP[0]), ["tarefa", "execucao", "inicio", "duracaoMs", "chamadas", "pedidos", "gravados", "resultado", "erro", "contas"]);
+  assert.deepEqual(Object.keys(opP[0]), ["tarefa", "execucao", "inicio", "duracaoMs", "chamadas", "pedidos", "gravados", "resultado", "erro", "contas",
+    // S2 (aditivo): agendamento justo
+    "elegiveis", "atendidas", "adiadas", "admitidas", "aguardandoAdmissao", "maiorEsperaS", "inalterados", "pausa429Ate"]);
   assert.deepEqual([opP[0].chamadas, opP[0].pedidos, opP[0].gravados, opP[0].duracaoMs], [9, 15, 6, 10 * S]);
   assert.equal(logger.warns.filter((m) => m.startsWith("[sentinel-op]")).length, 0, "tudo limpo ⇒ nenhum warn");
   // SIGTERM: tudo para, pools fechados, heartbeat limpo, nenhum timer órfão
