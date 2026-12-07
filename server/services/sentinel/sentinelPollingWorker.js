@@ -30,8 +30,9 @@ const { resolveMarketplaceAccountContext } = require("../clienteContas/clienteCo
 const { createCentralVendasFreteService } = require("../centralVendas/centralVendasFreteService");
 const { iterarOrdersUpdatedSince, fetchOrderById, fetchPackById } = require("./sentinelOrdersFetch");
 const { criarEnvioPack } = require("./sentinelEnvioPack");
-const { processarPedido } = require("./sentinelPedidoService");
-const { configRecalculo, planejarRecalculo, marcarRecalculadas, estadoPadrao: estadoRecalculoPadrao } = require("./sentinelRecalculoBase");
+const { processarPedido, evidenciaPromoAtiva, ESTADOS_ESTAVEIS } = require("./sentinelPedidoService");
+const { configRecalculo, planejarRecalculo, marcarRecalculadas, estadoPadrao: estadoRecalculoPadrao, divergenciaDeItens } = require("./sentinelRecalculoBase");
+const { carregarIndiceCusto } = require("./sentinelCusto");
 const { criarMlFetchSentinel, criarEscopoMl } = require("./sentinelMlClient");
 const { incidentesDisponiveis } = require("./sentinelSchema");
 const { avaliarIncidentesConta } = require("./sentinelIncidentes");
@@ -47,6 +48,11 @@ function lerInteiroPositivo(valor, padrao) {
   return Number.isFinite(n) && n > 0 ? n : padrao;
 }
 
+function lerInteiroNaoNegativo(valor, padrao) {
+  const n = Number.parseInt(valor, 10);
+  return Number.isFinite(n) && n >= 0 ? n : padrao;
+}
+
 function configWorker(env = process.env) {
   return {
     intervalMs: lerInteiroPositivo(env.SENTINEL_POLL_INTERVAL_MS, 180000),
@@ -59,6 +65,15 @@ function configWorker(env = process.env) {
     maxTentativas: maxTentativas(env),
     excecoesMax: lerInteiroPositivo(env.SENTINEL_EXCECOES_MAX, 50),
     alertaSemProgressoCiclos: lerInteiroPositivo(env.SENTINEL_ALERTA_SEM_PROGRESSO_CICLOS, 3),
+    // S2 — carteira inteira: fatia de tempo e orçamento GLOBAL por ciclo, admissão controlada de contas novas,
+    // pausa global em 429 e avaliação de incidentes sem repetir quando nada mudou.
+    contaMaxMs: lerInteiroPositivo(env.SENTINEL_CONTA_MAX_MS, 60000),
+    maxChamadasCiclo: lerInteiroPositivo(env.SENTINEL_MAX_CHAMADAS_CICLO, 3000),
+    novasContasPorCiclo: lerInteiroNaoNegativo(env.SENTINEL_NOVAS_CONTAS_POR_CICLO, 3),
+    pausa429Ms: lerInteiroPositivo(env.SENTINEL_POLLING_PAUSA_429_MIN, 15) * 60 * 1000,
+    incidentesIntervaloMs: lerInteiroNaoNegativo(env.SENTINEL_INCIDENTES_INTERVALO_MS, 15 * 60 * 1000),
+    // Pedido de PACK só usa o atalho se foi verificado por completo (/packs + rateio dos irmãos) há menos disto.
+    packVerificacaoMs: lerInteiroPositivo(env.SENTINEL_PACK_VERIFICACAO_MS, HORA_MS),
   };
 }
 
@@ -77,11 +92,17 @@ function erroLockPerdido(motivo) {
   return err;
 }
 
-async function listarContasMeli(db) {
+// Contas ML monitoráveis: conta ativa + seller + cliente ativo (S2: `*` no worker usa esta mesma regra), menos as
+// bloqueadas. O grant NÃO filtra: grant inválido aparece como erro da conta (sem chamada ao ML), o que é honesto.
+async function listarContasMeli(db, { bloqueadas = [] } = {}) {
   const r = await db.query(
-    `SELECT id FROM cliente_contas
-      WHERE ativo = true AND marketplace = 'meli' AND external_account_id IS NOT NULL
-      ORDER BY id`
+    `SELECT cc.id FROM cliente_contas cc
+       JOIN clientes c ON c.id = cc.cliente_id
+      WHERE cc.ativo = true AND cc.marketplace = 'meli' AND cc.external_account_id IS NOT NULL
+        AND c.ativo IS NOT FALSE
+        AND NOT (cc.id = ANY($1::int[]))
+      ORDER BY cc.id`,
+    [bloqueadas]
   );
   return r.rows.map((row) => row.id);
 }
@@ -141,6 +162,40 @@ async function resolverContaPadrao(contaId, db) {
   };
 }
 
+// S2 — estado GRAVADO dos pedidos de uma janela numa consulta só (em vez de 1 SELECT + chamadas ao ML por pedido).
+// Map pedido_id → { ms, estado, itens } (itens = custo/imposto por item usados no cálculo gravado).
+async function carregarEstadoJanela(db, contaId, ids) {
+  if (!ids.length) return new Map();
+  const r = await db.query(
+    `SELECT pedido_id, ml_date_last_updated, estado_margem, itens FROM sentinel_pedidos
+      WHERE cliente_conta_id = $1 AND pedido_id = ANY($2::text[])`,
+    [contaId, ids]
+  );
+  return new Map(r.rows.map((x) => [String(x.pedido_id), {
+    ms: x.ml_date_last_updated ? new Date(x.ml_date_last_updated).getTime() : null, estado: x.estado_margem, itens: x.itens,
+  }]));
+}
+
+// Pedido que a sobreposição relê SEM mudança no ML (mesma date_last_updated, estado estável, sem exceção aberta) E sem
+// mudança na base de custos/impostos (o custo e o imposto gravados por item batem com a base ATUAL — mesma detecção por
+// conteúdo do recálculo por base): nada a recalcular e nenhuma chamada a fazer. A sobreposição (SENTINEL_OVERLAP_MS)
+// continua relendo a janela para não perder atualização indexada com atraso — só deixa de reprocessar o que não mudou.
+// Custo divergente ⇒ reprocessa como antes do S2 (a sobreposição continua pegando a base nova). Irmão de pack que muda
+// regrava o grupo pelo próprio processamento. `indiceCusto` ausente ⇒ nunca pula (conservador).
+//
+// Pedido de PACK: o processamento completo também confere se os irmãos gravados batem com o rateio atual (defesa contra
+// grupo desalinhado). Por isso ele só usa o atalho com `packVerificadoMs` = quando foi verificado por completo neste
+// processo (memória do worker), e só dentro de packVerificacaoMs; sem esse estado (testes, run-once) nunca pula.
+function inalteradoNaJanela(order, gravado, { retentando }, indiceCusto, { emGrupo = false, packVerificadoMs = null, agoraMs = Date.now(), packVerificacaoMs = HORA_MS } = {}) {
+  if (!gravado || !ESTADOS_ESTAVEIS.has(gravado.estado)) return false;
+  if (order && (emGrupo || order.pack_id != null) && !(packVerificadoMs !== null && agoraMs - packVerificadoMs < packVerificacaoMs)) return false;
+  const novoMs = order && order.date_last_updated ? Date.parse(order.date_last_updated) : NaN;
+  if (!Number.isFinite(novoMs) || gravado.ms === null || gravado.ms !== novoMs) return false;
+  if (retentando.has(String(order.id))) return false;
+  if (!indiceCusto) return false;
+  return !divergenciaDeItens(gravado.itens, indiceCusto).divergente;
+}
+
 function contar(resumo, r) {
   resumo.processados += 1;
   resumo.porResultado[r.resultado] = (resumo.porResultado[r.resultado] || 0) + 1;
@@ -165,7 +220,9 @@ async function processarConta(contaId, deps = {}) {
   const verificarLock = deps.verificarLock || (async () => {});
 
   // Escopo ML da conta: noRefresh em TODA chamada, contagem p/ orçamento, sinal de token.
-  const escopo = criarEscopoMl({ maxChamadas: cfg.maxChamadasPorConta });
+  // Orçamento da conta = o menor entre o teto por conta e o que resta do orçamento GLOBAL do ciclo (executarCiclo).
+  const maxChamadasConta = Math.max(0, Math.min(cfg.maxChamadasPorConta, deps.maxChamadasConta ?? cfg.maxChamadasPorConta));
+  const escopo = criarEscopoMl({ maxChamadas: maxChamadasConta, parar429: true });
   const mlFetchFn = criarMlFetchSentinel({ base: deps.mlFetchBase, escopo });
   const buscarFrete = deps.buscarFrete || createCentralVendasFreteService({
     mlFetchFn: criarMlFetchSentinel({ base: deps.mlFetchBase, escopo, modoFrete: true }),
@@ -179,6 +236,7 @@ async function processarConta(contaId, deps = {}) {
   const resumo = {
     contaId, processados: 0, porResultado: {}, porEstado: {}, checkpoint: null, erro: null,
     quarentena: 0, retentando: 0, atrasoSegundos: null, chamadasMl: 0, alerta: null, cicloSemProgresso: 0,
+    inalterados: 0, limite429: false, retryAfter429: null,
   };
 
   const gravarCheckpointSeguro = async (dados) => {
@@ -207,7 +265,7 @@ async function processarConta(contaId, deps = {}) {
   // prazo do ciclo / orçamento de chamadas: checado DENTRO do laço de irmãos (estouro ⇒ pack incompleto).
   pedidoDeps.envio.orcamentoOk = () => {
     if (escopo.chamadas >= escopo.maxChamadas) escopo.orcamentoEsgotado = true; // a conta reporta e para
-    return !(Date.now() > deadlineMs || escopo.tokenIndisponivel || escopo.chamadas >= escopo.maxChamadas);
+    return !(Date.now() > deadlineMs || escopo.tokenIndisponivel || escopo.limite429 || escopo.chamadas >= escopo.maxChamadas);
   };
 
   if (deps.redefinirCheckpoint) {
@@ -237,7 +295,15 @@ async function processarConta(contaId, deps = {}) {
   let erroNaoTratado = false;
   let excecaoNaoGravada = false; // QUALQUER escrita de exceção que falhe no ciclo ⇒ checkpoint não avança
   const esgotou = () => Date.now() > deadlineMs;
-  const semOrcamento = () => esgotou() || escopo.tokenIndisponivel || escopo.chamadas >= escopo.maxChamadas;
+  const semOrcamento = () => esgotou() || escopo.tokenIndisponivel || escopo.limite429 || escopo.chamadas >= escopo.maxChamadas;
+  // Modo sombra da evidência ligado ⇒ sem atalho (a evidência é preenchida reprocessando, como antes).
+  const evidenciaLigada = deps.evidenciaPromo !== undefined ? !!deps.evidenciaPromo : evidenciaPromoAtiva();
+  // Memória do worker: pedido de pack → quando foi verificado por completo (ausente = pack nunca usa o atalho).
+  const estadoPacks = deps.estadoPacks || null;
+  if (estadoPacks && estadoPacks.size > 200000) {
+    const corte = Date.now() - cfg.packVerificacaoMs;
+    for (const [k, v] of estadoPacks) if (v < corte) estadoPacks.delete(k);
+  }
 
   // Protocolo de exceção (janelas, provisórias e retentando): tentativas++ ⇒ retentando;
   // ≥ limite ⇒ quarentena. Devolve 'quarentena' | 'retentando' | 'nao_gravada'. Se a conexão
@@ -277,14 +343,36 @@ async function processarConta(contaId, deps = {}) {
       let falhou = false;
       let parar = false;
       for (const o of janela.orders) pedidoDeps.envio.conhecidos.set(String(o.id), o);
+      const gravados = evidenciaLigada ? new Map() : await carregarEstadoJanela(db, ctx.clienteContaId, janela.orders.map((o) => String(o.id)));
+      // Índice da base ATUAL (cache do ciclo, o mesmo que processarPedido usa): o atalho exige custo/imposto inalterados.
+      const indiceCusto = gravados.size ? await carregarIndiceCusto(ctx.baseId, db, pedidoDeps.cacheCusto) : null;
+      // Envio compartilhado SEM pack_id (irmãos = pedidos conhecidos com o mesmo shipment): mesmo tratamento de pack.
+      const porShipment = new Map();
+      for (const o of janela.orders) { const sid = o.shipping && o.shipping.id != null ? String(o.shipping.id) : null; if (sid) porShipment.set(sid, (porShipment.get(sid) || 0) + 1); }
+      const emGrupo = (o) => o.pack_id != null || (o.shipping && o.shipping.id != null && porShipment.get(String(o.shipping.id)) > 1);
       for (const order of janela.orders) {
         const id = String(order.id);
         if (excecoes.quarentena.has(id)) continue; // quarentena: não reprocessa nem conta
+        const chavePack = emGrupo(order) ? `${contaId}:${id}` : null;
+        const packVerificadoMs = chavePack && estadoPacks ? (estadoPacks.get(chavePack) ?? null) : null;
+        if (inalteradoNaJanela(order, gravados.get(id), excecoes, indiceCusto, { emGrupo: !!chavePack, packVerificadoMs, agoraMs: Date.now(), packVerificacaoMs: cfg.packVerificacaoMs })) {
+          // Mesmo significado do 'pulado' de processarPedido (estável + mesma date + nada a gravar), agora sem chamada ao ML.
+          vistos.add(id);
+          resumo.inalterados += 1;
+          contar(resumo, { resultado: "pulado", estado: gravados.get(id).estado });
+          continue;
+        }
         if (esgotou()) { erroConta = "SENTINEL_CICLO_ORCAMENTO: SENTINEL_CICLO_MAX_MS esgotado no meio da janela."; parar = true; break; }
         const r = await processarPedido(ctx, order, pedidoDeps);
         vistos.add(id);
         if (escopo.tokenIndisponivel) {
           erroConta = `SENTINEL_TOKEN_INDISPONIVEL: ${escopo.motivoToken}`;
+          parar = true;
+          break;
+        }
+        if (escopo.limite429) {
+          // 429: nada deste pedido conta como tentativa (não é falha DELE); a janela não fecha e o checkpoint não avança.
+          erroConta = "SENTINEL_LIMITE_429: Mercado Livre respondeu 429; polling em pausa global.";
           parar = true;
           break;
         }
@@ -306,6 +394,7 @@ async function processarConta(contaId, deps = {}) {
           continue;
         }
         contar(resumo, r);
+        if (chavePack && estadoPacks && ESTADOS_ESTAVEIS.has(r.estado)) estadoPacks.set(chavePack, Date.now());
         await tratarSucesso(id);
       }
       if (parar) break;
@@ -324,6 +413,8 @@ async function processarConta(contaId, deps = {}) {
     if (err && err.code === "SENTINEL_LOCK_PERDIDO") throw err;
     if (err && err.code === "SENTINEL_TOKEN_INDISPONIVEL") {
       erroConta = `SENTINEL_TOKEN_INDISPONIVEL: ${err.message}`; // tratado: avança só janelas completas
+    } else if (err && err.code === "SENTINEL_LIMITE_429") {
+      erroConta = `SENTINEL_LIMITE_429: ${err.message}`; // tratado: avança só janelas completas; o ciclo pausa
     } else if (err && err.code === "SENTINEL_ORCAMENTO_CHAMADAS") {
       erroConta = `SENTINEL_ORCAMENTO_CHAMADAS: ${err.message}`;
     } else {
@@ -351,10 +442,10 @@ async function processarConta(contaId, deps = {}) {
         r = await processarPedido(ctx, order, { ...pedidoDeps, forcar });
       } catch (err) {
         if (err && err.code === "SENTINEL_LOCK_PERDIDO") throw err;
-        if (escopo.tokenIndisponivel || (err && (err.code === "SENTINEL_TOKEN_INDISPONIVEL" || err.code === "SENTINEL_ORCAMENTO_CHAMADAS"))) { st.interrompido = true; return st; }
+        if (escopo.tokenIndisponivel || escopo.limite429 || (err && (err.code === "SENTINEL_TOKEN_INDISPONIVEL" || err.code === "SENTINEL_ORCAMENTO_CHAMADAS" || err.code === "SENTINEL_LIMITE_429"))) { st.interrompido = true; return st; }
         r = { resultado: "erro", erro: `${err.code ? `${err.code}: ` : ""}${err.message}`, codigo: err.code || null };
       }
-      if (escopo.tokenIndisponivel || escopo.orcamentoEsgotado) { if (r.resultado !== "erro") contar(resumo, r); st.interrompido = true; return st; }
+      if (escopo.tokenIndisponivel || escopo.orcamentoEsgotado || escopo.limite429) { if (r.resultado !== "erro") contar(resumo, r); st.interrompido = true; return st; }
       if (r.resultado === "erro") {
         contarErro(resumo, r);
         await tratarErro(id, r.erro);
@@ -414,6 +505,11 @@ async function processarConta(contaId, deps = {}) {
   if (escopo.tokenIndisponivel && !/SENTINEL_TOKEN_INDISPONIVEL/.test(erroConta || "")) {
     erroConta = `SENTINEL_TOKEN_INDISPONIVEL: ${escopo.motivoToken}`;
   }
+  if (escopo.limite429) {
+    resumo.limite429 = true;
+    resumo.retryAfter429 = escopo.retryAfter429;
+    if (!/SENTINEL_LIMITE_429/.test(erroConta || "")) erroConta = "SENTINEL_LIMITE_429: Mercado Livre respondeu 429; polling em pausa global.";
+  }
   if (escopo.orcamentoEsgotado && !erroConta) {
     erroConta = `SENTINEL_ORCAMENTO_CHAMADAS: SENTINEL_MAX_CHAMADAS_POR_CONTA=${cfg.maxChamadasPorConta} esgotado; retoma no próximo ciclo.`;
   }
@@ -449,7 +545,7 @@ async function processarConta(contaId, deps = {}) {
     console.error(`[sentinel] ALERTA SENTINEL_SEM_PROGRESSO conta ${contaId}: ${resumo.cicloSemProgresso} ciclo(s) seguidos sem avançar o checkpoint por orçamento `
       + `(atraso_s=${resumo.atrasoSegundos ?? "n/a"}); aumente SENTINEL_MAX_CHAMADAS_POR_CONTA/SENTINEL_CICLO_MAX_MS ou investigue o volume.`);
   }
-  console.log(`[sentinel] conta ${contaId}: processados=${resumo.processados} quarentena=${resumo.quarentena} retentando=${resumo.retentando} `
+  console.log(`[sentinel] conta ${contaId}: processados=${resumo.processados} inalterados=${resumo.inalterados} quarentena=${resumo.quarentena} retentando=${resumo.retentando} `
     + `atraso_s=${resumo.atrasoSegundos ?? "n/a"} chamadas_ml=${resumo.chamadasMl} checkpoint=${resumo.checkpoint ?? "null"} erro=${resumo.erro ?? "-"}`);
   return resumo;
 }
@@ -505,18 +601,126 @@ async function comLockDoCiclo(fn, { criarClient, chave = LOCK_KEY } = {}) {
   }
 }
 
-// contaIds: opcional (run-once/worker). Sem ele, todas as contas ML ativas.
-// deps.deveParar(): checado ENTRE contas (a conta corrente termina).
+// ── S2: agendamento justo, admissão, orçamento global e pausa 429 ──────────────────────────────────
+const CHAVE_PAUSA_POLLING = "polling_429";
+// /orders é o mesmo recurso (e o mesmo app/IP) da Central LIVE: a pausa dela também segura o polling.
+const CHAVES_PAUSA_POLLING = [CHAVE_PAUSA_POLLING, "live_orders_429"];
+
+// Maior pausa em vigor entre as chaves lidas; null se nenhuma (ou se a tabela não existir).
+async function lerPausaPolling(db, agoraMs) {
+  let r;
+  try {
+    r = await db.query("SELECT chave, pausado_ate FROM sentinel_conciliacao_controle WHERE chave = ANY($1::text[])", [CHAVES_PAUSA_POLLING]);
+  } catch (err) {
+    if (err && err.code === "42P01") return null;
+    throw err;
+  }
+  let pausa = null;
+  for (const row of r.rows) {
+    const ateMs = row.pausado_ate ? new Date(row.pausado_ate).getTime() : null;
+    if (ateMs !== null && ateMs > agoraMs && (!pausa || ateMs > pausa.ateMs)) pausa = { chave: row.chave, ateMs };
+  }
+  return pausa;
+}
+
+// Grava/estende a pausa global do polling (nunca encurta). Sem a tabela ⇒ só log (não quebra o ciclo).
+async function registrarPausaPolling(dbW, { ateMs, agoraMs, motivo }) {
+  await dbW.query(
+    `INSERT INTO sentinel_conciliacao_controle (chave, pausado_ate, ocorrencias, motivo, atualizado_em)
+     VALUES ($1, $2::timestamptz, 1, $3, $4::timestamptz)
+     ON CONFLICT (chave) DO UPDATE SET
+       pausado_ate = GREATEST(COALESCE(sentinel_conciliacao_controle.pausado_ate, EXCLUDED.pausado_ate), EXCLUDED.pausado_ate),
+       ocorrencias = sentinel_conciliacao_controle.ocorrencias + 1, motivo = EXCLUDED.motivo, atualizado_em = EXCLUDED.atualizado_em`,
+    [CHAVE_PAUSA_POLLING, new Date(ateMs).toISOString(), String(motivo || "").slice(0, 300), new Date(agoraMs).toISOString()]
+  ).catch((err) => {
+    if (err && err.code === "42P01") { console.warn("[sentinel] sentinel_conciliacao_controle ausente: pausa 429 do polling só em log."); return; }
+    throw err;
+  });
+}
+
+// PURO. ids elegíveis + Map id → { ultimaExecMs | null } (presença = conta já admitida, com checkpoint).
+// Existentes: quem foi atendido há mais tempo primeiro (NULLS FIRST, id desempata) — adiada continua a mais antiga e
+// abre o próximo ciclo; nenhuma fica esquecida. Novas (sem checkpoint): até novasMax por ciclo e só se admitirNovas.
+function ordenarCiclo(ids, checkpoints, { novasMax = 0, admitirNovas = true, agoraMs = Date.now() } = {}) {
+  const existentes = [];
+  const novas = [];
+  for (const id of ids) (checkpoints.has(id) ? existentes : novas).push(id);
+  const ult = (id) => checkpoints.get(id).ultimaExecMs;
+  existentes.sort((a, b) => {
+    const ua = ult(a); const ub = ult(b);
+    if (ua === null && ub !== null) return -1;
+    if (ub === null && ua !== null) return 1;
+    if (ua !== ub) return ua - ub;
+    return a - b;
+  });
+  novas.sort((a, b) => a - b);
+  const admitidas = admitirNovas ? novas.slice(0, Math.max(0, novasMax)) : [];
+  let maiorEsperaS = null;
+  for (const id of existentes) {
+    const u = ult(id);
+    if (u === null) continue;
+    const s = Math.max(0, Math.round((agoraMs - u) / 1000));
+    if (maiorEsperaS === null || s > maiorEsperaS) maiorEsperaS = s;
+  }
+  return { ordem: [...existentes, ...admitidas], admitidas, aguardandoAdmissao: novas.slice(admitidas.length), maiorEsperaS };
+}
+
+async function planejarCiclo(db, ids, opcoes = {}) {
+  const r = ids.length
+    ? await db.query("SELECT cliente_conta_id, ultima_execucao_em FROM sentinel_checkpoints WHERE cliente_conta_id = ANY($1::int[])", [ids])
+    : { rows: [] };
+  const mapa = new Map(r.rows.map((x) => [Number(x.cliente_conta_id), { ultimaExecMs: x.ultima_execucao_em ? new Date(x.ultima_execucao_em).getTime() : null }]));
+  return ordenarCiclo(ids.map(Number), mapa, opcoes);
+}
+
+// Incidentes: só reavalia a conta se ela gravou algo no ciclo OU se passou o intervalo (Map em memória do worker).
+// Sem o Map (testes/run-once) avalia sempre, como antes.
+function deveAvaliarIncidentes(estado, contaId, resumoConta, { agoraMs, intervaloMs }) {
+  if (!estado) return true;
+  const pr = resumoConta.porResultado || {};
+  if ((pr.gravado || 0) > 0 || (pr.erro || 0) > 0 || resumoConta.quarentena > 0 || resumoConta.retentando > 0) return true;
+  const ultima = estado.get(contaId);
+  return ultima === undefined || agoraMs - ultima >= intervaloMs;
+}
+
+// contaIds: opcional (run-once/worker). Sem ele, todas as contas ML ativas (ordem por id).
+// deps.agendamento ({ admitirNovas }) — worker S2: ordem justa por ultima_execucao_em + admissão de até
+//   SENTINEL_NOVAS_CONTAS_POR_CICLO contas sem checkpoint. Ausente (run-once/testes antigos) = todas, na ordem dada.
+// deps.estadoIncidentes: Map do worker (controle de reavaliação). deps.deveParar(): checado ENTRE contas.
 // deps.dbEscrita: só para teste (injeção de falha); em produção = a conexão do lock.
+// Em TODOS os modos: fatia de tempo por conta (SENTINEL_CONTA_MAX_MS), orçamento global do ciclo
+// (SENTINEL_MAX_CHAMADAS_CICLO), pausa global em 429 (polling_429 / live_orders_429).
 async function executarCiclo({ contaIds = null, ...deps } = {}) {
   const db = exigirDb(deps.db);
   const cfg = { ...configWorker(), ...(deps.config || {}) };
   const inicio = Date.now();
   const deadlineMs = inicio + cfg.cicloMaxMs;
+  const relogio = () => deps.nowMs ?? Date.now();
   const contas = [];
+  const info = { elegiveis: 0, admitidas: [], aguardandoAdmissao: [], adiadas: [], maiorEsperaS: null, pausa: null, chamadas: 0 };
   let abortado = null;
   const lock = await comLockDoCiclo(async ({ verificar, dbEscrita }) => {
-    const ids = contaIds || await listarContasMeli(db);
+    const dbW = deps.dbEscrita || dbEscrita;
+    const ids = (contaIds || await listarContasMeli(db)).map(Number);
+    info.elegiveis = ids.length;
+    // Pausa global em vigor (429 recente do polling ou da Central LIVE): pula o ciclo sem chamar o ML.
+    const pausa = await lerPausaPolling(db, Date.now());
+    if (pausa) {
+      info.pausa = { chave: pausa.chave, ate: new Date(pausa.ateMs).toISOString() };
+      info.adiadas = ids;
+      console.warn(`[sentinel] ciclo em PAUSA 429 (${pausa.chave}) até ${info.pausa.ate}: nenhuma conta atendida.`);
+      return contas;
+    }
+    let ordem = ids;
+    if (deps.agendamento) {
+      const plano = await planejarCiclo(db, ids, {
+        novasMax: cfg.novasContasPorCiclo, admitirNovas: deps.agendamento.admitirNovas !== false, agoraMs: relogio(),
+      });
+      ordem = plano.ordem;
+      info.admitidas = plano.admitidas;
+      info.aguardandoAdmissao = plano.aguardandoAdmissao;
+      info.maiorEsperaS = plano.maiorEsperaS;
+    }
     const cacheCusto = new Map(); // índice de custo por baseId, só neste ciclo
     // Incidentes (V0-b): só se as tabelas existirem e não for desligado. Falha na
     // avaliação nunca derruba a coleta (fica em resumo.incidentesErro).
@@ -524,20 +728,38 @@ async function executarCiclo({ contaIds = null, ...deps } = {}) {
       && process.env.SENTINEL_INCIDENTES_ENABLED !== "0"
       && await incidentesDisponiveis(db).catch(() => false);
     try {
-      for (const id of ids) {
+      for (const id of ordem) {
         if (deps.deveParar && deps.deveParar()) { console.log("[sentinel] parada solicitada: ciclo encerrado entre contas."); break; }
         if (Date.now() > deadlineMs) { console.warn("[sentinel] SENTINEL_CICLO_MAX_MS esgotado: contas restantes ficam para o próximo ciclo."); break; }
+        const restante = cfg.maxChamadasCiclo - info.chamadas;
+        if (restante <= 0) { console.warn(`[sentinel] SENTINEL_MAX_CHAMADAS_CICLO=${cfg.maxChamadasCiclo} esgotado: contas restantes ficam para o próximo ciclo.`); break; }
         await verificar();
-        const resumoConta = await processarConta(id, { ...deps, db, dbEscrita: deps.dbEscrita || dbEscrita, cacheCusto, verificarLock: verificar, deadlineMs });
-        if (avaliarIncidentes) {
+        const prazoConta = Math.min(deadlineMs, Date.now() + cfg.contaMaxMs);
+        const resumoConta = await processarConta(id, {
+          ...deps, db, dbEscrita: dbW, cacheCusto, verificarLock: verificar, deadlineMs: prazoConta, maxChamadasConta: restante,
+        });
+        info.chamadas += resumoConta.chamadasMl || 0;
+        if (avaliarIncidentes && deveAvaliarIncidentes(deps.estadoIncidentes, id, resumoConta, { agoraMs: relogio(), intervaloMs: cfg.incidentesIntervaloMs })) {
           try {
             resumoConta.incidentes = await avaliarIncidentesConta(db, id, { agora: deps.nowMs ?? Date.now() });
+            if (deps.estadoIncidentes) deps.estadoIncidentes.set(id, relogio());
           } catch (err) {
             resumoConta.incidentesErro = String(err?.message || err).slice(0, 300);
             console.error(`[sentinel] conta ${id}: avaliação de incidentes falhou (coleta mantida): ${resumoConta.incidentesErro}`);
           }
         }
         contas.push(resumoConta);
+        if (resumoConta.limite429) {
+          // 429 = limite do app/IP, não da conta: pausa GLOBAL (≥ SENTINEL_POLLING_PAUSA_429_MIN ou o Retry-After) e encerra.
+          const agoraMs = Date.now();
+          const retryMs = Number.isFinite(resumoConta.retryAfter429) && resumoConta.retryAfter429 > 0 ? resumoConta.retryAfter429 * 1000 : 0;
+          const ateMs = agoraMs + Math.max(cfg.pausa429Ms, retryMs);
+          await verificar();
+          await registrarPausaPolling(dbW, { ateMs, agoraMs, motivo: `sentinel_polling: 429 na conta ${id}` });
+          info.pausa = { chave: CHAVE_PAUSA_POLLING, ate: new Date(ateMs).toISOString(), conta: id };
+          console.warn(`[sentinel] 429 na conta ${id}: polling em PAUSA global até ${info.pausa.ate}; contas restantes adiadas.`);
+          break;
+        }
       }
     } catch (err) {
       if (err && err.code === "SENTINEL_LOCK_PERDIDO") {
@@ -547,6 +769,8 @@ async function executarCiclo({ contaIds = null, ...deps } = {}) {
         throw err;
       }
     }
+    const atendidas = new Set(contas.map((c) => c.contaId));
+    info.adiadas = ordem.filter((id) => !atendidas.has(id));
     return contas;
   }, { criarClient: deps.criarClient });
   if (lock.pulado) {
@@ -554,8 +778,15 @@ async function executarCiclo({ contaIds = null, ...deps } = {}) {
     return { pulado: true, contas: [] };
   }
   const total = contas.reduce((s, c) => s + c.processados, 0);
-  console.log(`[sentinel] ciclo ${abortado ? "abortado" : "concluído"}: ${contas.length} conta(s), ${total} pedido(s), ${Date.now() - inicio}ms`);
-  return { pulado: false, abortado, contas };
+  const inalterados = contas.reduce((s, c) => s + (c.inalterados || 0), 0);
+  console.log(`[sentinel] ciclo ${abortado ? "abortado" : info.pausa && !contas.length ? "em pausa 429" : "concluído"}: ${contas.length} conta(s), ${total} pedido(s), `
+    + `inalterados=${inalterados} chamadas_ml=${info.chamadas} adiadas=${info.adiadas.length} admitidas=${info.admitidas.length} `
+    + `aguardando_admissao=${info.aguardandoAdmissao.length} ${Date.now() - inicio}ms`);
+  return {
+    pulado: false, abortado, contas,
+    elegiveis: info.elegiveis, admitidas: info.admitidas, aguardandoAdmissao: info.aguardandoAdmissao, adiadas: info.adiadas,
+    maiorEsperaS: info.maiorEsperaS, chamadas: info.chamadas, inalterados, pausa: info.pausa,
+  };
 }
 
 module.exports = {
@@ -566,4 +797,14 @@ module.exports = {
   listarContasMeli,
   resolverContaPadrao,
   LOCK_KEY,
+  // S2
+  ordenarCiclo,
+  planejarCiclo,
+  inalteradoNaJanela,
+  carregarEstadoJanela,
+  deveAvaliarIncidentes,
+  lerPausaPolling,
+  registrarPausaPolling,
+  CHAVE_PAUSA_POLLING,
+  CHAVES_PAUSA_POLLING,
 };

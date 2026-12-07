@@ -20,9 +20,12 @@ function criarErro(code, mensagem, extra = {}) {
   return err;
 }
 
-// escopo: { chamadas, maxChamadas, tokenIndisponivel, motivoToken, orcamentoEsgotado }
-function criarEscopoMl({ maxChamadas = Infinity } = {}) {
-  return { chamadas: 0, maxChamadas, tokenIndisponivel: false, motivoToken: null, orcamentoEsgotado: false };
+// escopo: { chamadas, maxChamadas, tokenIndisponivel, motivoToken, orcamentoEsgotado, limite429, retryAfter429 }
+// limite429 (S2): o ML respondeu 429 nesta conta ⇒ nenhuma nova chamada no escopo (sem retry em rajada); o ciclo
+// registra a pausa GLOBAL do polling e as contas restantes ficam para depois. OPT-IN (parar429: true — só o polling):
+// o coletor do Billing trata o 429 pela resposta (pausa billing_429 com backoff próprio) e continua recebendo-a intacta.
+function criarEscopoMl({ maxChamadas = Infinity, parar429 = false } = {}) {
+  return { chamadas: 0, maxChamadas, tokenIndisponivel: false, motivoToken: null, orcamentoEsgotado: false, parar429, limite429: false, retryAfter429: null };
 }
 
 // base: mlFetch-compatível (injetável em teste). modoFrete: não lança em token.
@@ -34,6 +37,11 @@ function criarMlFetchSentinel({ base = mlFetch, escopo = criarEscopoMl(), modoFr
     if (escopo.tokenIndisponivel) {
       if (modoFrete) return { ok: false, status: 401, data: null, retryAfter: null };
       throw criarErro("SENTINEL_TOKEN_INDISPONIVEL", escopo.motivoToken || "Token Mercado Livre indisponível.");
+    }
+    if (escopo.limite429) {
+      // 429 já visto: frete devolve status 0 (não retentável ⇒ "ausente", pedido provisório — honesto, como no orçamento)
+      if (modoFrete) return { ok: false, status: 0, data: null, retryAfter: null };
+      throw criarErro("SENTINEL_LIMITE_429", "Mercado Livre respondeu 429 nesta conta; nenhuma nova chamada neste ciclo.");
     }
     if (escopo.chamadas >= escopo.maxChamadas) {
       escopo.orcamentoEsgotado = true;
@@ -54,6 +62,12 @@ function criarMlFetchSentinel({ base = mlFetch, escopo = criarEscopoMl(), modoFr
         throw criarErro("SENTINEL_TOKEN_INDISPONIVEL", escopo.motivoToken);
       }
       throw err;
+    }
+    if (resp && resp.status === 429 && escopo.parar429) {
+      escopo.limite429 = true;
+      escopo.retryAfter429 = Number.isFinite(Number(resp.retryAfter)) ? Number(resp.retryAfter) : null;
+      if (modoFrete) return { ok: false, status: 0, data: null, retryAfter: null };
+      throw criarErro("SENTINEL_LIMITE_429", "Mercado Livre respondeu 429 (limite de requisições); o ciclo pausa o polling.");
     }
     if (resp && resp.status === 401) {
       escopo.tokenIndisponivel = true;

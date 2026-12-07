@@ -7,7 +7,11 @@
 //
 //   POLLING de pedidos (comportamento de sempre; lock vf:sentinel:polling, pool próprio, logs atuais intactos)
 //     SENTINEL_WORKER_ENABLED        ausente/≠true ⇒ polling OFF
-//     SENTINEL_CONTAS_ALLOWLIST      ids de cliente_contas separados por vírgula (ex.: "41"). Vazia ⇒ polling OFF.
+//     SENTINEL_CONTAS_ALLOWLIST      ids de cliente_contas separados por vírgula (ex.: "41"), ou "*" = todas as contas ML
+//                                    monitoráveis (ativa + seller + cliente ativo). Vazia ⇒ polling OFF.
+//     SENTINEL_CONTAS_BLOQUEADAS     ids nunca processados (vale para "*" e para a lista)
+//     SENTINEL_NOVAS_CONTAS_POR_CICLO / SENTINEL_CONTA_MAX_MS / SENTINEL_MAX_CHAMADAS_CICLO / SENTINEL_POLLING_PAUSA_429_MIN /
+//     SENTINEL_INCIDENTES_INTERVALO_MS — agendamento justo S2 (ver sentinelPollingWorker)
 //     SENTINEL_DB_POOL_MAX           pool PRÓPRIO do polling (padrão 2)
 //     SENTINEL_STATEMENT_TIMEOUT_MS  statement_timeout das queries (padrão 30000)
 //     SENTINEL_POLL_INTERVAL_MS / SENTINEL_OVERLAP_MS / SENTINEL_CICLO_MAX_MS /
@@ -34,7 +38,7 @@
 const { Pool } = require("pg");
 const { configConexao, lerMsPositivo, protegerConexoesDoPool } = require("../config/databaseConexao");
 const { verificarSentinelSchema } = require("../services/sentinel/sentinelSchema");
-const { executarCiclo, configWorker } = require("../services/sentinel/sentinelPollingWorker");
+const { executarCiclo, configWorker, listarContasMeli } = require("../services/sentinel/sentinelPollingWorker");
 const agendaBilling = require("../services/sentinel/sentinelAgendaBilling");
 
 const FLAGS_ON = new Set(["true", "1", "on", "yes"]);
@@ -70,6 +74,24 @@ function lerAllowlist(env = process.env) {
     .map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
 }
 
+// S2 — seleção do polling: "*" = todas as contas ML monitoráveis (ativa + seller + cliente ativo), menos
+// SENTINEL_CONTAS_BLOQUEADAS; lista = só aquelas (como sempre); vazia = polling OFF.
+function lerIdsLista(texto) {
+  return [...new Set(String(texto || "")
+    .split(",").map((x) => x.trim()).filter(Boolean)
+    .map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0))];
+}
+function lerSelecao(env = process.env) {
+  const bruto = String(env.SENTINEL_CONTAS_ALLOWLIST || "").trim();
+  const bloqueadas = lerIdsLista(env.SENTINEL_CONTAS_BLOQUEADAS);
+  if (bruto === "*") return { todas: true, ids: [], bloqueadas };
+  return { todas: false, ids: lerIdsLista(bruto).filter((id) => !bloqueadas.includes(id)), bloqueadas };
+}
+function selecaoVazia(sel) { return !sel.todas && !sel.ids.length; }
+function descreverSelecao(sel) {
+  return sel.todas ? `* (todas as elegíveis${sel.bloqueadas.length ? `, exceto ${sel.bloqueadas.join(",")}` : ""})` : sel.ids.join(",");
+}
+
 function criarPoolSentinel(env = process.env) {
   const pool = new Pool({
     ...configConexao(),
@@ -94,8 +116,12 @@ function criarPoolConciliacao(env = process.env, cfg = agendaBilling.configAgend
 }
 
 // Só as contas da allowlist que existem como conta ML ativa. Fora da allowlist
-// nunca é processada, mesmo que esteja ativa.
+// nunca é processada, mesmo que esteja ativa. Aceita a seleção S2 ({ todas, ids, bloqueadas }).
 async function selecionarContas(db, allowlist) {
+  if (allowlist && !Array.isArray(allowlist)) {
+    if (allowlist.todas) return listarContasMeli(db, { bloqueadas: allowlist.bloqueadas || [] });
+    allowlist = allowlist.ids || [];
+  }
   if (!allowlist.length) return [];
   const r = await db.query(
     `SELECT id FROM cliente_contas
@@ -114,25 +140,50 @@ async function executarTick({ db, allowlist, deveParar, executar = executarCiclo
     console.log("[sentinel-worker] nenhuma conta da allowlist elegível (ativa/ML/seller) — nada a processar.");
     return { pulado: false, contas: [], semContas: true };
   }
-  return executar({ contaIds, db, deveParar, ...deps });
+  const r = await executar({ contaIds, db, deveParar, ...deps });
+  return r && typeof r === "object" ? { ...r, contasResolvidas: contaIds } : r;
+}
+
+// Saúde do ciclo anterior ⇒ libera a admissão de contas novas (expansão automática condicionada à saúde).
+// Sem ciclo anterior (boot) = liberada, mas ainda limitada a SENTINEL_NOVAS_CONTAS_POR_CICLO.
+function admissaoLiberada(resumo, cfg) {
+  if (!resumo) return true;
+  if (resumo.resultado !== "concluido") return false;
+  if (resumo.pausa429Ate) return false;
+  if (Array.isArray(resumo.adiadas) && resumo.adiadas.length) return false;
+  if (resumo.contas.some((c) => c.erro && /LIMITE_429|CICLO_ORCAMENTO|ORCAMENTO_CHAMADAS/.test(c.erro))) return false;
+  return resumo.duracaoMs < 0.8 * cfg.cicloMaxMs;
 }
 
 // Resultado de um tick de polling → resumo compacto (linha [sentinel-op] e heartbeat). Sem pedidos, sem payload.
 function resumirCicloPolling({ r, erro, execucao, inicioMs, duracaoMs }) {
   const contas = (r && Array.isArray(r.contas) ? r.contas : []).map((c) => ({
-    id: c.contaId, pedidos: c.processados ?? 0, chamadas: c.chamadasMl ?? 0,
+    id: c.contaId, pedidos: c.processados ?? 0, inalterados: c.inalterados ?? 0, chamadas: c.chamadasMl ?? 0,
     gravados: (c.porResultado && c.porResultado.gravado) || 0, atrasoS: c.atrasoSegundos ?? null,
     parada: null, erro: c.erro ? agendaBilling.codigoErro(c.erro) : null,
   }));
   const resultado = erro || !r ? "erro" : r.semContas ? "sem_contas" : r.pulado ? "pulado" : r.abortado ? "abortado" : "concluido";
+  const pausaSemAtendimento = !!(r && r.pausa && !contas.length && !r.pulado && !r.abortado && !r.semContas);
+  const resultadoFinal = resultado === "concluido" && pausaSemAtendimento ? "pausa_429" : resultado;
+  const lista = (v) => (Array.isArray(v) ? v : null);
   return {
     tarefa: "polling", execucao, inicio: new Date(inicioMs).toISOString(), duracaoMs,
     chamadas: contas.reduce((s, c) => s + c.chamadas, 0),
     pedidos: contas.reduce((s, c) => s + c.pedidos, 0),
     gravados: contas.reduce((s, c) => s + c.gravados, 0),
-    resultado,
+    resultado: resultadoFinal,
     erro: erro ? agendaBilling.codigoErro(`${erro.code || "ERRO"}`) : (r && r.abortado ? "SENTINEL_LOCK_PERDIDO" : null),
     contas,
+    // S2 — agendamento justo (aditivo): quem foi atendido, adiado, admitido e quem espera admissão
+    elegiveis: r && Number.isInteger(r.elegiveis) ? r.elegiveis : null,
+    atendidas: contas.length,
+    adiadas: lista(r && r.adiadas),
+    admitidas: lista(r && r.admitidas),
+    aguardandoAdmissao: r && Array.isArray(r.aguardandoAdmissao) ? r.aguardandoAdmissao.length : null,
+    maiorEsperaS: r && Number.isFinite(r.maiorEsperaS) ? r.maiorEsperaS : null,
+    inalterados: contas.reduce((s, c) => s + (c.inalterados || 0), 0),
+    pausa429Ate: r && r.pausa ? r.pausa.ate : null,
+    contasResolvidas: r && Array.isArray(r.contasResolvidas) ? r.contasResolvidas : null,
   };
 }
 
@@ -144,13 +195,14 @@ async function iniciar({
 } = {}) {
   const aviso = typeof logger.warn === "function" ? logger.warn.bind(logger) : logger.log.bind(logger);
   const pollingFlag = workerHabilitado(env);
-  const allowlist = lerAllowlist(env);
+  const selecao = lerSelecao(env);
+  const allowlist = selecao.ids; // lista explícita (vazia quando `*`)
   const bcfg = agendaBilling.configAgenda(env);
-  const billingAtivo = bcfg.habilitado && bcfg.contas.length > 0;
-  if (bcfg.habilitado && !bcfg.contas.length) {
+  const billingAtivo = bcfg.habilitado && (bcfg.todas || bcfg.contas.length > 0);
+  if (bcfg.habilitado && !bcfg.todas && !bcfg.contas.length) {
     logger.log("[sentinel-worker] SENTINEL_CONCILIACAO_AGENDADA_ENABLED=true mas SENTINEL_CONCILIACAO_CONTAS vazia — Billing agendado OFF.");
   }
-  const pollingConfigurado = pollingFlag && allowlist.length > 0;
+  const pollingConfigurado = pollingFlag && !selecaoVazia(selecao);
   let pollingAtivo = pollingConfigurado;
   if (!pollingAtivo && !billingAtivo) {
     if (!pollingFlag) {
@@ -161,7 +213,7 @@ async function iniciar({
     return { iniciado: false, motivo: "allowlist_vazia" };
   }
   if (!pollingFlag) logger.log("[sentinel-worker] polling OFF (SENTINEL_WORKER_ENABLED != true) — processo só com o Billing agendado.");
-  else if (!allowlist.length) logger.log("[sentinel-worker] SENTINEL_CONTAS_ALLOWLIST vazia — polling OFF; processo só com o Billing agendado.");
+  else if (selecaoVazia(selecao)) logger.log("[sentinel-worker] SENTINEL_CONTAS_ALLOWLIST vazia — polling OFF; processo só com o Billing agendado.");
 
   const cfg = configWorker(env);
   let db = null;
@@ -196,6 +248,9 @@ async function iniciar({
   let timerBootPolling = null;
   let bootPollingEmCurso = null;
   let cicloEmCurso = null;
+  let ultimoResumo = null; // saúde do ciclo anterior ⇒ admissão de contas novas
+  const estadoIncidentes = new Map(); // conta → última avaliação de incidentes (ms)
+  const estadoPacks = new Map(); // "conta:pedido" de pack → última verificação completa (ms) — atalho do fast path
   let pararEmCurso = null;
   let resolverFim;
   const fim = new Promise((resolve) => { resolverFim = resolve; });
@@ -205,12 +260,16 @@ async function iniciar({
   const estado = {
     polling: {
       // habilitado = configurado (flag + allowlist); falhaBoot ≠ null ⇒ configurado mas NÃO rodando (boot falhou)
-      habilitado: pollingConfigurado, contas: pollingConfigurado ? allowlist : [], intervaloMs: cfg.intervalMs,
+      // contas = ids RESOLVIDOS no último ciclo (com `*`, começa vazio e é preenchido pelo primeiro tick)
+      habilitado: pollingConfigurado, todas: pollingConfigurado && selecao.todas, contas: pollingConfigurado ? allowlist : [], intervaloMs: cfg.intervalMs,
       ultimoCicloEm: null, ultimoCicloMs: null, ultimoCicloPedidos: null, ultimoCicloEstado: null, ultimoCicloErro: null,
       falhasSeguidas: 0, falhaBoot,
+      // S2 — agendamento justo (campos aditivos; null até o primeiro ciclo)
+      elegiveis: null, atendidas: null, adiadas: null, admitidas: null, aguardandoAdmissao: null, maiorEsperaS: null,
+      inalterados: null, pausa429Ate: null, admissaoLiberada: null, totalAdiadas: null,
     },
     billing: {
-      habilitado: billingAtivo, contas: billingAtivo ? bcfg.contas : [], intervaloMs: bcfg.intervaloMs,
+      habilitado: billingAtivo, todas: billingAtivo && !!bcfg.todas, contas: billingAtivo ? bcfg.contas : [], intervaloMs: bcfg.intervaloMs,
       get emExecucao() { return agendador ? agendador.estado.emExecucao : false; },
       get ultimaVerificacaoEm() { return agendador ? agendador.estado.ultimaVerificacaoEm : null; },
     },
@@ -219,10 +278,10 @@ async function iniciar({
   heartbeat.boot();
 
   if (pollingAtivo) {
-    logger.log(`[sentinel-worker] ON — contas ${allowlist.join(",")}, intervalo ${cfg.intervalMs}ms, pool max ${db.options?.max ?? "?"}`);
+    logger.log(`[sentinel-worker] ON — contas ${descreverSelecao(selecao)}, admissão de até ${cfg.novasContasPorCiclo} conta(s) nova(s)/ciclo, intervalo ${cfg.intervalMs}ms, pool max ${db.options?.max ?? "?"}`);
   }
   if (billingAtivo) {
-    logger.log(`[sentinel-worker] Billing agendado ON — contas ${bcfg.contas.join(",")}, intervalo ${bcfg.intervaloMs}ms, `
+    logger.log(`[sentinel-worker] Billing agendado ON — contas ${bcfg.todas ? "* (elegíveis já monitoradas)" : bcfg.contas.join(",")}, intervalo ${bcfg.intervaloMs}ms, `
       + `pool max ${dbBilling.options?.max ?? "?"} (+1 do lock), adiar até ${bcfg.adiarMaxMs}ms`);
   }
 
@@ -232,13 +291,21 @@ async function iniciar({
     p.ultimoCicloMs = resumo.duracaoMs;
     p.ultimoCicloPedidos = resumo.pedidos;
     p.ultimoCicloEstado = resumo.resultado;
+    if (resumo.contasResolvidas) p.contas = resumo.contasResolvidas;
+    for (const k of ["elegiveis", "atendidas", "admitidas", "aguardandoAdmissao", "maiorEsperaS", "inalterados", "pausa429Ate"]) {
+      if (resumo[k] !== undefined) p[k] = resumo[k];
+    }
+    // heartbeat ≤ 4000 caracteres: a lista de adiadas vai cortada (as 30 primeiras = as próximas a atender) + o total
+    p.adiadas = Array.isArray(resumo.adiadas) ? resumo.adiadas.slice(0, 30) : null;
+    p.totalAdiadas = Array.isArray(resumo.adiadas) ? resumo.adiadas.length : null;
     const erroConta = resumo.contas.find((c) => c.erro);
     p.ultimoCicloErro = resumo.erro || (erroConta ? `conta ${erroConta.id}: ${erroConta.erro}` : null);
     // ciclos SEGUIDOS com erro (do ciclo ou de alguma conta); um ciclo limpo zera. pulado/sem_contas não mexem.
     if (resumo.resultado === "erro" || resumo.resultado === "abortado" || erroConta) p.falhasSeguidas += 1;
     else if (resumo.resultado === "concluido") p.falhasSeguidas = 0;
     // warn quando há problema: o filtro por nível do Render precisa achar os erros (hoje só aparecem como info)
-    const linha = `[sentinel-op] ${JSON.stringify(resumo)}`;
+    const { contasResolvidas: _ids, ...paraLog } = resumo; // ids resolvidos vão para o heartbeat, não para a linha
+    const linha = `[sentinel-op] ${JSON.stringify(paraLog)}`;
     if (resumo.resultado !== "concluido" || erroConta) aviso(linha); else logger.log(linha);
     heartbeat.gravar();
   };
@@ -254,7 +321,12 @@ async function iniciar({
     let erro = null;
     cicloEmCurso = (async () => {
       try {
-        r = await executarTick({ db, allowlist, deveParar: () => parando, executar, ...(depsPolling || {}) });
+        // Admissão de contas novas só depois de um ciclo saudável (o 1º após o boot conta como saudável, ainda limitado).
+        estado.polling.admissaoLiberada = admissaoLiberada(ultimoResumo, cfg);
+        r = await executarTick({
+          db, allowlist: selecao, deveParar: () => parando, executar,
+          agendamento: { admitirNovas: estado.polling.admissaoLiberada }, estadoIncidentes, estadoPacks, ...(depsPolling || {}),
+        });
       } catch (err) {
         erro = err;
         logger.error(`[sentinel-worker] ciclo falhou: ${err.message}`);
@@ -263,7 +335,8 @@ async function iniciar({
     await cicloEmCurso;
     cicloEmCurso = null;
     try {
-      registrarCicloPolling(resumirCicloPolling({ r, erro, execucao: `p-${inicioMs}`, inicioMs, duracaoMs: agora() - inicioMs }));
+      ultimoResumo = resumirCicloPolling({ r, erro, execucao: `p-${inicioMs}`, inicioMs, duracaoMs: agora() - inicioMs });
+      registrarCicloPolling(ultimoResumo);
     } catch (_) { /* observabilidade nunca derruba o polling */ }
     agendar(cfg.intervalMs);
   };
@@ -280,7 +353,7 @@ async function iniciar({
           db = novo;
           pollingAtivo = true;
           estado.polling.falhaBoot = null;
-          logger.log(`[sentinel-worker] polling iniciado após falha de boot — contas ${allowlist.join(",")}, intervalo ${cfg.intervalMs}ms`);
+          logger.log(`[sentinel-worker] polling iniciado após falha de boot — contas ${descreverSelecao(selecao)}, intervalo ${cfg.intervalMs}ms`);
           heartbeat.gravar();
           agendar(0);
         } catch (err) {
@@ -430,6 +503,6 @@ if (require.main === module) {
 
 module.exports = {
   comTeto,
-  workerHabilitado, lerAllowlist, criarPoolSentinel, criarPoolConciliacao, selecionarContas, executarTick,
+  workerHabilitado, lerAllowlist, lerSelecao, admissaoLiberada, criarPoolSentinel, criarPoolConciliacao, selecionarContas, executarTick,
   resumirCicloPolling, iniciar, ficarOcioso, rodandoNoRender, main,
 };

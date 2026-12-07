@@ -147,6 +147,19 @@ async function contasAtivasMeli(db, contaIds) {
   return r.rows.map((x) => Number(x.id));
 }
 
+// S2 — SENTINEL_CONCILIACAO_CONTAS=*: contas elegíveis (mesma regra do polling `*`: ativa + seller + cliente ativo)
+// que JÁ têm checkpoint do polling, ou seja, já monitoradas. Resolvida a cada execução; menos as bloqueadas.
+async function contasMonitoradasMeli(db, { bloqueadas = [] } = {}) {
+  const r = await db.query(
+    `SELECT cc.id FROM cliente_contas cc
+       JOIN clientes c ON c.id = cc.cliente_id
+       JOIN sentinel_checkpoints sc ON sc.cliente_conta_id = cc.id
+      WHERE cc.ativo = true AND cc.marketplace = 'meli' AND cc.external_account_id IS NOT NULL
+        AND c.ativo IS NOT FALSE AND NOT (cc.id = ANY($1::int[]))
+      ORDER BY cc.id`, [bloqueadas]);
+  return r.rows.map((x) => Number(x.id));
+}
+
 const UPSERT_SQL = `/* sentinel:CONCILIACAO_UPSERT */
   INSERT INTO sentinel_conciliacao_comissao (
     cliente_conta_id, pedido_id, estado, motivos, contrato_versao, evidencia_versao, fonte, rebate_incorporado,
@@ -237,6 +250,7 @@ module.exports = {
   FALHA_SQL,
   selecionarCandidatos,
   contasAtivasMeli,
+  contasMonitoradasMeli,
   gravarConciliacao,
   registrarFalha,
   lerPausa,
