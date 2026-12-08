@@ -203,11 +203,21 @@ explícita.
 
 - Um GET de função que não começa com `get_`/`search_` precisa da lista exata: o gateway não
   presume que todo GET é inofensivo.
-- Configuração atual: módulos `shop,order,payment,logistics,product,returns,shop_flash_sale`,
-  `SHOPEE_POST_MODULES` vazio, e na lista exata só os 6 POSTs do ShopFlashSale usados pela tela
-  (PR #467).
-- **Para liberar um endpoint de escrita novo**, acrescentá-lo à lista exata via PR e revisão. Ele
-  não é liberado por módulo.
+- Configuração atual: módulos `shop,order,payment,logistics,product,returns,shop_flash_sale`, e
+  `SHOPEE_POST_MODULES=shop_flash_sale` (GET e POST livres nesse módulo). Nos outros módulos, o POST
+  fica bloqueado, exceto as entradas exatas já existentes (auth, refresh, `get_escrow_detail_batch`).
+
+**Como liberar POST para outro módulo:**
+1. Confirmar que o app (Marketing/ERP/Product) tem a permissão do módulo no Open Platform.
+2. Na VPS, editar `POST_MODULES` (e `MODULES`, se o módulo for novo) em
+   `/opt/shopee-gateway/incoming/apply-path-policy.sh`, por exemplo `POST_MODULES="shop_flash_sale,discount"`.
+3. Rodar `sudo bash /opt/shopee-gateway/incoming/apply-path-policy.sh aplicar`. O script faz backup,
+   restart e checa o `/health`; se falhar, restaura sozinho.
+4. Para bloquear uma função específica de um módulo liberado, coloque-a em `SHOPEE_DENIED_PATHS`
+   (variável `DENIED` do script).
+5. Para liberar um POST isolado sem abrir o módulo inteiro, acrescente o path em `EXTRA_PATHS`.
+- Um módulo em `POST_MODULES` precisa estar também em `MODULES`; se não estiver, o gateway não sobe
+  e o script restaura o backup.
 
 **Publicação** (de uma máquina com a chave `venforce_gateway`):
 ```

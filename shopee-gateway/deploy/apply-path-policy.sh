@@ -5,8 +5,8 @@
 #   sudo bash apply-path-policy.sh mostrar     # imprime as linhas de política/paths atuais
 #   sudo bash apply-path-policy.sh reverter <backup>
 #
-# - Preserva todas as entradas já existentes de SHOPEE_ALLOWED_PATHS e só acrescenta as que faltam
-#   (POSTs do ShopFlashSale usados pela tela do PR #467).
+# - Preserva todas as entradas já existentes de SHOPEE_ALLOWED_PATHS (auth, refresh,
+#   get_escrow_detail_batch etc.) e só acrescenta as de EXTRA_PATHS que faltarem.
 # - Grava SHOPEE_PATH_POLICY/SHOPEE_ALLOWED_MODULES/SHOPEE_POST_MODULES/SHOPEE_DENIED_PATHS
 #   substituindo valores anteriores dessas 4 chaves (idempotente).
 # - Não toca em segredo, origem, porta nem em nenhuma outra chave.
@@ -19,16 +19,9 @@ HEALTH="http://127.0.0.1:8787/health"
 
 POLICY="v2"
 MODULES="shop,order,payment,logistics,product,returns,shop_flash_sale"
-POST_MODULES=""
+POST_MODULES="shop_flash_sale"
 DENIED=""
-EXTRA_PATHS=(
-  /api/v2/shop_flash_sale/create_shop_flash_sale
-  /api/v2/shop_flash_sale/add_shop_flash_sale_items
-  /api/v2/shop_flash_sale/update_shop_flash_sale
-  /api/v2/shop_flash_sale/update_shop_flash_sale_items
-  /api/v2/shop_flash_sale/delete_shop_flash_sale
-  /api/v2/shop_flash_sale/delete_shop_flash_sale_items
-)
+EXTRA_PATHS=()  # escrita por path individual: acrescentar aqui (ou via SHOPEE_ALLOWED_PATHS)
 
 health_ok() {
   for _ in $(seq 1 15); do
@@ -62,7 +55,7 @@ case "${1:-}" in
 
     atual="$(grep -E '^SHOPEE_ALLOWED_PATHS=' "${ENV_FILE}" | tail -n1 | cut -d= -f2- || true)"
     novos="${atual}"
-    for p in "${EXTRA_PATHS[@]}"; do
+    for p in ${EXTRA_PATHS[@]+"${EXTRA_PATHS[@]}"}; do
       case ",${novos}," in
         *",${p},"*) ;;
         *) novos="${novos:+${novos},}${p}" ;;
