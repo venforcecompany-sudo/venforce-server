@@ -12,7 +12,7 @@ const https = require("https");
 const dns = require("dns");
 const net = require("net");
 const { gatewayError } = require("./errors");
-const { SAFE_PATH } = require("./config");
+const { SAFE_PATH, isPathAllowed } = require("./config");
 
 const USER_AGENT = "venforce-shopee-gateway/1";
 const ENVELOPE_KEYS = new Set(["method", "path", "query", "body"]);
@@ -135,7 +135,7 @@ function buildForwardTarget(envelope, cfg) {
 
   const path = envelope.path;
   if (typeof path !== "string" || path.length > 256 || !SAFE_PATH.test(path)) throw gatewayError("PATH_NOT_ALLOWED");
-  if (!cfg.allowedPaths.has(path)) throw gatewayError("PATH_NOT_ALLOWED");
+  if (!isPathAllowed(method, path, cfg)) throw gatewayError("PATH_NOT_ALLOWED");
 
   if (method === "GET" && envelope.body !== undefined && envelope.body !== null) throw gatewayError("INVALID_FORMAT");
 

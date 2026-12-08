@@ -1,7 +1,7 @@
 "use strict";
 // Gateway de saída Shopee: um IPv4 previsível entre o Render e a Shopee.
 // Não guarda partner_key/tokens nem regra de negócio — só autentica o Render
-// (HMAC), aplica a allowlist e repassa.
+// (HMAC), aplica a allowlist/política de paths e repassa.
 //
 // Rotas:
 //   GET  /health    sem auth, responde só {"ok":true}
@@ -128,7 +128,7 @@ function createGateway(cfg, { log = defaultLog, now = Date.now } = {}) {
         method: req.method,
         route: ctx.route, // só rotas conhecidas; URL desconhecida não é logada
         upstream_method: ctx.upstreamMethod,
-        upstream_path: ctx.upstreamPath, // só path já aprovado pela allowlist, sem query
+        upstream_path: ctx.upstreamPath, // só path já aprovado (allowlist/política), sem query
         upstream_status: ctx.upstreamStatus,
         status: res.statusCode,
         duration_ms: now() - started,
@@ -183,6 +183,10 @@ if (require.main === module) {
       port: server.address().port,
       shopee_origin_configured: Boolean(cfg.shopeeOrigin),
       allowed_paths: cfg.allowedPaths.size,
+      path_policy: cfg.pathPolicy.mode,
+      allowed_modules: [...cfg.pathPolicy.modules],
+      post_modules: [...cfg.pathPolicy.postModules],
+      denied_paths: cfg.pathPolicy.denied.size,
     });
   });
   const stop = () => server.close(() => process.exit(0));
