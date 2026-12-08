@@ -77,6 +77,11 @@ export const MODULOS = [
   { id: "margem", label: "Margem", rota: "central-margem.html", marketplaces: ["meli"] },
   { id: "diagnosticos", label: "Diagnósticos", rota: "diagnostico-inicial.html" },
   { id: "automacoes", label: "Automações", rota: "automacoes.html", marketplaces: ["meli"] },
+  // Ofertas relâmpago da Shopee (ShopFlashSale) — feature própria, independente do
+  // shopee-admin.html. Módulo de CONTA, como Ads/Automações: a loja vem da sidebar
+  // (vf-context), só operações Shopee. A tela ainda confere o grant LIVE da loja. Só admin
+  // vê o item porque toda rota /shopee/live/flash-sale é requireAdmin na API.
+  { id: "shopee-flash-sale", label: "Relâmpago Shopee", rota: "shopee-flash-sale.html", marketplaces: ["shopee"], papeis: ["admin"] },
 ];
 
 // Espelho da regra do BACKEND do Sentinel (sentinelAcesso.papelPermitido = authorizationService.ehAdmin
@@ -123,10 +128,6 @@ export const GLOBAIS = [
   { id: "relatorios", label: "Relatórios", rota: "relatorios.html" },
   { id: "pessoas", label: "Pessoas", rota: "usuarios.html" },
   { id: "guia", label: "Guia do Vendedor", rota: "guia-vendedor.html" },
-  // Ofertas relâmpago da Shopee (ShopFlashSale) — feature própria, independente do
-  // shopee-admin.html. GLOBAL: escolhe a conta Shopee LIVE na própria tela. Só admin
-  // vê o item porque toda rota /shopee/live/flash-sale é requireAdmin na API.
-  { id: "shopee-flash-sale", label: "Relâmpago Shopee", rota: "shopee-flash-sale.html", papeis: ["admin"] },
 ];
 
 export const ADMIN = [
