@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const http = require("node:http");
 const crypto = require("node:crypto");
 const { createGateway } = require("../src/server");
-const { loadConfig } = require("../src/config");
+const { loadConfig, isPathAllowed } = require("../src/config");
 const { sign, sha256Hex, canonicalString, createNonceCache } = require("../src/auth");
 const { buildRequestOptions, lookupIPv4, buildForwardTarget } = require("../src/forwarder");
 
@@ -496,4 +496,101 @@ test("canonical string documentada", () => {
   const c = canonicalString({ method: "post", path: "/forward", timestamp: 1700000000, nonce: "n".repeat(16), body: Buffer.from("{}") });
   assert.strictEqual(c, `POST\n/forward\n1700000000\n${"n".repeat(16)}\n${sha256Hex(Buffer.from("{}"))}`);
   assert.strictEqual(sha256Hex(Buffer.alloc(0)), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+});
+
+// ── política de paths por módulo (SHOPEE_PATH_POLICY=v2) ──────────────────
+test("política v2: GET por módulo, POST só em módulo de escrita, negado vence, exato preservado", () => {
+  const base = { GATEWAY_SHARED_SECRET: SECRET, SHOPEE_ALLOWED_PATHS: "/api/v2/auth/token/get" };
+  const exact = loadConfig(base);
+  assert.strictEqual(exact.pathPolicy.mode, "exact");
+  assert.strictEqual(isPathAllowed("GET", "/api/v2/order/get_order_list", exact), false, "sem política, nada novo passa");
+  assert.strictEqual(isPathAllowed("POST", "/api/v2/auth/token/get", exact), true);
+
+  const cfg = loadConfig({
+    ...base,
+    SHOPEE_PATH_POLICY: "v2",
+    SHOPEE_ALLOWED_MODULES: "order,payment,shop_flash_sale",
+    SHOPEE_POST_MODULES: "shop_flash_sale",
+    SHOPEE_DENIED_PATHS: "/api/v2/shop_flash_sale/delete_shop_flash_sale",
+  });
+  const ok = (m, p) => isPathAllowed(m, p, cfg);
+  assert.strictEqual(ok("GET", "/api/v2/order/get_order_list"), true);
+  assert.strictEqual(ok("GET", "/api/v2/payment/get_escrow_list"), true);
+  assert.strictEqual(ok("POST", "/api/v2/payment/get_escrow_detail_batch"), false, "POST fora de módulo de escrita");
+  assert.strictEqual(ok("POST", "/api/v2/shop_flash_sale/create_shop_flash_sale"), true);
+  assert.strictEqual(ok("POST", "/api/v2/shop_flash_sale/delete_shop_flash_sale"), false, "negado vence");
+  assert.strictEqual(ok("GET", "/api/v2/product/get_item_list"), false, "módulo não listado");
+  assert.strictEqual(ok("POST", "/api/v2/auth/token/get"), true, "lista exata continua valendo");
+  for (const p of [
+    "/api/v2/order", "/api/v2/order/get/extra", "/api/v1/order/get_order_list", "/api/v2/Order/get_order_list",
+    "/api/v2/order/get-order", "/api/v2//get_order_list", "/api/v2/order/../shop", "/api/v2/order/get_order_list/",
+  ]) assert.strictEqual(ok("GET", p), false, p);
+  assert.strictEqual(ok("PUT", "/api/v2/order/get_order_list"), false);
+  // GET não é presumido inofensivo: função sem nome de leitura precisa da lista exata.
+  assert.strictEqual(ok("GET", "/api/v2/order/cancel_order"), false);
+  assert.strictEqual(ok("GET", "/api/v2/shop_flash_sale/delete_shop_flash_sale_items"), false);
+  assert.strictEqual(ok("GET", "/api/v2/order/search_package_list"), true);
+});
+
+test("política v2: config inválida falha no boot", () => {
+  const base = { GATEWAY_SHARED_SECRET: SECRET };
+  assert.throws(() => loadConfig({ ...base, SHOPEE_PATH_POLICY: "tudo" }));
+  assert.throws(() => loadConfig({ ...base, SHOPEE_PATH_POLICY: "v2" }), /SHOPEE_ALLOWED_MODULES/);
+  assert.throws(() => loadConfig({ ...base, SHOPEE_PATH_POLICY: "v2", SHOPEE_ALLOWED_MODULES: "order,../x" }));
+  assert.throws(() => loadConfig({ ...base, SHOPEE_PATH_POLICY: "v2", SHOPEE_ALLOWED_MODULES: "order", SHOPEE_POST_MODULES: "product" }));
+  assert.throws(() => loadConfig({ ...base, SHOPEE_DENIED_PATHS: "/ok,//evil" }));
+});
+
+test("política v2 ponta a ponta: módulo liberado sai, origem e path não mudam, outro módulo 403", async () => {
+  const upPort = upstream.address().port;
+  const g = createGateway(
+    makeConfig(upPort, { SHOPEE_PATH_POLICY: "v2", SHOPEE_ALLOWED_MODULES: "order" }),
+    { log: () => {} },
+  );
+  const port = await listen(g);
+  const prev = gatewayUrl;
+  gatewayUrl = `http://127.0.0.1:${port}`;
+  try {
+    upstreamSeen = [];
+    upstreamHandler = (req, res) => res.end('{"response":{}}');
+    const r = await call("/forward", { body: { method: "GET", path: "/api/v2/order/get_order_detail", query: { order_sn_list: "A,B" } } });
+    assert.strictEqual(r.status, 200);
+    assert.strictEqual(upstreamSeen.length, 1);
+    assert.strictEqual(new URL(upstreamSeen[0].url, "http://x").pathname, "/api/v2/order/get_order_detail");
+    const bloqueado = await call("/forward", { body: { method: "GET", path: "/api/v2/product/get_item_list" } });
+    assert.strictEqual(bloqueado.status, 403);
+    assert.strictEqual(bloqueado.json.error.code, "PATH_NOT_ALLOWED");
+    const postBloqueado = await call("/forward", { body: { method: "POST", path: "/api/v2/order/cancel_order", body: {} } });
+    assert.strictEqual(postBloqueado.status, 403);
+    assert.strictEqual(upstreamSeen.length, 1);
+  } finally {
+    gatewayUrl = prev;
+    await new Promise((r) => g.close(r));
+  }
+});
+
+test("HMAC cobre método, path, query e corpo da Shopee; access_token da query não vai para o log", async () => {
+  const original = { method: "GET", path: ALLOWED, query: { access_token: "TOKEN-SECRETO-123", shop_id: 1 } };
+  const raw = JSON.stringify(original);
+  for (const adulterado of [
+    { ...original, method: "POST" },
+    { ...original, query: { ...original.query, shop_id: 2 } },
+    { ...original, path: "/api/test/other" },
+    { method: "POST", path: ALLOWED, query: original.query, body: { x: 1 } },
+  ]) {
+    // assinatura válida do envelope ORIGINAL (nonce novo), corpo trocado no envio
+    const h = signedHeaders({ method: "POST", path: "/forward", body: raw });
+    const res = await fetch(`${gatewayUrl}/forward`, { method: "POST", headers: { ...h, "content-type": "application/json" }, body: JSON.stringify(adulterado) });
+    assert.strictEqual(res.status, 401, JSON.stringify(adulterado));
+  }
+  assert.strictEqual(upstreamSeen.length, 0);
+  // controle: a mesma assinatura com o corpo original passa
+  const hOk = signedHeaders({ method: "POST", path: "/forward", body: raw });
+  const controle = await fetch(`${gatewayUrl}/forward`, { method: "POST", headers: { ...hOk, "content-type": "application/json" }, body: raw });
+  assert.strictEqual(controle.status, 200);
+  upstreamSeen = [];
+  const ok = await call("/forward", { body: original });
+  assert.strictEqual(ok.status, 200);
+  assert.ok(upstreamSeen[0].url.includes("TOKEN-SECRETO-123"), "query chega à Shopee");
+  assert.ok(!JSON.stringify(logs).includes("TOKEN-SECRETO-123"), "token não entra no log");
 });

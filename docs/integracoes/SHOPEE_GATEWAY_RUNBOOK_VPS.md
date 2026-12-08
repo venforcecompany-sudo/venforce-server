@@ -188,3 +188,37 @@ existe em plano pago; sem ele, o teste da sua máquina já prova o caminho).
    negativo direto do Render.
 3. Fase C: OAuth / `state` / `token/get` via `shopeeGatewayClient.forward()`,
    só com o contrato oficial em mãos.
+
+## 10. Política de paths por módulo (SHOPEE_PATH_POLICY=v2)
+
+Objetivo: endpoints **de leitura** novos da Shopee passam sem editar a VPS. A escrita continua
+explícita.
+
+| Ordem | Regra |
+|---|---|
+| 1 | `SHOPEE_DENIED_PATHS` bloqueia sempre |
+| 2 | `SHOPEE_ALLOWED_PATHS` (lista exata, GET/POST) continua valendo, inclusive auth/refresh e `get_escrow_detail_batch` (POST) |
+| 3 | GET em `/api/v2/<modulo>/<get_*\|search_*>` com o módulo em `SHOPEE_ALLOWED_MODULES` |
+| 4 | POST por política só nos módulos de `SHOPEE_POST_MODULES` (vazio = nenhum) |
+
+- Um GET de função que não começa com `get_`/`search_` precisa da lista exata: o gateway não
+  presume que todo GET é inofensivo.
+- Configuração atual: módulos `shop,order,payment,logistics,product,returns,shop_flash_sale`,
+  `SHOPEE_POST_MODULES` vazio, e na lista exata só os 6 POSTs do ShopFlashSale usados pela tela
+  (PR #467).
+- **Para liberar um endpoint de escrita novo**, acrescentá-lo à lista exata via PR e revisão. Ele
+  não é liberado por módulo.
+
+**Publicação** (de uma máquina com a chave `venforce_gateway`):
+```
+SHA=<sha da main com a política>; GW=deploy@157.230.128.41
+git archive --format=tar.gz -o /tmp/shopee-gateway-$SHA.tar.gz $SHA shopee-gateway
+git show $SHA:shopee-gateway/deploy/release.sh > /tmp/release.sh
+git show $SHA:shopee-gateway/deploy/apply-path-policy.sh > /tmp/apply-path-policy.sh
+scp -i ~/.ssh/venforce_gateway /tmp/shopee-gateway-$SHA.tar.gz /tmp/release.sh /tmp/apply-path-policy.sh $GW:/opt/shopee-gateway/incoming/
+# 1) código (testes na VPS + /health; volta sozinho se falhar). Sem env nova = comportamento idêntico.
+ssh -i ~/.ssh/venforce_gateway $GW "sudo bash /opt/shopee-gateway/incoming/release.sh deploy $SHA /opt/shopee-gateway/incoming/shopee-gateway-$SHA.tar.gz"
+# 2) política (backup do env + restart + /health; restaura sozinho se falhar)
+ssh -i ~/.ssh/venforce_gateway $GW "sudo bash /opt/shopee-gateway/incoming/apply-path-policy.sh aplicar"
+```
+Rollback: `apply-path-policy.sh reverter <backup>` (env) e/ou `release.sh rollback` (código).
