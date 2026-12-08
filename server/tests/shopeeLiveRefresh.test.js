@@ -160,7 +160,7 @@ const okRefresh = (extra = {}) => ({ status: 200, body: JSON.stringify({ access_
       // Refresh manual: só metadados.
       const ok = await post("/shopee/live/refresh", { clienteContaId: 235 });
       assert.strictEqual(ok.status, 200);
-      assert.deepStrictEqual(Object.keys(ok.json).sort(), ["accessTokenExpiraEm", "clienteContaId", "ok", "refreshedAt", "shopId", "shopeeRequestId"]);
+      assert.deepStrictEqual(Object.keys(ok.json).sort(), ["accessTokenExpiraEm", "app", "clienteContaId", "ok", "refreshedAt", "shopId", "shopeeRequestId"]);
       assert.strictEqual(ok.json.clienteContaId, 235);
       assert.strictEqual(ok.json.shopId, "555");
       assert.strictEqual(refreshes[0].refreshFn, "function");
@@ -265,11 +265,11 @@ const okRefresh = (extra = {}) => ({ status: 200, body: JSON.stringify({ access_
     const [r1, r2] = await Promise.all([w.ciclo(), w.ciclo()]);
     assert.strictEqual(r1, r2, "ciclos concorrentes no processo compartilham a mesma execução");
     assert.deepStrictEqual(chamadas, [101, 102, 103, 104], "falha da loja 101 não impede as demais; um por vez");
-    assert.deepStrictEqual(r1, { candidatos: 4, renovados: 1, pulados: 2, falhas: 1 });
+    assert.deepStrictEqual(r1, { candidatos: 4, renovados: 1, pulados: 2, falhas: 1, porApp: { marketing: { candidatos: 4, renovados: 1, pulados: 2, falhas: 1 } } });
     semSegredo(logs.join("\n"), "logs do worker");
 
     const semConfig = createShopeeRefreshWorker({ env: { SHOPEE_LIVE_REFRESH_WORKER_ENABLED: "true" }, grants: { ...grants, async listarGrantsParaRefresh() { throw new Error("não deveria listar"); } }, logger });
-    assert.deepStrictEqual(await semConfig.ciclo(), { candidatos: 0, renovados: 0, pulados: 0, falhas: 0 }, "sem LIVE/gateway configurado o worker não faz nada");
+    assert.deepStrictEqual(await semConfig.ciclo(), { candidatos: 0, renovados: 0, pulados: 0, falhas: 0, porApp: {} }, "sem LIVE/gateway configurado o worker não faz nada");
     const desligado = createShopeeRefreshWorker({ env: ENV_LIVE, grants, logger });
     assert.strictEqual(desligado.iniciar(), false, "sem a flag não agenda nada");
     console.log("  ✓ worker: opt-in, mínimo 1 min, um grant por vez, falha isolada, sem LIVE configurado não faz nada");
