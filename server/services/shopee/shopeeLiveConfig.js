@@ -6,7 +6,17 @@
 // ser comprovado pela sondagem (scripts/shopeeLiveSignProbe.js). Guardas:
 // só https, só origem, domínio Shopee, e nunca um host de teste/sandbox — assim
 // uma config LIVE não chama TEST (e o TEST já só aceita os hosts de teste).
-const { APPS, TEST_ORIGINS, DEFAULT_TIMEOUT_MS, readRedirectUrl } = require("./shopeeTestConfig");
+const { TEST_ORIGINS, DEFAULT_TIMEOUT_MS, readRedirectUrl } = require("./shopeeTestConfig");
+
+// Apps LIVE da Matriz: cada um é um par Partner ID/Key próprio, com grant,
+// tokens e refresh independentes por loja (shopee_grants é único por
+// conta+ambiente+app). ENV: SHOPEE_LIVE_<APP>_PARTNER_ID / _PARTNER_KEY.
+//   marketing — app original (grants existentes)
+//   erp       — pedidos e pagamentos (fechamento financeiro)
+//   produto   — reservado (Product); só passa a valer com as ENV preenchidas
+// Os nomes seguem o CHECK de shopee_grants.app ('marketing','produto','erp').
+// TEST continua só com os APPS de shopeeTestConfig.
+const LIVE_APPS = Object.freeze(["marketing", "erp", "produto"]);
 const { lerChave } = require("./shopeeTokenCrypto");
 const { readConfig: readGatewayConfig } = require("./shopeeGatewayConfig");
 
@@ -32,7 +42,7 @@ function readLiveOrigin(raw) {
 
 function readLiveConfig(app, env = process.env) {
   const nome = String(app || "").trim().toLowerCase();
-  if (!APPS.includes(nome)) return { app: nome, configured: false, appValido: false };
+  if (!LIVE_APPS.includes(nome)) return { app: nome, configured: false, appValido: false };
 
   const prefix = `SHOPEE_LIVE_${nome.toUpperCase()}`;
   const partnerIdRaw = String(env[`${prefix}_PARTNER_ID`] || "").trim();
@@ -82,4 +92,4 @@ function readLiveConfig(app, env = process.env) {
   return config;
 }
 
-module.exports = { readLiveConfig, readLiveOrigin };
+module.exports = { readLiveConfig, readLiveOrigin, LIVE_APPS };

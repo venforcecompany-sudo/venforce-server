@@ -37,6 +37,11 @@
   <div class="card" id="topo">
     <div class="row">
       <div class="grow" id="topoInfo">Carregando…</div>
+      <label for="appSel"><strong>App:</strong></label>
+      <select id="appSel" aria-label="App Shopee">
+        <option value="marketing">Marketing</option>
+        <option value="erp">ERP (financeiro)</option>
+      </select>
       <button id="btnAtualizar" type="button">Atualizar</button>
     </div>
   </div>
@@ -56,9 +61,9 @@
     <table>
       <thead><tr>
         <th><input type="checkbox" id="chkTodos" aria-label="Selecionar todos"></th>
-        <th>Cliente</th><th>Conta</th><th>Shop ID</th><th>Status</th><th>Token</th><th>Refresh</th><th>Expira</th><th>Último refresh</th><th>Ações</th>
+        <th>Cliente</th><th>Conta</th><th>Shop ID</th><th>Apps</th><th>Status (app)</th><th>Token</th><th>Refresh</th><th>Expira</th><th>Último refresh</th><th>Ações</th>
       </tr></thead>
-      <tbody id="corpo"><tr><td colspan="10">Carregando…</td></tr></tbody>
+      <tbody id="corpo"><tr><td colspan="11">Carregando…</td></tr></tbody>
     </table>
   </div>
 </main>

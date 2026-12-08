@@ -10,7 +10,7 @@
 const { readTestConfig } = require("../services/shopee/shopeeTestConfig");
 const { shopeeOAuthStateStore, DEFAULT_TTL_MS } = require("../services/shopee/shopeeOAuthState");
 const { buildAuthorizationUrl, exchangeCodeForToken, refreshAccessToken, ShopeeAuthError, DIAGNOSTICOS } = require("../services/shopee/shopeeTestAuth");
-const { readLiveConfig } = require("../services/shopee/shopeeLiveConfig");
+const { readLiveConfig, LIVE_APPS } = require("../services/shopee/shopeeLiveConfig");
 const shopeeGrantService = require("../services/shopee/shopeeGrantService");
 const { lerConfigWorker } = require("../services/shopee/shopeeRefreshWorker");
 
@@ -310,9 +310,11 @@ function createShopeeController({
   // GET /shopee/live/contas[?busca=]. Admin. Contas Shopee com o clienteContaId
   // e o estado do grant (sem token).
   async function contasLiveController(req, res) {
+    const app = String((req.query && req.query.app) || "marketing").trim().toLowerCase();
+    if (!LIVE_APPS.includes(app)) return res.status(400).json({ ok: false, erro: "App Shopee desconhecido." });
     try {
-      const contas = await grants.listarContasShopee({ app: "marketing", busca: req.query && req.query.busca });
-      return res.json({ ok: true, ambiente: "live", contas });
+      const contas = await grants.listarContasShopee({ app, busca: req.query && req.query.busca });
+      return res.json({ ok: true, ambiente: "live", app, apps: LIVE_APPS, contas });
     } catch (err) {
       return erroGrantJson(res, err, "contas LIVE");
     }
@@ -332,6 +334,7 @@ function createShopeeController({
       logger.log(`${LOG} refresh manual: conta=${r.clienteContaId} shop_id=${r.shopId} user=${req.user ? req.user.id : "?"}`);
       return res.json({
         ok: true,
+        app,
         clienteContaId: r.clienteContaId,
         shopId: String(r.shopId),
         accessTokenExpiraEm: r.accessTokenExpiresAt,
@@ -355,8 +358,19 @@ function createShopeeController({
   }
 
   // GET /shopee/live/status[?clienteContaId=]. Admin. Só metadados, nunca token.
+  function resumoConfigLive(config) {
+    return {
+      configured: config.configured,
+      faltando: config.faltando,
+      apiOrigin: config.apiOrigin || null,
+      redirectUrl: config.redirectUrl || null,
+      transport: config.transport || null,
+    };
+  }
+
   async function statusLiveController(req, res) {
-    const config = readLive("marketing");
+    const apps = {};
+    for (const app of LIVE_APPS) apps[app] = resumoConfigLive(readLive(app));
     const clienteContaId = req.query && req.query.clienteContaId !== undefined ? req.query.clienteContaId : null;
     let lista;
     try {
@@ -367,13 +381,9 @@ function createShopeeController({
     return res.json({
       ok: true,
       ambiente: "live",
-      marketing: {
-        configured: config.configured,
-        faltando: config.faltando,
-        apiOrigin: config.apiOrigin || null,
-        redirectUrl: config.redirectUrl || null,
-        transport: config.transport || null,
-      },
+      // `marketing` mantido para compatibilidade; `apps` traz todos.
+      marketing: apps.marketing,
+      apps,
       refreshWorker: (() => {
         const w = lerConfigWorker();
         return { ligado: w.ligado, intervaloMinutos: Math.round(w.intervaloMs / 60000), margemMinutos: 30 };

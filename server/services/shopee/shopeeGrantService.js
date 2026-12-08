@@ -47,6 +47,7 @@ const ERROS = Object.freeze({
   REFRESH_EM_ANDAMENTO: [409, "Já existe um refresh ou uma autorização desta loja em andamento. Tente em instantes."],
   TOKEN_ILEGIVEL: [500, "O refresh_token gravado não pôde ser decifrado (chave de cifra trocada?). Autorize a loja de novo."],
   REFRESH_FALHOU: [502, "A Shopee recusou ou não respondeu o refresh. Os tokens anteriores foram mantidos."],
+  APP_DIVERGENTE: [500, "A configuração usada é de outro app Shopee; tokens de um app nunca são usados por outro."],
 });
 
 function erro(code) {
@@ -260,6 +261,8 @@ async function refreshGrantLive(
   const contaId = contaIdValido(clienteContaId);
   if (!contaId) throw erro("CONTA_INVALIDA");
   if (!config || !config.chaveCifra) throw erro("CHAVE_CIFRA_AUSENTE");
+  // Partner ID/Key de um app nunca renovam o grant de outro.
+  if (config.app && config.app !== app) throw erro("APP_DIVERGENTE");
   if (typeof refresh !== "function") throw new TypeError("refresh obrigatório");
   await ensureSchema(db);
   const ambiente = "live";
@@ -411,6 +414,18 @@ async function listarGrantsParaRefresh(
 }
 
 // Contas Shopee (para achar o clienteContaId e ver quem já autorizou). Sem token.
+// `grants` traz o estado de CADA app (marketing/erp/produto) da Conta; `grant`
+// continua sendo o do app pedido (compatibilidade com a tela e os scripts).
+function grantResumo(x) {
+  return {
+    status: x.grant_status,
+    shopId: String(x.shop_id),
+    accessTokenExpiraEm: x.access_token_expires_at,
+    ultimoRefreshEm: x.last_refresh_at || null,
+    ultimoErroRefresh: x.last_refresh_error || null,
+  };
+}
+
 async function listarContasShopee(
   { app = "marketing", busca = "" } = {},
   { db = pool, ensureSchema = ensureShopeeGrantsSchema } = {}
@@ -420,32 +435,39 @@ async function listarContasShopee(
   const r = await db.query(
     `SELECT cc.id, cc.nome AS conta_nome, cc.ativo, cc.external_account_id,
             c.id AS cliente_id, c.nome AS cliente_nome, c.ativo AS cliente_ativo,
-            g.shop_id, g.status AS grant_status, g.access_token_expires_at, g.last_refresh_at, g.last_refresh_error
+            g.app AS grant_app, g.shop_id, g.status AS grant_status, g.access_token_expires_at, g.last_refresh_at, g.last_refresh_error
        FROM cliente_contas cc
        JOIN clientes c ON c.id = cc.cliente_id
-       LEFT JOIN shopee_grants g ON g.cliente_conta_id = cc.id AND g.ambiente = 'live' AND g.app = $1
+       LEFT JOIN shopee_grants g ON g.cliente_conta_id = cc.id AND g.ambiente = 'live'
       WHERE cc.marketplace = 'shopee'
-        AND ($2 = '' OR c.nome ILIKE '%' || $2 || '%' OR cc.nome ILIKE '%' || $2 || '%')
-      ORDER BY c.nome, cc.id`,
-    [app, termo]
+        AND ($1 = '' OR c.nome ILIKE '%' || $1 || '%' OR cc.nome ILIKE '%' || $1 || '%')
+      ORDER BY c.nome, cc.id, g.app`,
+    [termo]
   );
-  return r.rows.map((x) => ({
-    clienteContaId: Number(x.id),
-    cliente: x.cliente_nome,
-    clienteId: Number(x.cliente_id),
-    conta: x.conta_nome,
-    lojaVinculada: x.external_account_id ? String(x.external_account_id) : null,
-    podeGerarLink: x.ativo !== false && x.cliente_ativo !== false,
-    contaAtiva: x.ativo !== false,
-    clienteAtivo: x.cliente_ativo !== false,
-    grant: x.grant_status ? {
-      status: x.grant_status,
-      shopId: String(x.shop_id),
-      accessTokenExpiraEm: x.access_token_expires_at,
-      ultimoRefreshEm: x.last_refresh_at || null,
-      ultimoErroRefresh: x.last_refresh_error || null,
-    } : null,
-  }));
+  const porConta = new Map();
+  for (const x of r.rows) {
+    const id = Number(x.id);
+    if (!porConta.has(id)) {
+      porConta.set(id, {
+        clienteContaId: id,
+        cliente: x.cliente_nome,
+        clienteId: Number(x.cliente_id),
+        conta: x.conta_nome,
+        lojaVinculada: x.external_account_id ? String(x.external_account_id) : null,
+        podeGerarLink: x.ativo !== false && x.cliente_ativo !== false,
+        contaAtiva: x.ativo !== false,
+        clienteAtivo: x.cliente_ativo !== false,
+        grants: {},
+        grant: null,
+      });
+    }
+    const conta = porConta.get(id);
+    if (x.grant_app && x.grant_status) {
+      conta.grants[x.grant_app] = grantResumo(x);
+      if (x.grant_app === app) conta.grant = conta.grants[x.grant_app];
+    }
+  }
+  return [...porConta.values()];
 }
 
 module.exports = {

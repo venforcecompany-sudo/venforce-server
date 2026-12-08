@@ -1,4 +1,7 @@
-// Worker de refresh dos grants Shopee LIVE (app Marketing).
+// Worker de refresh dos grants Shopee LIVE, POR APP (marketing, erp, produto).
+// Cada app tem Partner ID/Key, grants e refresh_token próprios: o ciclo
+// percorre os apps configurados e renova cada grant com a config do SEU app.
+// App sem ENV é pulado (não bloqueia os outros).
 //
 // Liga SÓ com SHOPEE_LIVE_REFRESH_WORKER_ENABLED=true explícito e com o LIVE
 // configurado (gateway incluso). A cada ciclo (padrão 10 min, mínimo 1 min):
@@ -11,7 +14,7 @@
 // refreshGrantLive pega o lock da loja sem espera e relê a expiração já com o
 // lock (quem chega depois vê o token novo e desiste).
 // Nunca loga token, Partner Key nem chave de cifra: só conta, loja e códigos.
-const { readLiveConfig } = require("./shopeeLiveConfig");
+const { readLiveConfig, LIVE_APPS } = require("./shopeeLiveConfig");
 const { refreshAccessToken } = require("./shopeeTestAuth");
 const grantService = require("./shopeeGrantService");
 
@@ -34,49 +37,67 @@ function createShopeeRefreshWorker({
   refresh = refreshAccessToken,
   logger = console,
   now = Date.now,
+  apps = LIVE_APPS,
 } = {}) {
   let timer = null;
   let rodando = null;
 
+  async function cicloDoApp(app, config) {
+    const resumo = { candidatos: 0, renovados: 0, pulados: 0, falhas: 0 };
+    let lista;
+    try {
+      lista = await grants.listarGrantsParaRefresh({ app, margemMs: grants.MARGEM_REFRESH_MS });
+    } catch (err) {
+      logger.error(`${LOG} falha ao listar grants: app=${app} ${(err && err.code) || "ERRO"}`);
+      return resumo;
+    }
+    resumo.candidatos = lista.length;
+    for (const g of lista) {
+      try {
+        const r = await grants.refreshGrantLive(
+          { clienteContaId: g.clienteContaId, app, seExpiraAntesDe: new Date(now() + grants.MARGEM_REFRESH_MS) },
+          { config, refresh, logger }
+        );
+        if (r.pulado) {
+          resumo.pulados += 1;
+        } else {
+          resumo.renovados += 1;
+          logger.log(`${LOG} renovado: app=${app} conta=${r.clienteContaId} shop_id=${r.shopId} expira=${new Date(r.accessTokenExpiresAt).toISOString()}`);
+        }
+      } catch (err) {
+        if (err && err.code === "REFRESH_EM_ANDAMENTO") {
+          resumo.pulados += 1;
+          continue;
+        }
+        resumo.falhas += 1;
+        const d = (err && err.detalhe) || {};
+        logger.error(`${LOG} falhou: app=${app} conta=${g.clienteContaId} shop_id=${g.shopId} code=${(err && err.code) || "ERRO"}`
+          + (d.code ? ` causa=${d.code} request_id=${d.shopeeRequestId} diagnostico=${d.diagnostico}` : ""));
+      }
+    }
+    return resumo;
+  }
+
   async function ciclo() {
     if (rodando) return rodando; // nunca dois ciclos ao mesmo tempo no processo
     rodando = (async () => {
-      const resumo = { candidatos: 0, renovados: 0, pulados: 0, falhas: 0 };
-      const config = readLive("marketing", env);
-      if (!config.configured) {
-        logger.warn(`${LOG} ciclo ignorado: LIVE não configurado (faltando: ${(config.faltando || []).join(", ")})`);
-        return resumo;
-      }
-      let lista;
-      try {
-        lista = await grants.listarGrantsParaRefresh({ app: "marketing", margemMs: grants.MARGEM_REFRESH_MS });
-      } catch (err) {
-        logger.error(`${LOG} falha ao listar grants: ${(err && err.code) || "ERRO"}`);
-        return resumo;
-      }
-      resumo.candidatos = lista.length;
-      for (const g of lista) {
-        try {
-          const r = await grants.refreshGrantLive(
-            { clienteContaId: g.clienteContaId, app: "marketing", seExpiraAntesDe: new Date(now() + grants.MARGEM_REFRESH_MS) },
-            { config, refresh, logger }
-          );
-          if (r.pulado) {
-            resumo.pulados += 1;
-          } else {
-            resumo.renovados += 1;
-            logger.log(`${LOG} renovado: conta=${r.clienteContaId} shop_id=${r.shopId} expira=${new Date(r.accessTokenExpiresAt).toISOString()}`);
-          }
-        } catch (err) {
-          if (err && err.code === "REFRESH_EM_ANDAMENTO") {
-            resumo.pulados += 1;
-            continue;
-          }
-          resumo.falhas += 1;
-          const d = (err && err.detalhe) || {};
-          logger.error(`${LOG} falhou: conta=${g.clienteContaId} shop_id=${g.shopId} code=${(err && err.code) || "ERRO"}`
-            + (d.code ? ` causa=${d.code} request_id=${d.shopeeRequestId} diagnostico=${d.diagnostico}` : ""));
+      const resumo = { candidatos: 0, renovados: 0, pulados: 0, falhas: 0, porApp: {} };
+      const naoConfigurados = [];
+      for (const app of apps) {
+        const config = readLive(app, env);
+        if (!config.configured) {
+          naoConfigurados.push(app);
+          continue;
         }
+        const r = await cicloDoApp(app, config);
+        resumo.porApp[app] = r;
+        resumo.candidatos += r.candidatos;
+        resumo.renovados += r.renovados;
+        resumo.pulados += r.pulados;
+        resumo.falhas += r.falhas;
+      }
+      if (naoConfigurados.length === apps.length) {
+        logger.warn(`${LOG} ciclo ignorado: nenhum app LIVE configurado`);
       }
       if (resumo.candidatos) logger.log(`${LOG} ciclo: ${JSON.stringify(resumo)}`);
       return resumo;

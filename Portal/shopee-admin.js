@@ -10,6 +10,10 @@
 
   var state = { contas: [], statusPorConta: {}, selecionados: {}, refreshing: {}, linksPorConta: {}, resultados: {} };
   var $ = function (id) { return document.getElementById(id); };
+  // App selecionado: links, refresh e colunas de token valem para ELE.
+  // Cada app tem grant próprio; o fechamento financeiro usa o ERP.
+  var APP_ROTULO = { marketing: "Marketing", erp: "ERP" };
+  function appAtual() { return $("appSel").value; }
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -67,10 +71,10 @@
       box.appendChild(msg("Não foi possível obter o status do LIVE: " + (st ? st.erro : ""), "err"));
       return;
     }
-    var m = st.marketing || {};
+    var m = (st.apps && st.apps[appAtual()]) || (appAtual() === "marketing" ? st.marketing : null) || {};
     var w = st.refreshWorker || {};
     var l1 = el("div");
-    l1.appendChild(el("strong", "LIVE configurado: "));
+    l1.appendChild(el("strong", "LIVE " + (APP_ROTULO[appAtual()] || appAtual()) + " configurado: "));
     l1.appendChild(document.createTextNode(m.configured ? "✅ sim" : "❌ não"));
     if (!m.configured && m.faltando && m.faltando.length) l1.appendChild(document.createTextNode(" — faltando: " + m.faltando.join(", ")));
     box.appendChild(l1);
@@ -107,7 +111,7 @@
     var corpo = $("corpo");
     corpo.textContent = "";
     if (!state.contas.length) {
-      var tr0 = el("tr"); var td0 = el("td", "Nenhuma conta Shopee encontrada."); td0.colSpan = 10; tr0.appendChild(td0); corpo.appendChild(tr0);
+      var tr0 = el("tr"); var td0 = el("td", "Nenhuma conta Shopee encontrada."); td0.colSpan = 11; tr0.appendChild(td0); corpo.appendChild(tr0);
     }
     state.contas.forEach(function (c) {
       var id = c.clienteContaId;
@@ -122,13 +126,18 @@
       tr.appendChild(el("td", c.cliente));
       var tdConta = el("td", "#" + id + " " + (c.conta || "")); tr.appendChild(tdConta);
       tr.appendChild(el("td", g ? g.shopId : (c.lojaVinculada ? c.lojaVinculada + " (vinc.)" : "—"), "mono"));
+      var gs = c.grants || {};
+      tr.appendChild(el("td", Object.keys(APP_ROTULO).map(function (a) {
+        var ga = gs[a];
+        return APP_ROTULO[a] + ": " + (!ga ? "—" : ga.status === "active" ? "✅" : ga.status);
+      }).join(" · ")));
       tr.appendChild(el("td", statusLinha(c)));
       tr.appendChild(el("td", g ? simNao(s.tokenPresente) : "—"));
       tr.appendChild(el("td", g ? simNao(s.refreshTokenPresente) : "—"));
       tr.appendChild(el("td", g ? fmtData(g.accessTokenExpiraEm) : "—"));
       tr.appendChild(el("td", g ? fmtData(g.ultimoRefreshEm) : "—"));
       var tda = el("td"); var box = el("div", null, "actions");
-      var bl = el("button", "Gerar link"); bl.type = "button";
+      var bl = el("button", "Gerar link " + (APP_ROTULO[appAtual()] || "")); bl.type = "button";
       if (!c.podeGerarLink) {
         bl.disabled = true;
         var motivo = !c.contaAtiva ? "Conta inativa" : !c.clienteAtivo ? "Cliente inativo" : "Não pode gerar link";
@@ -148,7 +157,7 @@
 
       var extra = state.linksPorConta[id], res = state.resultados[id];
       if (extra || res) {
-        var trd = el("tr", null, "detail"); var tdd = el("td"); tdd.colSpan = 10;
+        var trd = el("tr", null, "detail"); var tdd = el("td"); tdd.colSpan = 11;
         if (res) tdd.appendChild(res);
         if (extra) tdd.appendChild(renderLink(extra));
         trd.appendChild(tdd); corpo.appendChild(trd);
@@ -212,7 +221,7 @@
 
   async function gerarLink(c, btn) {
     btn.disabled = true;
-    var r = await api("/shopee/live/autorizar", { method: "POST", body: { clienteContaId: c.clienteContaId } });
+    var r = await api("/shopee/live/autorizar", { method: "POST", body: { clienteContaId: c.clienteContaId, app: appAtual() } });
     btn.disabled = false;
     if (r.ok) {
       state.linksPorConta[c.clienteContaId] = { ok: true, url: r.url, expiraEm: r.stateExpiraEm };
@@ -226,7 +235,7 @@
     var ids = Object.keys(state.selecionados).map(Number);
     if (!ids.length) return;
     var b = $("btnLinksSel"); b.disabled = true;
-    var r = await api("/shopee/live/links", { method: "POST", body: { clienteContaIds: ids } });
+    var r = await api("/shopee/live/links", { method: "POST", body: { clienteContaIds: ids, app: appAtual() } });
     var painel = $("painelLinks"), lista = $("listaLinks");
     lista.textContent = "";
     painel.hidden = false;
@@ -251,7 +260,7 @@
   async function forcarRefresh(c) {
     var id = c.clienteContaId;
     state.refreshing[id] = true; delete state.resultados[id]; render();
-    var r = await api("/shopee/live/refresh", { method: "POST", body: { clienteContaId: id } });
+    var r = await api("/shopee/live/refresh", { method: "POST", body: { clienteContaId: id, app: appAtual() } });
     delete state.refreshing[id];
     if (r.ok) {
       state.resultados[id] = msg("Refresh ok. Novo vencimento: " + fmtData(r.accessTokenExpiraEm) + (r.shopeeRequestId ? " · request_id: " + r.shopeeRequestId : ""), "ok");
@@ -267,7 +276,7 @@
     var busca = $("busca").value.trim();
     if (!silencioso) $("corpo").textContent = "";
     var res = await Promise.all([
-      api("/shopee/live/contas" + (busca ? "?busca=" + encodeURIComponent(busca) : "")),
+      api("/shopee/live/contas?app=" + encodeURIComponent(appAtual()) + (busca ? "&busca=" + encodeURIComponent(busca) : "")),
       api("/shopee/live/status"),
     ]);
     var contas = res[0], st = res[1];
@@ -280,12 +289,18 @@
       state.contas = contas.contas || [];
     }
     state.statusPorConta = {};
-    if (st.ok && Array.isArray(st.grants)) st.grants.forEach(function (g) { state.statusPorConta[g.clienteContaId] = g; });
+    if (st.ok && Array.isArray(st.grants)) st.grants.forEach(function (g) { if (g.app === appAtual()) state.statusPorConta[g.clienteContaId] = g; });
     renderTopo(st);
     render();
   }
 
   $("btnAtualizar").addEventListener("click", function () { carregar(false); });
+  $("appSel").addEventListener("change", function () {
+    // Links e resultados são do app anterior: não podem ficar na tela.
+    state.linksPorConta = {}; state.resultados = {}; state.selecionados = {};
+    $("painelLinks").hidden = true;
+    carregar(false);
+  });
   $("btnLinksSel").addEventListener("click", gerarLinksSelecionados);
   $("chkTodos").addEventListener("change", function (e) {
     state.selecionados = {};
