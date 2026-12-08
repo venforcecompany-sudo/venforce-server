@@ -191,69 +191,84 @@
     }
   }
 
-  // ---------- Contas ----------
-  function carregarContas() {
-    var g = novaCarga("contas");
-    return api("/shopee/live/contas").then(function (r) {
-      if (!vigente(g)) return;
-      limpar($("avisoTopo"));
-      if (!r.ok) {
-        $("avisoTopo").appendChild(msg(erroTexto(r), "err"));
-        if (r.httpStatus === 401) setTimeout(function () { window.location.replace("index.html"); }, 2500);
-        state.contas = [];
-        renderContas();
-        return;
-      }
-      var contas = Array.isArray(r.contas) ? r.contas : [];
-      state.contas = contas.filter(function (c) { return c && c.grant && c.grant.status === "active"; });
-      renderContas();
-    });
+  // ---------- Conta (vem SÓ da sidebar) ----------
+  // Escopo CONTA no Shell V3 (data-vf-scope="account"): cliente e loja são escolhidos na
+  // sidebar e chegam por window.VF.context / evento DOM `vf:context`, como em Ads e
+  // Automações. A tela não tem seletor próprio. O clienteContaId do contexto é o MESMO id
+  // das rotas /shopee/live/flash-sale/contas/:contaId. O vf-context lista contas de
+  // qualquer marketplace e não conhece o grant Shopee LIVE, então a tela valida sozinha:
+  // marketplace "shopee" (getAccountMeta) + grant LIVE ativo (GET /shopee/live/contas,
+  // usado só para validar e rotular — nunca para escolher conta).
+  var contasLivePromessa = null;
+  function contasLive() {
+    if (!contasLivePromessa) contasLivePromessa = api("/shopee/live/contas");
+    return contasLivePromessa;
   }
 
-  function renderContas() {
-    var sel = $("selConta");
-    limpar(sel);
-    if (!state.contas.length) {
-      var vazio = document.createElement("option");
-      vazio.value = "";
-      vazio.textContent = "Nenhuma conta com grant ativo";
-      sel.appendChild(vazio);
-      sel.disabled = true;
-      definirConta(null, true);
-      state.ofertas.lista = [];
-      state.ofertas.total = 0;
-      renderOfertas();
-      atualizaBotoesOfertas();
+  function lerContexto() {
+    var vc = window.VF && window.VF.context;
+    if (!vc) return { pronto: false, id: null, meta: null };
+    var estado = typeof vc.getState === "function" ? vc.getState() : "READY";
+    var ctx = typeof vc.getContext === "function" ? vc.getContext() : null;
+    var meta = typeof vc.getAccountMeta === "function" ? vc.getAccountMeta() : null;
+    return {
+      pronto: estado === "READY",
+      id: ctx && ctx.clienteContaId ? Number(ctx.clienteContaId) : null,
+      meta: meta,
+    };
+  }
+
+  function mostrarConteudo(sim) { $("conteudoLoja").hidden = !sim; }
+  function avisoLoja(texto, tipo) {
+    limpar($("avisoTopo"));
+    if (texto) $("avisoTopo").appendChild(msg(texto, tipo || "warn"));
+  }
+
+  // Guarda por chave: `vf:context` também dispara por motivos que não trocam a conta.
+  var chaveContexto = Symbol("contexto-nao-aplicado");
+  function aoMudarContexto() {
+    var c = lerContexto();
+    var chave = c.pronto && c.id ? c.id + ":" + (c.meta ? c.meta.marketplace : "") : "";
+    if (chave === chaveContexto) return;
+    chaveContexto = chave;
+    validarConta(c);
+  }
+
+  async function validarConta(c) {
+    var g = novaCarga("contas");
+    definirConta(null);
+    mostrarConteudo(false);
+    if (!c.pronto || !c.id) { avisoLoja(""); return; } // o Shell mostra o estado do contexto
+    if (!c.meta || c.meta.marketplace !== "shopee") {
+      avisoLoja("Esta conta não é uma loja Shopee. Escolha uma operação Shopee na barra lateral para operar ofertas relâmpago.", "warn");
       return;
     }
-    sel.disabled = false;
-    state.contas.forEach(function (c) {
-      var o = document.createElement("option");
-      o.value = String(c.clienteContaId);
-      o.textContent = (c.cliente || "Cliente") + " — " + (c.conta || "Conta") + " (" + (c.grant && c.grant.shopId ? c.grant.shopId : "?") + ")";
-      sel.appendChild(o);
-    });
-    var daUrl = idNumero(new URLSearchParams(window.location.search).get("conta"));
-    var alvo = daUrl && state.contas.some(function (c) { return Number(c.clienteContaId) === daUrl; })
-      ? daUrl
-      : Number(state.contas[0].clienteContaId);
-    sel.value = String(alvo);
-    definirConta(alvo, true);
+    avisoLoja("Verificando a autorização Shopee desta loja…", "warn");
+    var r = await contasLive();
+    if (!vigente(g)) return;
+    if (!r.ok) {
+      contasLivePromessa = null; // permite tentar de novo na próxima troca
+      avisoLoja(erroTexto(r), "err");
+      if (r.httpStatus === 401) setTimeout(function () { window.location.replace("index.html"); }, 2500);
+      return;
+    }
+    state.contas = Array.isArray(r.contas) ? r.contas : [];
+    var conta = state.contas.filter(function (x) { return x && Number(x.clienteContaId) === c.id; })[0];
+    if (!conta || !conta.grant || conta.grant.status !== "active") {
+      avisoLoja("Esta loja Shopee não está autorizada na API LIVE (sem grant ativo). Autorize a loja antes de operar ofertas relâmpago.", "warn");
+      return;
+    }
+    limpar($("avisoTopo"));
+    $("avisoTopo").appendChild(el("div", "Loja: " + rotuloConta(c.id), "muted"));
+    mostrarConteudo(true);
+    definirConta(c.id);
   }
 
-  function definirConta(id, atualizaUrl) {
+  function definirConta(id) {
     var novo = id == null ? null : id;
     if (state.contaId === novo) return;
     state.contaGen++;
     state.contaId = novo;
-    if (atualizaUrl) {
-      try {
-        var url = new URL(window.location.href);
-        if (novo) url.searchParams.set("conta", String(novo));
-        else url.searchParams.delete("conta");
-        window.history.replaceState(null, "", url.toString());
-      } catch (e) { /* URL indisponível */ }
-    }
     fecharDetalhe();
     state.horarios = [];
     state.buscouHorarios = false;
@@ -1329,29 +1344,8 @@
   }
 
   // ---------- Carga / eventos ----------
-  async function atualizarTudo() {
-    var btn = $("btnAtualizar");
-    btn.disabled = true;
-    var anterior = state.contaId;
-    await carregarContas();
-    if (state.contaId && state.contaId === anterior) {
-      limpar($("avisoOfertas"));
-      await carregarOfertas(true);
-      if (state.detalhe.aberto) await carregarDetalhe();
-      if ($("cardCriterios").open) {
-        state.criteriosCarregados = false;
-        await carregarCriterios();
-      }
-    }
-    btn.disabled = false;
-  }
-
+  // ---------- Eventos ----------
   function ligarEventos() {
-    $("selConta").addEventListener("change", function () {
-      var id = idNumero($("selConta").value);
-      definirConta(id, true);
-    });
-    $("btnAtualizar").addEventListener("click", atualizarTudo);
 
     $("filtroType").addEventListener("change", function () {
       state.seq.ofertas++;
@@ -1438,7 +1432,9 @@
     $("novoInicio").value = paraInputLocal(agora);
     $("novoFim").value = paraInputLocal(depois);
     ligarEventos();
-    carregarContas();
+    // Registrado ANTES do vf-shell.js (module, deferido): nenhum emit de vf:context se perde.
+    document.addEventListener("vf:context", aoMudarContexto);
+    aoMudarContexto();
   }
 
   iniciar();

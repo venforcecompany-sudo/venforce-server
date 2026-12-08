@@ -38,7 +38,8 @@ const PROD_HOST = "venforce-server.onrender.com";
 // Central de Vendas voltou para todos os perfis no grupo Performance.
 const MENU_NAO_ADMIN = ["visao", "painel-contas", "central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc", "automacoes", "ferramentas", "pessoas", "clientes-contas", "relatorios", "bases"];
 // 07/12/2026: Relâmpago Shopee (shopee-flash-sale) entra no grupo Execução só para admin
-// (papeis: ["admin"] — as rotas /shopee/live/flash-sale são requireAdmin).
+// (papeis: ["admin"] — as rotas /shopee/live/flash-sale são requireAdmin). 08/12/2026: virou
+// módulo de CONTA (marketplaces: ["shopee"]) — a loja vem da sidebar, não de seletor da tela.
 const MENU_ADMIN = [...MENU_NAO_ADMIN.slice(0, 10), "shopee-flash-sale", ...MENU_NAO_ADMIN.slice(10)];
 // Itens SÓ do admin, no topo do dropdown Administração (27/11/2026), com a rota esperada.
 const ITENS_ADMIN = [
@@ -59,7 +60,11 @@ const CLIENTES = [
 ];
 const CONTAS = {
   n97: [{ id: 42, cliente_id: 87, marketplace: "meli", nome: "Mercado Livre", slug: "ml", external_account_id: "182993004", is_primary: true, ativo: true, grant: g(900), base: { vinculo_id: 509, base_id: 9, slug: "base-9", nome: "Custo 2026", resolvido_por: "conta" } }],
-  "loja-shopee": [{ id: 61, cliente_id: 90, marketplace: "shopee", nome: "Shopee", slug: "shp", external_account_id: "555", is_primary: true, ativo: true, grant: null, base: { vinculo_id: 610, base_id: 10, slug: "base-10", nome: "Custo Shopee", resolvido_por: "conta" } }],
+  "loja-shopee": [
+    { id: 61, cliente_id: 90, marketplace: "shopee", nome: "Shopee", slug: "shp", external_account_id: "555", is_primary: true, ativo: true, grant: null, base: { vinculo_id: 610, base_id: 10, slug: "base-10", nome: "Custo Shopee", resolvido_por: "conta" } },
+    // Loja Shopee SEM grant LIVE (GET /shopee/live/contas abaixo) — a tela Relâmpago tem de avisar e não chamar a API.
+    { id: 62, cliente_id: 90, marketplace: "shopee", nome: "Shopee 2", slug: "shp-2", external_account_id: "556", is_primary: false, ativo: true, grant: null, base: { vinculo_id: 611, base_id: 10, slug: "base-10", nome: "Custo Shopee", resolvido_por: "conta" } },
+  ],
 };
 
 let papelAtual = "admin";
@@ -117,6 +122,7 @@ let checks = 0;
 async function check(name, fn) { await fn(); checks += 1; console.log(`ok ${checks} - ${name}`); }
 
 const excecoes = [];
+const flashSaleUrls = [];
 function wireFetch(cdp) {
   const respond = async (m, p) => { try { await cdp.send(m, p); } catch (err) { if (!/Invalid InterceptionId/.test(err.message || "")) throw err; } };
   cdp.onEvent = async (method, params) => {
@@ -128,6 +134,9 @@ function wireFetch(cdp) {
     if (req.method === "OPTIONS") { await respond("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 204, responseHeaders: cors }); return; }
     const json = (obj) => respond("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [...cors, { name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(obj)).toString("base64") });
     if (url.includes("/me/context")) { await json(meContext()); return; }
+    // Relâmpago Shopee: grant LIVE só na conta 61; a lista de ofertas da 61 vem vazia.
+    if (url.includes("/shopee/live/contas")) { await json({ ok: true, ambiente: "live", contas: [{ clienteContaId: 61, cliente: "Loja Shopee", conta: "shp", grant: { status: "active", shopId: "555" } }, { clienteContaId: 62, cliente: "Loja Shopee", conta: "shp-2", grant: null }] }); return; }
+    if (url.includes("/shopee/live/flash-sale/")) { flashSaleUrls.push(url); await json({ ok: true, dados: { flash_sale_list: [], total_count: 0 } }); return; }
     if (url.includes("/operacao/cliente-360/clientes")) { await json({ ok: true, clientes: CLIENTES }); return; }
     const m = url.match(/\/clientes\/([^/?]+)\/contas/);
     if (m) { const slug = decodeURIComponent(m[1]); const c = CLIENTES.find((x) => x.slug === slug); await json({ ok: true, cliente: c || { id: 1, nome: slug, slug, ativo: true }, contas: CONTAS[slug] || [] }); return; }
@@ -237,8 +246,6 @@ async function run() {
       { id: "central-vendas", arquivo: "fechamentos-api.html", modulo: "central-vendas", classe: "vf-page-fechamentos-api" },
       { id: "cliente-360-v3", arquivo: "cliente-360-v3.html", modulo: "cliente-360-v3" },
       { id: "sentinel", arquivo: "sentinel.html", modulo: "sentinel" },
-      // 07/12/2026: Relâmpago Shopee — item próprio do grupo Execução (só admin), no Shell V3.
-      { id: "shopee-flash-sale", arquivo: "shopee-flash-sale.html", modulo: "shopee-flash-sale", classe: "vf-page-shopee-flash-sale" },
     ];
     for (const t of telas) {
       await abrirComo("admin", "painel-contas.html?cliente=n97&conta=42");
@@ -258,6 +265,49 @@ async function run() {
         assert.strictEqual(ativo, true, `${t.id} deveria aparecer como item ativo`);
       });
     }
+
+    // ═══ 4b. Relâmpago Shopee: módulo de CONTA, loja escolhida SÓ na sidebar (08/12/2026) ═══
+    const READY = "window.VF.context && window.VF.context.getState() === 'READY'";
+    await abrirComo("admin", "painel-contas.html?cliente=n97&conta=42");
+    await waitFor(cdp, READY, "contexto n97/42 não chegou a READY");
+    await sleep(200);
+    await check("admin + n97/ML: Relâmpago Shopee fica indisponível (só operações Shopee)", async () => {
+      const ok = await cdp.evaluate(`Boolean(document.querySelector('.vf-shell__nav .vf-shell__item[data-module="shopee-flash-sale"]:not(.is-disabled):not([aria-disabled="true"])')) && !document.querySelector('.vf-shell__unavailable .vf-shell__item[data-module="shopee-flash-sale"]')`);
+      assert.strictEqual(ok, false, "Relâmpago Shopee não pode ficar disponível numa operação Mercado Livre");
+    });
+    await abrirComo("admin", "painel-contas.html?cliente=loja-shopee&conta=61");
+    await waitFor(cdp, READY, "contexto Shopee 61 não chegou a READY");
+    await waitFor(cdp, `document.querySelector('.vf-shell__nav .vf-shell__item[data-module="shopee-flash-sale"]:not(.is-disabled):not([aria-disabled="true"])')`, "Relâmpago Shopee inerte com operação Shopee");
+    await cdp.evaluate(`document.querySelector('.vf-shell__nav .vf-shell__item[data-module="shopee-flash-sale"]').click()`);
+    await waitFor(cdp, "location.pathname.indexOf('shopee-flash-sale.html') >= 0", "clique não navegou para shopee-flash-sale.html");
+    await waitFor(cdp, "window.VF && window.VF.shell && document.querySelector('.vf-shell__nav')", "shopee-flash-sale.html não montou o Shell");
+    await waitFor(cdp, "document.getElementById('conteudoLoja') && !document.getElementById('conteudoLoja').hidden", "loja Shopee com grant: conteúdo não apareceu");
+    await sleep(300);
+    await check("admin + Shopee 61: clique abre a tela com Shell, escopo conta, item ativo e loja vinda da sidebar", async () => {
+      assert.strictEqual(await cdp.evaluate("document.body.dataset.vfScope"), "account");
+      assert.strictEqual(await cdp.evaluate("document.body.dataset.vfModule"), "shopee-flash-sale");
+      const ctx = await cdp.evaluate("window.VF.context.getContext()");
+      assert.ok(ctx && ctx.clienteSlug === "loja-shopee" && ctx.clienteContaId === 61, `contexto: ${JSON.stringify(ctx)}`);
+      const ativo = await cdp.evaluate(`(function(){var a=document.querySelector('.vf-shell__nav .vf-shell__item[data-module="shopee-flash-sale"]');return a?(a.classList.contains('is-active')||a.getAttribute('aria-current')==='page'):false;})()`);
+      assert.strictEqual(ativo, true, "Relâmpago Shopee deveria aparecer como item ativo");
+      assert.strictEqual(await cdp.evaluate("Boolean(document.getElementById('selConta') || document.getElementById('btnAtualizar'))"), false, "a tela não pode ter seletor de conta próprio");
+      assert.ok(flashSaleUrls.some((u) => u.includes("/shopee/live/flash-sale/contas/61/ofertas")), `lista não foi pedida para a conta 61: ${JSON.stringify(flashSaleUrls)}`);
+    });
+    flashSaleUrls.length = 0;
+    await abrirComo("admin", "shopee-flash-sale.html?cliente=loja-shopee&conta=62");
+    await waitFor(cdp, READY, "contexto Shopee 62 não chegou a READY");
+    await waitFor(cdp, "document.getElementById('avisoTopo').textContent.indexOf('não está autorizada') >= 0", "loja Shopee sem grant: aviso não apareceu");
+    await check("admin + Shopee 62 sem grant LIVE: aviso claro, conteúdo oculto e nenhuma chamada à API de ofertas", async () => {
+      assert.strictEqual(await cdp.evaluate("document.getElementById('conteudoLoja').hidden"), true);
+      assert.deepStrictEqual(flashSaleUrls, []);
+    });
+    await abrirComo("admin", "shopee-flash-sale.html?cliente=n97&conta=42");
+    await waitFor(cdp, READY, "contexto n97/42 não chegou a READY");
+    await waitFor(cdp, "document.getElementById('avisoTopo').textContent.indexOf('não é uma loja Shopee') >= 0", "conta ML: aviso não apareceu");
+    await check("admin + conta Mercado Livre por URL: aviso 'não é uma loja Shopee', sem chamar a API", async () => {
+      assert.strictEqual(await cdp.evaluate("document.getElementById('conteudoLoja').hidden"), true);
+      assert.deepStrictEqual(flashSaleUrls, []);
+    });
 
     // ═══ 5. Central de Vendas por URL: todos os perfis ficam nela (27/11/2026) ═══
     await abrirComo("admin", "fechamentos-api.html?cliente=n97&conta=42&periodo=2026-09");

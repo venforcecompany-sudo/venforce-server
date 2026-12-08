@@ -47,22 +47,17 @@
   </style>
 </head>
 <!-- Feature própria no Shell V3 (item "Relâmpago Shopee" da sidebar, só admin), independente
-     do shopee-admin.html. GLOBAL: a conta Shopee LIVE é escolhida na própria tela. -->
-<body class="vf-page vf-page-shopee-flash-sale" data-vf-scope="global" data-vf-module="shopee-flash-sale">
+     do shopee-admin.html. Escopo CONTA: cliente e loja Shopee vêm SÓ da sidebar (vf-context.js,
+     evento vf:context), como em Ads/Anúncios/Automações. A tela não tem seletor próprio. -->
+<body class="vf-page vf-page-shopee-flash-sale" data-vf-scope="account" data-vf-module="shopee-flash-sale">
 <main class="vf-content">
 <div class="vf-page-shell sfs">
   <h1>SHOPEE LIVE — OFERTAS RELÂMPAGO</h1>
 
-  <div class="card" id="topo">
-    <div class="row">
-      <span class="muted">Escolha a loja Shopee (só contas com autorização ativa).</span>
-      <div class="grow"></div>
-      <label for="selConta">Conta:</label>
-      <select id="selConta" aria-label="Conta Shopee LIVE"></select>
-      <button id="btnAtualizar" type="button">Atualizar</button>
-    </div>
-    <div id="avisoTopo"></div>
-  </div>
+  <!-- Loja ativa (rótulo) ou motivo de não operar: conta que não é Shopee, ou sem autorização LIVE. -->
+  <div id="avisoTopo" aria-live="polite"></div>
+
+  <div id="conteudoLoja" hidden>
 
   <div class="card">
     <h2>Ofertas</h2>
@@ -166,6 +161,7 @@
     <div id="avisoCriterios"></div>
     <div id="corpoCriterios"></div>
   </details>
+  </div>
 </div>
 </main>
 <script src="shopee-flash-sale.js"></script>
