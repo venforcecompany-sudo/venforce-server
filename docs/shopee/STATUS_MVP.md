@@ -184,8 +184,11 @@ Vendedor. Só depois disso a conciliação passa a "conciliado". **Ainda não h�
 
 ### Bloqueios
 
-- O `git fetch origin main` falhou em 08/12 por um objeto vazio/corrompido em
-  `venforce_scanner_x1/.git/objects/a0/daea57…` (efeito do desligamento). O commit e a checagem
-  de compatibilidade com a `origin/main` aguardam o reparo autorizado.
+- O repositório foi reparado em 08/12: 21 objetos vazios, efeito de um fetch interrompido por
+  desligamento, foram movidos para `~/venforce-backups/shopee-fechamento-api-20261208-precommit/`
+  (com manifesto) e recuperados da origin. O `git fsck` ficou limpo.
+- A branch nasce de `f1bedda7`, e a `origin/main` está em `a0daea57` (#467 ShopFlashSale). Não há
+  conflito: no `index.js` são regiões distintas. Os testes Shopee, os do Flash Sale e a prova SQL
+  passaram na árvore combinada.
 - Os pontos de contrato só se provam com a sonda LIVE: método do batch, unidade do
   `payout_amount` e granularidade do `discounted_price`.
