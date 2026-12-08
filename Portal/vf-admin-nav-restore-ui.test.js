@@ -37,6 +37,9 @@ const PROD_HOST = "venforce-server.onrender.com";
 // Ferramentas foi para o grupo Execução.
 // Central de Vendas voltou para todos os perfis no grupo Performance.
 const MENU_NAO_ADMIN = ["visao", "painel-contas", "central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc", "automacoes", "ferramentas", "pessoas", "clientes-contas", "relatorios", "bases"];
+// 07/12/2026: Relâmpago Shopee (shopee-flash-sale) entra no grupo Execução só para admin
+// (papeis: ["admin"] — as rotas /shopee/live/flash-sale são requireAdmin).
+const MENU_ADMIN = [...MENU_NAO_ADMIN.slice(0, 10), "shopee-flash-sale", ...MENU_NAO_ADMIN.slice(10)];
 // Itens SÓ do admin, no topo do dropdown Administração (27/11/2026), com a rota esperada.
 const ITENS_ADMIN = [
   { id: "cliente-360-v3", rota: "cliente-360-v3.html" },
@@ -171,7 +174,7 @@ async function run() {
     await sleep(300);
     // 27/11/2026: os itens só de admin saíram dos grupos e ficam no dropdown Administração.
     await check("admin: grupos iguais aos dos demais perfis e os itens operacionais dentro de Administração", async () => {
-      assert.deepStrictEqual(await idsMenu(), MENU_NAO_ADMIN, "grupos do admin deveriam ser os mesmos dos demais perfis");
+      assert.deepStrictEqual(await idsMenu(), MENU_ADMIN, "grupos do admin deveriam ser os dos demais perfis + Relâmpago Shopee");
       const noDropdown = await cdp.evaluate(`Array.from(document.querySelectorAll(".vf-shell__admin .vf-shell__item[data-module]")).map(function(a){return a.dataset.module;})`);
       for (const it of ITENS_ADMIN) assert.ok(noDropdown.includes(it.id), `${it.id} ausente do dropdown Administração`);
       assert.deepStrictEqual(noDropdown.slice(0, ITENS_ADMIN.length), ITENS_ADMIN.map((x) => x.id), "itens operacionais deveriam abrir o dropdown");
@@ -199,6 +202,7 @@ async function run() {
         const ids = await idsMenu();
         assert.deepStrictEqual(ids, MENU_NAO_ADMIN, `menu de ${p} mudou: ${JSON.stringify(ids)}`);
         for (const it of ITENS_ADMIN) assert.ok(!ids.includes(it.id), `${it.id} apareceu para ${p}`);
+        assert.ok(!ids.includes("shopee-flash-sale"), `Relâmpago Shopee apareceu para ${p}`);
         assert.strictEqual(await cdp.evaluate("Boolean(document.querySelector('.vf-shell__admin'))"), false, `Administração apareceu para ${p}`);
       });
     }
@@ -233,6 +237,8 @@ async function run() {
       { id: "central-vendas", arquivo: "fechamentos-api.html", modulo: "central-vendas", classe: "vf-page-fechamentos-api" },
       { id: "cliente-360-v3", arquivo: "cliente-360-v3.html", modulo: "cliente-360-v3" },
       { id: "sentinel", arquivo: "sentinel.html", modulo: "sentinel" },
+      // 07/12/2026: Relâmpago Shopee — item próprio do grupo Execução (só admin), no Shell V3.
+      { id: "shopee-flash-sale", arquivo: "shopee-flash-sale.html", modulo: "shopee-flash-sale", classe: "vf-page-shopee-flash-sale" },
     ];
     for (const t of telas) {
       await abrirComo("admin", "painel-contas.html?cliente=n97&conta=42");

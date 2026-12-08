@@ -123,6 +123,10 @@ export const GLOBAIS = [
   { id: "relatorios", label: "Relatórios", rota: "relatorios.html" },
   { id: "pessoas", label: "Pessoas", rota: "usuarios.html" },
   { id: "guia", label: "Guia do Vendedor", rota: "guia-vendedor.html" },
+  // Ofertas relâmpago da Shopee (ShopFlashSale) — feature própria, independente do
+  // shopee-admin.html. GLOBAL: escolhe a conta Shopee LIVE na própria tela. Só admin
+  // vê o item porque toda rota /shopee/live/flash-sale é requireAdmin na API.
+  { id: "shopee-flash-sale", label: "Relâmpago Shopee", rota: "shopee-flash-sale.html", papeis: ["admin"] },
 ];
 
 export const ADMIN = [
@@ -198,6 +202,8 @@ const ICONS = {
   // Automações — fluxo (gatilho → ação)
   automacoes: '<rect x="3" y="3" width="6" height="6" rx="1.5"></rect><rect x="15" y="15" width="6" height="6" rx="1.5"></rect><path d="M6 9v3a3 3 0 0 0 3 3h6"></path><path d="m12 12 3 3-3 3"></path>',
   diagnosticos: ICON_PULSO,
+  // Relâmpago Shopee — raio dentro do relógio (oferta com hora marcada)
+  "shopee-flash-sale": '<circle cx="12" cy="12" r="9"></circle><path d="M13 6.5 9 13h3l-1 4.5 4-6.5h-3z"></path>',
   "promocoes-ml": ICON_TAG + '<path d="m8 14 6-6"></path>',
   resgate: '<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4"></circle><path d="m5.6 5.6 3.6 3.6"></path><path d="m14.8 14.8 3.6 3.6"></path><path d="m14.8 9.2 3.6-3.6"></path><path d="m5.6 18.4 3.6-3.6"></path>',
   pessoas: ICON_PESSOAS,
@@ -266,7 +272,7 @@ function svgIcone(paths, cls, tam = 18) {
 export const GRUPOS_NAV = [
   { titulo: "Operação", ids: ["visao", "painel-contas"] },
   { titulo: "Performance", ids: ["central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc"] },
-  { titulo: "Execução", ids: ["automacoes", "ferramentas"] },
+  { titulo: "Execução", ids: ["automacoes", "ferramentas", "shopee-flash-sale"] },
   { titulo: "Gestão", ids: ["pessoas", "clientes-contas", "relatorios", "bases"] },
 ];
 
