@@ -81,34 +81,35 @@ t("simular %: por variação, floor, saldo 0 nunca entra, arredondar para 0 não
   assert.strictEqual(sim2.anuncios[0].ok, false);
 });
 
-t("simular fixo: teto TOTAL por anúncio, distribuído em ordem sem passar do saldo; nunca multiplica por variação", () => {
+t("simular fixo: o valor entra inteiro em CADA variação elegível; nunca é distribuído", () => {
   const base = R.normalizarBase(RESP_ITENS);
-  const sim = R.simular(base, { regra: { modo: "fixo", valor: 40 }, excecoes: {} }, {});
+  const sim = R.simular(base, { regra: { modo: "fixo", valor: 10 }, excecoes: {} }, {});
   const a = sim.anuncios[0];
-  assert.deepStrictEqual(a.variacoes.map((x) => x.qtd), [37, 3, 0]);
-  assert.strictEqual(a.qtd, 40);
+  assert.deepStrictEqual(a.variacoes.map((x) => x.qtd), [10, 10, 0]);
+  assert.strictEqual(a.qtd, 20);
   assert.strictEqual(a.variacoes[2].codigo, "saldo0");
 });
 
-t("simular fixo: saldo elegível menor que o fixo → anúncio pulado inteiro (fixo_maior)", () => {
+t("simular fixo: saldo de todas as variações menor que o fixo → cada uma entra com todo o saldo", () => {
   const base = R.normalizarBase(RESP_ITENS);
   const sim = R.simular(base, { regra: { modo: "fixo", valor: 50 }, excecoes: {} }, {});
   const a = sim.anuncios[0];
-  assert.strictEqual(a.ok, false);
-  assert.strictEqual(a.qtd, 0);
-  assert.deepStrictEqual(a.variacoes.map((x) => x.codigo), ["fixo_maior", "fixo_maior", "saldo0"]);
+  assert.strictEqual(a.ok, true);
+  assert.strictEqual(a.qtd, 49);
+  assert.deepStrictEqual(a.variacoes.map((x) => [x.qtd, x.codigo]), [[37, "ok"], [12, "ok"], [0, "saldo0"]]);
 });
 
-t("simular fixo: variação que sobra depois do teto recebe 'limite'", () => {
+t("simular fixo: variação com saldo menor que o fixo entra com todo o saldo; as outras com o fixo", () => {
   const base = R.normalizarBase(RESP_ITENS);
-  const sim = R.simular(base, { regra: { modo: "fixo", valor: 10 }, excecoes: {} }, {});
-  assert.deepStrictEqual(sim.anuncios[0].variacoes.map((x) => [x.qtd, x.codigo]), [[10, "ok"], [0, "limite"], [0, "saldo0"]]);
+  const sim = R.simular(base, { regra: { modo: "fixo", valor: 20 }, excecoes: {} }, {});
+  assert.deepStrictEqual(sim.anuncios[0].variacoes.map((x) => [x.qtd, x.codigo]), [[20, "ok"], [12, "ok"], [0, "saldo0"]]);
+  assert.strictEqual(sim.anuncios[0].qtd, 32);
 });
 
 t("exceções por anúncio: herdar / % próprio / fixo próprio / excluir", () => {
   const base = R.normalizarBase(RESP_ITENS);
   const sim = R.simular(base, { regra: { modo: "pct", valor: 50 }, excecoes: { 101: { modo: "fixo", valor: 5 }, 102: { modo: "excluir" } } }, {});
-  assert.deepStrictEqual(sim.anuncios[0].variacoes.map((x) => x.qtd), [5, 0, 0]);
+  assert.deepStrictEqual(sim.anuncios[0].variacoes.map((x) => x.qtd), [5, 5, 0]);
   assert.strictEqual(sim.anuncios[0].regra.herdada, false);
   assert.strictEqual(sim.anuncios[1].ok, false);
   assert.strictEqual(sim.anuncios[1].variacoes[0].codigo, "excluido");

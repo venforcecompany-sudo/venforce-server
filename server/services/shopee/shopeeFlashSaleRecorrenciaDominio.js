@@ -351,29 +351,15 @@ function avaliar(v, regra, descontoMinimo, descontoMaximo) {
   return r;
 }
 
+// Fixo vale POR VARIAÇÃO: cada variação elegível entra com o valor inteiro;
+// se o saldo dela for menor, entra com todo o saldo (nunca divide entre variações).
 function alocarFixo(variacoes, fixo) {
-  const elegiveis = variacoes.filter((x) => x.elegivelFixo);
-  if (!elegiveis.length) return;
-  const total = elegiveis.reduce((soma, x) => soma + x.saldo, 0);
-  if (total < fixo) {
-    for (const x of elegiveis) {
-      x.codigo = "fixo_maior";
-      x.calculo = `fixo ${fixo} > saldo elegível ${total}`;
-    }
-    return;
-  }
-  let resta = fixo;
-  for (const x of elegiveis) {
-    const q = Math.min(x.saldo, resta);
-    if (q < 1) {
-      x.codigo = "limite";
-      x.calculo = `teto ${fixo} já atingido`;
-      continue;
-    }
+  for (const x of variacoes) {
+    if (!x.elegivelFixo) continue;
+    const q = Math.min(fixo, x.saldo);
     x.qtd = q;
     x.codigo = "ok";
-    x.calculo = `${q} de ${x.saldo} (teto ${fixo})`;
-    resta -= q;
+    x.calculo = q < fixo ? `fixo ${fixo} > saldo ${x.saldo} → todo o saldo` : `${fixo} de ${x.saldo}`;
   }
 }
 

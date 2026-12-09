@@ -6,8 +6,8 @@
 // Semântica (aprovada no protótipo V1):
 // • % vale POR VARIAÇÃO, sobre o saldo atual daquela variação; arredonda para baixo;
 //   saldo 0 nunca entra; resultado 0 não entra.
-// • Fixo é teto TOTAL POR ANÚNCIO: soma o saldo das variações elegíveis; se for menor
-//   que o fixo, o anúncio é pulado; senão distribui em ordem, sem passar do saldo.
+// • Fixo vale POR VARIAÇÃO: cada variação elegível entra com o valor inteiro; se o saldo
+//   dela for menor que o fixo, entra com todo o saldo (nunca distribui).
 // • Preço promocional vem da oferta-base e nunca é alterado aqui. Se o desconto atual
 //   (original × promo) ficou abaixo do mínimo dos critérios, a variação fica fora
 //   ("revalidar") — o desconto nunca é aumentado automaticamente.
@@ -148,18 +148,11 @@
   }
 
   function alocarFixo(vars, fixo) {
-    var el = vars.filter(function (x) { return x.elegivelFixo; });
-    if (!el.length) return;
-    var total = soma(el, function (x) { return x.saldo; });
-    if (total < fixo) {
-      el.forEach(function (x) { x.codigo = "fixo_maior"; x.calculo = "fixo " + fixo + " > saldo elegível " + total; });
-      return;
-    }
-    var resta = fixo;
-    el.forEach(function (x) {
-      var q = Math.min(x.saldo, resta);
-      if (q < 1) { x.codigo = "limite"; x.calculo = "teto " + fixo + " já atingido"; return; }
-      x.qtd = q; x.codigo = "ok"; x.calculo = q + " de " + x.saldo + " (teto " + fixo + ")"; resta -= q;
+    vars.forEach(function (x) {
+      if (!x.elegivelFixo) return;
+      var q = Math.min(fixo, x.saldo);
+      x.qtd = q; x.codigo = "ok";
+      x.calculo = q < fixo ? "fixo " + fixo + " > saldo " + x.saldo + " → todo o saldo" : fixo + " de " + x.saldo;
     });
   }
 
