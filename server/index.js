@@ -116,6 +116,7 @@ const externalFirebaseRoutes = require("./routes/externalFirebaseRoutes");
 const tiktokShopRoutes = require("./routes/tiktokShopRoutes");
 const shopeeRoutes = require("./routes/shopeeRoutes");
 const shopeeFlashSaleRoutes = require("./routes/shopeeFlashSaleRoutes");
+const shopeeFlashSaleRecorrenciaRoutes = require("./routes/shopeeFlashSaleRecorrenciaRoutes");
 const integracoesMatrizRoutes = require("./routes/integracoesMatrizRoutes");
 const sellerRoutes = require("./routes/sellerRoutes");
 const { ensureCentralVendasTables } = require("./services/centralVendas/centralVendasRepository");
@@ -146,6 +147,7 @@ const {
   ensureFinanceiroAdsCacheSchema,
   ensureFinanceiroFullCacheSchema,
   ensureShopeeGrantsSchema,
+  ensureShopeeFlashSaleRecorrenciaSchema,
 } = require("./services/schema/schemaEnsure");
 const { logReadinessNoBoot, verificarSchemaV3 } = require("./services/schema/schemaReadiness");
 const {
@@ -893,6 +895,7 @@ app.use("/usuario-imagens", usuarioImagemRoutes);
 app.use("/", tiktokShopRoutes);
 app.use("/shopee", shopeeRoutes);
 app.use("/shopee/live/flash-sale", shopeeFlashSaleRoutes);
+app.use("/shopee/live/flash-sale", shopeeFlashSaleRecorrenciaRoutes);
 app.use("/integracoes", integracoesMatrizRoutes);
 app.use("/", automacoesRoutes);
 app.use("/", entregasClienteRoutes);
@@ -2278,6 +2281,14 @@ function etapasDeBoot() {
       aoFalhar: (err) => console.error("[schema] erro ao garantir schema de shopee_grants no boot:", err.message),
     },
     {
+      // Recorrência diária de ofertas relâmpago: schema sempre seguro/aditivo;
+      // execução real só com SHOPEE_FLASH_SALE_RECORRENCIA_WORKER_ENABLED=true.
+      nome: "shopee-flash-sale-recorrencia",
+      executar: () => ensureShopeeFlashSaleRecorrenciaSchema(),
+      aoConcluir: () => require("./services/shopee/shopeeFlashSaleRecorrenciaWorker").shopeeFlashSaleRecorrenciaWorker.iniciar(),
+      aoFalhar: (err) => console.error("[schema] erro ao garantir schema da recorrência Shopee no boot:", err.message),
+    },
+    {
       // /setup é desabilitado em produção — as colunas novas de `custos`
       // (produto_nome, variacao_nome, updated_at) são garantidas aqui.
       nome: "custos-colunas",
@@ -2370,6 +2381,8 @@ async function encerrarComGraca(sinal) {
     // Promo Snapshot: mesma parada cooperativa (o run interrompido fica
     // retomável pelo próximo run da conta).
     Promise.resolve().then(() => promoSnapshotRuntime.parar()),
+    // Recorrência Shopee: o worker só lê/cria no tick; parar cancela o timer.
+    Promise.resolve().then(() => require("./services/shopee/shopeeFlashSaleRecorrenciaWorker").shopeeFlashSaleRecorrenciaWorker.parar()),
     observabilityService.shutdown(),
     servidorFechado,
   ]);

@@ -17,7 +17,7 @@
   function vigente(t) { return t.n === state.seq[t.k] && t.c === state.contaGen; }
   var state = {
     contaGen: 0,
-    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, criterios: 0 },
+    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, criterios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
     contas: [],
     contaId: null,
     ofertas: { lista: [], total: 0, offset: 0, limit: 20, type: 0 },
@@ -25,6 +25,17 @@
     horarios: [],
     buscouHorarios: false,
     criteriosCarregados: false,
+    // Recorrência (V1). porConta = rascunho por conta (o que está nos campos); servidor =
+    // configuração salva, prévia e histórico da API de recorrência (RECORRENCIA-CONTRATO.md).
+    rec: {
+      porConta: {},
+      servidor: null,
+      histAberto: false,
+      janela: { ofertas: [], horarios: [], criterios: null, carregada: false, erro: null },
+      base: { id: null, dados: null, carregando: false, erro: null },
+      cfgAberta: false, previaAberta: false, previaFiltro: "todos", diaSel: null,
+    },
+    dup: { origem: null, base: null, carregando: false, horarios: [], enviando: false },
   };
 
   var STATUS_OFERTA = { 0: "Excluída", 1: "Habilitada", 2: "Desabilitada", 3: "Rejeitada pelo sistema" };
@@ -78,6 +89,13 @@
     var n = Number(v);
     if (!isFinite(n)) return String(v);
     return n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  // Lista: dd/mm/aaaa hh:mm, sem segundos (o detalhe continua com fmtTs completo).
+  function fmtCurto(sec) {
+    if (typeof sec !== "number" || !isFinite(sec)) return "—";
+    var d = new Date(sec * 1000);
+    if (isNaN(d.getTime())) return "—";
+    return pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1) + "/" + d.getFullYear() + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
   }
   function pad2(n) { return (n < 10 ? "0" : "") + n; }
   function paraInputLocal(d) {
@@ -235,8 +253,10 @@
   }
 
   async function validarConta(c) {
-    var g = novaCarga("contas");
+    // definirConta(null) ANTES da guarda: ele incrementa contaGen, e a guarda criada antes
+    // disso ficaria vencida — a troca direta entre duas lojas Shopee travava em "Verificando".
     definirConta(null);
+    var g = novaCarga("contas");
     mostrarConteudo(false);
     if (!c.pronto || !c.id) { avisoLoja(""); return; } // o Shell mostra o estado do contexto
     if (!c.meta || c.meta.marketplace !== "shopee") {
@@ -279,12 +299,19 @@
     limpar($("corpoCriterios"));
     limpar($("avisoCriterios"));
     state.ofertas.offset = 0;
+    fecharDuplicar();
+    reiniciarRecorrencia();
     if (novo) {
       state.ofertas.lista = [];
       state.ofertas.total = 0;
       renderOfertas();
       carregarOfertas(true);
       if ($("cardCriterios").open) carregarCriterios();
+      carregarJanela();
+      var cfg = configDaConta();
+      if (cfg.baseId) carregarBase(cfg.baseId);
+      carregarRecServidor();
+      carregarHistorico();
     } else {
       state.ofertas.lista = [];
       state.ofertas.total = 0;
@@ -322,6 +349,7 @@
     if (r.aviso) $("avisoOfertas").appendChild(msg("Aviso da Shopee: " + r.aviso, "warn"));
     renderOfertas();
     atualizaBotoesOfertas();
+    atualizarPainel(); // o seletor de oferta-base usa a página atual da lista
   }
 
   function atualizaBotoesOfertas() {
@@ -340,7 +368,7 @@
     if (!state.contaId) {
       var tr0 = el("tr");
       var td0 = el("td", "Selecione uma conta para ver as ofertas.");
-      td0.colSpan = 9;
+      td0.colSpan = 10;
       tr0.appendChild(td0);
       corpo.appendChild(tr0);
       return;
@@ -348,21 +376,24 @@
     if (!o.lista.length) {
       var trv = el("tr");
       var tdv = el("td", "Nenhuma oferta encontrada.");
-      tdv.colSpan = 9;
+      tdv.colSpan = 10;
       trv.appendChild(tdv);
       corpo.appendChild(trv);
       return;
     }
     o.lista.forEach(function (of) {
       var tr = el("tr");
+      tr.setAttribute("data-fs", String(of.flash_sale_id));
+      if (state.rec.base.id != null && Number(of.flash_sale_id) === Number(state.rec.base.id)) tr.className = "is-base";
       tr.appendChild(el("td", of.flash_sale_id, "mono"));
-      tr.appendChild(el("td", fmtTs(Number(of.start_time))));
-      tr.appendChild(el("td", fmtTs(Number(of.end_time))));
+      tr.appendChild(el("td", fmtCurto(Number(of.start_time)), "num"));
+      tr.appendChild(el("td", fmtCurto(Number(of.end_time)), "num"));
       tr.appendChild(el("td", textoStatusOferta(of.status)));
       tr.appendChild(el("td", textoTipoOferta(of.type)));
       tr.appendChild(el("td", (of.enabled_item_count == null ? "—" : of.enabled_item_count) + " / " + (of.item_count == null ? "—" : of.item_count)));
       tr.appendChild(el("td", of.remindme_count == null ? "—" : String(of.remindme_count)));
       tr.appendChild(el("td", of.click_count == null ? "—" : String(of.click_count)));
+      tr.appendChild(celulaRecorrencia(of));
       var tda = el("td");
       var box = el("div", null, "actions");
       var bd = el("button", "Detalhe");
@@ -384,6 +415,13 @@
         be.addEventListener("click", function () { excluirOferta(of, be, $("avisoOfertas")); });
         box.appendChild(be);
       }
+      var bdup = el("button", "Duplicar");
+      bdup.type = "button";
+      bdup.setAttribute("data-acao", "duplicar");
+      bdup.disabled = !(Number(of.item_count) > 0) || Number(of.status) === 0;
+      if (bdup.disabled) bdup.title = "Oferta sem itens ou excluída: nada a copiar.";
+      bdup.addEventListener("click", function () { abrirDuplicar(of); });
+      box.appendChild(bdup);
       tda.appendChild(box);
       tr.appendChild(tda);
       corpo.appendChild(tr);
@@ -1343,9 +1381,921 @@
     }
   }
 
+  // ---------- Recorrência diária (V1 · painel integrado) ----------
+  // A prévia local lê oferta-base, saldo, preços, critérios e janelas nas rotas existentes
+  // (3, 1, 4, 5). Salvar, ligar/pausar, a prévia do servidor e o histórico usam a API de
+  // recorrência do backend (RECORRENCIA-CONTRATO.md §1–§5). Nenhuma rota daqui cria oferta:
+  // a execução é só do worker do servidor (flag desligada por padrão).
+  function recPath(conta, sufixo) { return FS_BASE + "/contas/" + conta + "/recorrencia" + (sufixo || ""); }
+  var R = window.VFRecorrenciaFS;
+  var HIST_LIMITE = 20;
+  var DIAS_JANELA = 7;
+  var WD = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+  var DSTATUS = {
+    ocupado: ["Dia ocupado", "t-warning", "■"],
+    sem_periodo: ["Sem período integral", "t-warning", "▲"],
+    sem_itens: ["Sem itens elegíveis", "t-danger", "✕"],
+    pausado: ["Não agendado", "t-neutral", "‖"],
+    hoje_livre: ["Fora da janela", "t-neutral", "–"],
+    sem_base: ["Sem oferta-base", "t-neutral", "○"],
+    proxima: ["Próxima criação", "t-primary", "◆"],
+    planejado: ["Planejado", "t-neutral", "◇"],
+    agendado: ["Agendado pela recorrência", "t-success", "●"],
+    em_andamento: ["Em andamento (recorrência)", "t-info", "▶"],
+  };
+  function dstatus(s) { return DSTATUS[s] || [s || "?", "t-neutral", "?"]; }
+  var TOM_EXEC = {
+    criada: "t-success", reconciliada: "t-success",
+    parcial: "t-warning", sem_itens: "t-warning", itens_pendentes: "t-warning", incerta: "t-warning",
+    falhou: "t-danger", pulada: "t-neutral", pendente: "t-neutral", criando: "t-info",
+  };
+  var MOTIVO = {
+    saldo0: ["Saldo 0", "t-danger"],
+    arred0: ["Arredondou para 0", "t-warning"],
+    fixo_maior: ["Fixo maior que o saldo do anúncio", "t-warning"],
+    limite: ["Limite do anúncio atingido", "t-neutral"],
+    revalidar: ["Revalidar desconto", "t-warning"],
+    excluido: ["Excluído pela operação", "t-neutral"],
+    inativa: ["Inativa na base", "t-neutral"],
+    regra_invalida: ["Regra inválida", "t-danger"],
+    desconto_acima: ["Desconto acima do máximo", "t-warning"],
+  };
+
+  function badge(tom, glifo, texto) {
+    var b = el("span", null, "badge " + tom);
+    if (glifo) { var i = el("span", glifo); i.setAttribute("aria-hidden", "true"); b.appendChild(i); }
+    b.appendChild(document.createTextNode(texto));
+    return b;
+  }
+  function brl(n) { return n == null ? "—" : Number(n).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }); }
+  function pct(x) { return x == null ? "—" : (Math.round(x * 1000) / 10).toLocaleString("pt-BR") + "%"; }
+  function fmtDia(d, off) {
+    var r = off === 0 ? " (hoje)" : off === 1 ? " (amanhã)" : "";
+    return WD[d.getDay()] + " " + pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1) + r;
+  }
+  function novaConfig() { return { baseId: null, regra: { modo: "pct", valor: "50" }, rascunhos: { pct: "50", fixo: "10" }, excecoes: {}, sujo: false }; }
+  function novoServidor() {
+    return { carregando: false, carregado: false, erro: null, rec: null, salvando: false, alternando: false, acao: null,
+      previa: null, hist: { carregando: false, erro: null, dados: null } };
+  }
+  function marcarSujo() { configDaConta().sujo = true; }
+  function versaoSnap(rec) { var v = rec && rec.base ? rec.base.snapshotVersao : null; return v == null ? "snapshot (versão não informada)" : "snapshot v" + v; }
+  function dataIso(iso) { var d = iso ? new Date(iso) : null; return d && !isNaN(d.getTime()) ? fmtCurto(Math.floor(d.getTime() / 1000)) : "—"; }
+  function diaBr(s) { var m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(String(s || "")); return m ? m[3] + "/" + m[2] + "/" + m[1] : (s || "—"); }
+
+  function configDaConta() {
+    var id = state.contaId;
+    if (!id) return novaConfig();
+    if (!state.rec.porConta[id]) state.rec.porConta[id] = novaConfig();
+    return state.rec.porConta[id];
+  }
+
+  function reiniciarRecorrencia() {
+    state.seq.janela++; state.seq.base++;
+    state.seq.recServ++; state.seq.recAcao++; state.seq.recPrevia++; state.seq.recHist++;
+    state.rec.servidor = novoServidor();
+    state.rec.janela = { ofertas: [], horarios: [], criterios: null, carregada: false, erro: null };
+    state.rec.base = { id: null, dados: null, carregando: false, erro: null };
+    state.rec.cfgAberta = false;
+    state.rec.previaAberta = false;
+    state.rec.diaSel = null;
+    renderRecorrencia();
+  }
+
+  function limitesJanela() {
+    var hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+    var fim = new Date(hoje.getTime()); fim.setDate(fim.getDate() + DIAS_JANELA);
+    return { inicioDia: Math.floor(hoje.getTime() / 1000), fim: Math.floor(fim.getTime() / 1000) - 1 };
+  }
+
+  async function carregarJanela() {
+    if (!state.contaId) return;
+    var g = novaCarga("janela");
+    var conta = state.contaId;
+    var lim = limitesJanela();
+    var agora = Math.floor(Date.now() / 1000);
+    var rs = await Promise.all([
+      api(FS_BASE + "/contas/" + conta + "/ofertas?type=0&offset=0&limit=100&startTime=" + lim.inicioDia + "&endTime=" + lim.fim),
+      api(FS_BASE + "/contas/" + conta + "/horarios?startTime=" + agora + "&endTime=" + lim.fim),
+      api(FS_BASE + "/contas/" + conta + "/criterios"),
+    ]);
+    if (!vigente(g)) return;
+    var j = state.rec.janela;
+    var erros = [];
+    if (rs[0].ok) j.ofertas = rs[0].dados && Array.isArray(rs[0].dados.flash_sale_list) ? rs[0].dados.flash_sale_list : [];
+    else erros.push("ofertas da semana: " + erroTexto(rs[0]));
+    if (rs[1].ok) j.horarios = Array.isArray(rs[1].dados) ? rs[1].dados : [];
+    else erros.push("horários da Shopee: " + erroTexto(rs[1]));
+    j.criterios = rs[2].ok ? rs[2].dados || null : null;
+    j.carregada = rs[0].ok && rs[1].ok;
+    j.erro = erros.length ? erros.join(" · ") : null;
+    renderRecorrencia();
+  }
+
+  async function carregarBase(id) {
+    var fsId = idNumero(id);
+    if (!state.contaId || !fsId) return;
+    var g = novaCarga("base");
+    var conta = state.contaId;
+    state.rec.base = { id: fsId, dados: null, carregando: true, erro: null };
+    renderRecorrencia();
+    renderOfertas();
+    var r = await api(FS_BASE + "/contas/" + conta + "/ofertas/" + fsId + "/itens?offset=0&limit=100");
+    if (!vigente(g)) return;
+    state.rec.base.carregando = false;
+    if (!r.ok) state.rec.base.erro = erroTexto(r);
+    else state.rec.base.dados = R.normalizarBase(r.dados || {});
+    renderRecorrencia();
+  }
+
+  function usarComoBase(of) {
+    var cfg = configDaConta();
+    var id = idNumero(of.flash_sale_id);
+    if (!id || !R.podeSerBase(of).ok) return;
+    if (cfg.baseId !== id) { cfg.baseId = id; cfg.excecoes = {}; cfg.sujo = true; }
+    state.rec.previaAberta = false;
+    carregarBase(id);
+  }
+
+  function celulaRecorrencia(of) {
+    var td = el("td");
+    var id = Number(of.flash_sale_id);
+    if (state.rec.base.id != null && id === Number(state.rec.base.id)) { td.appendChild(badge("t-primary", "◆", "Base")); return td; }
+    var pb = R.podeSerBase(of);
+    if (!pb.ok) { td.appendChild(el("span", pb.motivo, "muted")); return td; }
+    var b = el("button", "Usar como base", "sm");
+    b.type = "button";
+    b.setAttribute("data-acao", "usar-base");
+    b.addEventListener("click", function () { usarComoBase(of); });
+    td.appendChild(b);
+    return td;
+  }
+
+  function simulacaoAtual() {
+    var cfg = configDaConta();
+    var b = state.rec.base;
+    if (!cfg.baseId || !b.dados || b.id !== cfg.baseId) return null;
+    var cr = state.rec.janela.criterios;
+    return R.simular(b.dados, cfg, { descontoMinimo: R.descontoMinimoDosCriterios(cr), descontoMaximo: R.descontoMaximoDosCriterios(cr) });
+  }
+
+  // Com a prévia do servidor vigente (mesmo rascunho), os dias são os dele (sabe o que a
+  // recorrência já agendou); senão, plano local com as janelas reais da Shopee.
+  function planoAtual(sim) {
+    var pv = previaServidorVigente();
+    if (pv) return R.diasDoServidor(pv.dias);
+    var j = state.rec.janela;
+    if (!j.carregada) return [];
+    var rec = state.rec.servidor && state.rec.servidor.rec;
+    return R.planejarDias({
+      agora: new Date(), dias: DIAS_JANELA, ofertas: j.ofertas, horarios: j.horarios,
+      ligada: !!(rec && rec.ativa && rec.worker && rec.worker.habilitado && !configDaConta().sujo),
+      temItens: !!(sim && sim.variacoesOk > 0 && !sim.bloqueio), semBase: !sim,
+    });
+  }
+
+  // ---------- API de recorrência (contrato do backend) ----------
+  async function carregarRecServidor() {
+    if (!state.contaId) return;
+    var g = novaCarga("recServ");
+    var conta = state.contaId;
+    state.rec.servidor.carregando = true;
+    var r = await api(recPath(conta));
+    if (!vigente(g)) return;
+    var sv = state.rec.servidor;
+    sv.carregando = false;
+    if (!r.ok) { sv.erro = erroTexto(r); sv.carregado = false; atualizarPainel(); return; }
+    aplicarRec(r);
+  }
+
+  // Resposta no shape do GET (§1): guarda o estado salvo e, se o rascunho não tem edição
+  // pendente, alinha os campos à configuração salva.
+  function aplicarRec(r) {
+    var sv = state.rec.servidor;
+    sv.carregado = true;
+    sv.erro = null;
+    sv.rec = r.recorrencia || null;
+    var cfg = configDaConta();
+    var h = R.configDoServidor(sv.rec);
+    if (h && h.baseId && !cfg.sujo) {
+      cfg.baseId = h.baseId; cfg.regra = h.regra; cfg.rascunhos = h.rascunhos; cfg.excecoes = h.excecoes;
+      if (state.rec.base.id !== h.baseId) carregarBase(h.baseId);
+      renderOfertas();
+      carregarPreviaServidor();
+    }
+    atualizarPainel();
+  }
+
+  async function salvarRecorrencia() {
+    var sv = state.rec.servidor;
+    var p = R.payloadConfig(configDaConta());
+    if (!state.contaId || !p.ok || sv.salvando || !sv.carregado) return;
+    var g = novaCarga("recAcao");
+    var conta = state.contaId;
+    var enviado = JSON.stringify(p.body);
+    sv.salvando = true;
+    sv.acao = null;
+    atualizarPainel();
+    var r = await api(recPath(conta), { method: "PUT", body: p.body });
+    if (!vigente(g)) return;
+    sv.salvando = false;
+    if (!r.ok) {
+      sv.acao = { tipo: "err", texto: "Não foi salvo: " + erroTexto(r) };
+      atualizarPainel();
+      return;
+    }
+    // Só limpa o "não salvo" se ninguém mexeu nos campos enquanto o PUT corria.
+    var atual = R.payloadConfig(configDaConta());
+    if (atual.ok && JSON.stringify(atual.body) === enviado) configDaConta().sujo = false;
+    sv.acao = { tipo: "ok", texto: "Configuração salva. Nenhuma oferta foi criada e a oferta-base não foi alterada." };
+    aplicarRec(r);
+    carregarHistorico();
+  }
+
+  async function alternarRecorrencia() {
+    var sv = state.rec.servidor;
+    if (!state.contaId || !sv || !sv.rec || sv.alternando) return;
+    var pausar = !!sv.rec.ativa;
+    if (!pausar) {
+      var w = sv.rec.worker || {};
+      var t = "Ligar a recorrência diária desta loja com a configuração salva (oferta-base " + sv.rec.base.flashSaleId + ", " + versaoSnap(sv.rec) + ")?";
+      t += w.habilitado
+        ? "\n\nA execução automática está habilitada no servidor: a partir de " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ") ela cria 1 oferta por dia livre."
+        : "\n\nA execução automática está desligada no servidor: nada é criado até ela ser habilitada.";
+      t += "\nPausar depois não cancela ofertas já criadas.";
+      if (configDaConta().sujo) t += "\n\nAtenção: as alterações não salvas dos campos NÃO entram.";
+      if (!window.confirm(t)) return;
+    }
+    var g = novaCarga("recAcao");
+    var conta = state.contaId;
+    sv.alternando = true;
+    sv.acao = null;
+    atualizarPainel();
+    var r = await api(recPath(conta, "/pausa"), { method: "POST", body: { pausada: pausar } });
+    if (!vigente(g)) return;
+    sv.alternando = false;
+    if (!r.ok) {
+      sv.acao = { tipo: "err", texto: (pausar ? "Não pausou: " : "Não ligou: ") + erroTexto(r) };
+      atualizarPainel();
+      return;
+    }
+    sv.rec = r.recorrencia || null;
+    sv.acao = { tipo: "ok", texto: pausar ? "Recorrência pausada. Ofertas já criadas ou agendadas continuam valendo." : "Recorrência ligada." };
+    atualizarPainel();
+    carregarPreviaServidor();
+    carregarHistorico();
+  }
+
+  // Prévia do servidor (§4): somente leitura, com o rascunho atual dos campos.
+  async function carregarPreviaServidor() {
+    var p = R.payloadPrevia(configDaConta(), DIAS_JANELA);
+    var sv = state.rec.servidor;
+    if (!state.contaId || !p.ok || !sv.carregado) return;
+    var g = novaCarga("recPrevia");
+    var conta = state.contaId;
+    sv.previa = { chave: JSON.stringify(p.body), dados: null, erro: null, carregando: true };
+    atualizarPainel();
+    var r = await api(recPath(conta, "/previa"), { method: "POST", body: p.body });
+    if (!vigente(g)) return;
+    sv.previa.carregando = false;
+    if (!r.ok) sv.previa.erro = erroTexto(r);
+    else sv.previa.dados = r;
+    atualizarPainel();
+  }
+
+  function previaServidorVigente() {
+    var sv = state.rec.servidor;
+    if (!sv || !sv.previa || !sv.previa.dados) return null;
+    var p = R.payloadPrevia(configDaConta(), DIAS_JANELA);
+    return p.ok && JSON.stringify(p.body) === sv.previa.chave ? sv.previa.dados : null;
+  }
+
+  async function carregarHistorico() {
+    if (!state.contaId) return;
+    var g = novaCarga("recHist");
+    var conta = state.contaId;
+    var h = state.rec.servidor.hist;
+    h.carregando = true;
+    var r = await api(recPath(conta, "/historico?offset=0&limit=" + HIST_LIMITE));
+    if (!vigente(g)) return;
+    h = state.rec.servidor.hist;
+    h.carregando = false;
+    h.erro = r.ok ? null : erroTexto(r);
+    if (r.ok) h.dados = r;
+    atualizarPainel();
+  }
+
+  function textoServidor() {
+    var sv = state.rec.servidor;
+    var cfg = configDaConta();
+    if (!sv || (!sv.carregado && !sv.erro)) return ["Lendo a recorrência salva desta loja…", "info"];
+    if (sv.erro) return ["Não foi possível ler a recorrência salva desta loja: " + sv.erro + " Os campos abaixo são um rascunho que não é salvo; nada é agendado.", "err"];
+    var rec = sv.rec;
+    if (!rec) return ["Nenhuma recorrência salva nesta loja. Configure e salve: salvar não cria oferta e a recorrência começa pausada." + (cfg.sujo ? " Há alterações não salvas." : ""), "warn"];
+    var w = rec.worker || {};
+    var t, tom;
+    if (!rec.ativa) { t = "Recorrência salva (" + versaoSnap(rec) + ") e pausada: nenhuma oferta nova é criada. Ofertas já criadas continuam valendo."; tom = "info"; }
+    else if (!w.habilitado) { t = "Recorrência ligada, mas a execução automática está desligada no servidor: nenhuma oferta é criada até ela ser habilitada."; tom = "warn"; }
+    else { t = "Recorrência ligada. Próxima execução: " + dataIso(w.proximaExecucaoEm) + " (" + (w.timezone || "") + ")."; tom = "ok"; }
+    if (cfg.sujo) { t += " Há alterações não salvas: a execução usa a configuração salva."; tom = "warn"; }
+    return [t, tom];
+  }
+
+  function renderSwitch() {
+    var sv = state.rec.servidor;
+    var rec = sv && sv.rec;
+    var sw = $("recSwitch");
+    sw.disabled = !rec || !!sv.alternando || !state.contaId;
+    sw.setAttribute("aria-checked", rec && rec.ativa ? "true" : "false");
+    $("recSwitchTxt").textContent = !rec ? "Desligada" : rec.ativa ? "Ligada" : "Pausada";
+    sw.title = !state.contaId ? "" : !rec ? "Salve a configuração para poder ligar." : rec.ativa ? "Pausar: para de criar dias novos, sem cancelar ofertas." : "Ligar com a configuração salva.";
+  }
+
+  function renderPreviaServidor(corpo) {
+    var sv = state.rec.servidor;
+    var box = el("div", null, "stack");
+    box.id = "recPreviaServidor";
+    var pv = previaServidorVigente();
+    var p = R.payloadPrevia(configDaConta(), DIAS_JANELA);
+    if (sv.previa && sv.previa.carregando) box.appendChild(el("p", "Conferindo no servidor (somente leitura)…", "hint"));
+    else if (sv.previa && sv.previa.erro) box.appendChild(msg("A conferência no servidor falhou: " + sv.previa.erro, "err"));
+    else if (pv) {
+      var si = pv.simulacao || {};
+      var d = pv.desconto || {};
+      box.appendChild(el("p", "Servidor (somente leitura, " + (pv.timezone || "") + "): " + (si.anunciosOk == null ? "?" : si.anunciosOk) + " / " + R.MAX_ANUNCIOS + " anúncios · " +
+        (si.variacoesOk == null ? "?" : si.variacoesOk) + " / " + (si.variacoesTotal == null ? "?" : si.variacoesTotal) + " variações · " + (si.unidades == null ? "?" : si.unidades) + " un." +
+        " · desconto aceito " + (d.minimo == null ? "—" : pct(d.minimo)) + " a " + (d.maximo == null ? "—" : pct(d.maximo)) + ".", "num"));
+      if (si.bloqueio) box.appendChild(msg("Bloqueio do servidor: " + si.bloqueio + ".", "err"));
+      (Array.isArray(pv.avisos) ? pv.avisos : []).forEach(function (a) { box.appendChild(msg(String(a), "warn")); });
+    } else if (sv.previa && sv.previa.dados) {
+      box.appendChild(el("p", "Os campos mudaram desde a última conferência no servidor.", "hint"));
+    } else {
+      box.appendChild(el("p", "Confira a regra com os dados do servidor (somente leitura: não grava nem cria oferta).", "hint"));
+    }
+    var b = el("button", pv ? "Conferir de novo" : "Conferir no servidor", "sm");
+    b.type = "button";
+    b.id = "btnConferirServidor";
+    b.disabled = !p.ok || !sv.carregado || !!(sv.previa && sv.previa.carregando);
+    b.addEventListener("click", function () { carregarPreviaServidor(); });
+    box.appendChild(b);
+    corpo.appendChild(box);
+  }
+
+  function renderHistorico(corpo) {
+    var h = state.rec.servidor.hist;
+    var det = document.createElement("details");
+    det.id = "recHistorico";
+    det.open = state.rec.histAberto;
+    det.addEventListener("toggle", function () { state.rec.histAberto = det.open; });
+    det.appendChild(el("summary", "Histórico de execuções"));
+    if (h.erro) det.appendChild(msg("Não foi possível ler o histórico: " + h.erro, "err"));
+    else if (!h.dados) det.appendChild(el("p", h.carregando ? "Carregando histórico…" : "Histórico ainda não carregado.", "hint"));
+    else {
+      var ex = Array.isArray(h.dados.execucoes) ? h.dados.execucoes : [];
+      if (!ex.length) det.appendChild(el("p", "Nenhuma execução registrada nesta loja.", "hint"));
+      var ul = el("ul", null, "plist");
+      ex.forEach(function (x) {
+        var li = el("li");
+        var topo = el("div", null, "row");
+        topo.appendChild(el("strong", "Dia " + diaBr(x.dia)));
+        topo.appendChild(badge(TOM_EXEC[x.status] || "t-neutral", null, x.statusLabel || x.status || "—"));
+        li.appendChild(topo);
+        var partes = [];
+        if (x.flashSaleId) partes.push("oferta " + x.flashSaleId);
+        if (x.itens) partes.push(x.itens.anuncios + " anúncios · " + x.itens.unidades + " un." + (x.itens.ignorados ? " · " + x.itens.ignorados + " ignorada(s)" : ""));
+        if (x.erroCodigo) partes.push(x.erroCodigo);
+        partes.push("registrada " + dataIso(x.criadoEm));
+        li.appendChild(el("div", partes.join(" · "), "muted"));
+        ul.appendChild(li);
+      });
+      if (ex.length) det.appendChild(ul);
+      if (Number(h.dados.total) > ex.length) det.appendChild(el("p", "Mostrando as " + ex.length + " mais recentes de " + h.dados.total + ".", "hint"));
+    }
+    var b = el("button", "Atualizar histórico", "sm");
+    b.type = "button";
+    b.disabled = h.carregando;
+    b.addEventListener("click", function () { carregarHistorico(); });
+    det.appendChild(b);
+    corpo.appendChild(det);
+  }
+
+  function explicarDia(x) {
+    switch (x.status) {
+      case "ocupado": return x.oferta ? "Já existe a oferta " + x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + "). A recorrência não cria outra oferta no mesmo dia." : "Já existe oferta neste dia. A recorrência não cria outra.";
+      case "agendado": return "Oferta " + (x.oferta ? x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + ")" : "") + " criada pela recorrência para este dia. Pausar não a cancela.";
+      case "em_andamento": return "Oferta " + (x.oferta ? x.oferta.flash_sale_id : "") + " da recorrência em andamento.";
+      case "proxima": return "Primeiro dia livre que a recorrência criaria" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ".";
+      case "planejado": return "Dia seguinte da sequência, se nada mudar" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ".";
+      case "sem_periodo": return "A Shopee não ofereceu janela integral (00:00–23:59) neste dia. O dia seria pulado.";
+      case "hoje_livre": return "A janela integral de hoje já começou. A recorrência só cria dias futuros.";
+      case "sem_base": return "Escolha uma oferta-base para simular este dia (timeslot " + x.timeslotId + " disponível).";
+      case "sem_itens": return "Nenhuma variação passa nas regras atuais. O dia seria pulado.";
+      case "pausado": return "Janela integral disponível" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ", mas nada é criado: a recorrência está pausada, sem configuração salva ou com a execução automática desligada no servidor.";
+      default: return "";
+    }
+  }
+
+  function regraTexto(regra) {
+    if (!regra || regra.modo === "excluir") return "excluído";
+    if (regra.valor == null) return "regra inválida";
+    return (regra.modo === "pct" ? regra.valor + "% do saldo por variação" : "fixo " + regra.valor + " un. por anúncio") + (regra.herdada ? "" : " (exceção)");
+  }
+
+  function renderRecorrencia() {
+    var painel = $("painelRecorrencia");
+    if (!painel || !R) return;
+    if (!state.rec.servidor) state.rec.servidor = novoServidor();
+    renderSwitch();
+    var corpo = $("recCorpo");
+    limpar(corpo);
+    if (!state.contaId) { $("recServidor").textContent = ""; $("recServidor").hidden = true; return; }
+    var ts = textoServidor();
+    $("recServidor").hidden = false;
+    $("recServidor").className = "msg " + ts[1];
+    $("recServidor").textContent = ts[0];
+    var sv = state.rec.servidor;
+    var cfg = configDaConta();
+    var b = state.rec.base;
+    var sim = simulacaoAtual();
+
+    var dl = el("dl", null, "dl");
+    function par(t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v)); }
+    par("Oferta-base", cfg.baseId ? String(cfg.baseId) + (sim ? " · " + sim.anunciosTotal + " anúncios" : "") : "nenhuma");
+    par("Período", "1 por dia · janela integral 00:00–23:59 oferecida pela Shopee");
+    var vg = R.validarRegra(cfg.regra);
+    var nExc = Object.keys(cfg.excecoes).length;
+    par("Estoque", (vg.ok ? regraTexto({ modo: cfg.regra.modo, valor: vg.valor, herdada: true }) : "regra inválida") + (nExc ? " · " + nExc + " exceção(ões)" : ""));
+    var rec = sv.rec, w = rec && rec.worker || {};
+    if (rec) par("Salva", versaoSnap(rec) + " da base " + rec.base.flashSaleId + " · " + dataIso(rec.base.snapshotCriadoEm));
+    par("Execução", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
+      : w.habilitado ? "automática às " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "automática desligada no servidor");
+    if (rec && rec.ultimaExecucao) par("Última execução", diaBr(rec.ultimaExecucao.dia) + " · " + (rec.ultimaExecucao.statusLabel || rec.ultimaExecucao.status));
+    corpo.appendChild(dl);
+
+    var bc = el("button", (state.rec.cfgAberta ? "▾ " : "▸ ") + "Configurar OR base", "primary");
+    bc.type = "button";
+    bc.id = "btnConfigurarBase";
+    bc.setAttribute("aria-expanded", state.rec.cfgAberta ? "true" : "false");
+    bc.setAttribute("aria-controls", "recConfig");
+    bc.addEventListener("click", function () { state.rec.cfgAberta = !state.rec.cfgAberta; renderRecorrencia(); });
+    corpo.appendChild(bc);
+    corpo.appendChild(renderConfig(cfg, sim));
+
+    var pc = R.payloadConfig(cfg);
+    var acoes = el("div", null, "row");
+    var bs = el("button", sv.salvando ? "Salvando…" : "Salvar configuração", "primary");
+    bs.type = "button";
+    bs.id = "btnSalvarRec";
+    bs.disabled = !pc.ok || sv.salvando || !sv.carregado || !!(sim && sim.bloqueio);
+    bs.addEventListener("click", function () { salvarRecorrencia(); });
+    acoes.appendChild(bs);
+    acoes.appendChild(el("span", !pc.ok ? pc.erro : !sv.carregado ? "Salvar depende do servidor." : "Grava a config e um snapshot da base; não cria oferta.", "hint"));
+    corpo.appendChild(acoes);
+    if (sv.acao) corpo.appendChild(msg(sv.acao.texto, sv.acao.tipo));
+
+    corpo.appendChild(el("h3", "Prévia por dia"));
+    var j = state.rec.janela;
+    if (j.erro) corpo.appendChild(msg("Não foi possível ler a semana na Shopee (" + j.erro + "). Dias não confirmados.", "err"));
+    if (!j.carregada && !j.erro) corpo.appendChild(el("p", "Carregando janelas da Shopee…", "hint"));
+    var plano = planoAtual(sim);
+    var doDia = function (off) { return plano.filter(function (x) { return x.off === off; })[0]; };
+    if (plano.length) {
+      if (state.rec.diaSel == null || !doDia(state.rec.diaSel)) {
+        var pref = plano.filter(function (x) { return ["pausado", "sem_base", "sem_itens", "proxima", "agendado"].indexOf(x.status) >= 0; })[0];
+        state.rec.diaSel = pref ? pref.off : plano[Math.min(1, plano.length - 1)].off;
+      }
+      var strip = el("div", null, "strip");
+      strip.id = "recDias";
+      strip.setAttribute("role", "group");
+      strip.setAttribute("aria-label", "Próximos " + DIAS_JANELA + " dias");
+      plano.forEach(function (x) {
+        var m = dstatus(x.status);
+        var bt = el("button");
+        bt.type = "button";
+        bt.setAttribute("data-dia", String(x.off));
+        bt.setAttribute("data-status", x.status);
+        bt.setAttribute("aria-pressed", state.rec.diaSel === x.off ? "true" : "false");
+        bt.setAttribute("aria-label", fmtDia(x.data, x.off) + ": " + m[0]);
+        bt.title = m[0];
+        bt.appendChild(el("span", WD[x.data.getDay()]));
+        bt.appendChild(el("b", pad2(x.data.getDate())));
+        var gi = el("span", m[2], "badge " + m[1]);
+        gi.setAttribute("aria-hidden", "true");
+        bt.appendChild(gi);
+        bt.addEventListener("click", function () { state.rec.diaSel = x.off; renderRecorrencia(); });
+        strip.appendChild(bt);
+      });
+      corpo.appendChild(strip);
+      var dSel = doDia(state.rec.diaSel);
+      var pd = el("p", null, "hint");
+      pd.appendChild(el("strong", fmtDia(dSel.data, dSel.off) + " · " + dstatus(dSel.status)[0] + ": "));
+      pd.appendChild(document.createTextNode(explicarDia(dSel)));
+      corpo.appendChild(pd);
+    }
+
+    if (!cfg.baseId) {
+      var vazio = el("div", null, "empty");
+      vazio.appendChild(el("b", "Sem oferta-base"));
+      vazio.appendChild(el("span", "A recorrência copia itens, variações e preços promocionais de uma oferta existente, sem alterá-la. Use \"Usar como base\" na lista ou \"Configurar OR base\"."));
+      corpo.appendChild(vazio);
+    } else if (b.carregando) {
+      corpo.appendChild(el("p", "Carregando itens da oferta-base…", "hint"));
+    } else if (b.erro) {
+      corpo.appendChild(msg("Não foi possível ler a oferta-base: " + b.erro, "err"));
+    } else if (sim && sim.bloqueio) {
+      corpo.appendChild(msg("A oferta-base tem " + sim.anunciosTotal + " anúncios: o limite é " + R.MAX_ANUNCIOS + ". Escolha outra base.", "err"));
+    } else if (sim) {
+      var mini = el("div", null, "mini");
+      var kpi = function (id, v, t) { var d = el("div"); var bb = el("b", v); bb.id = id; d.appendChild(bb); d.appendChild(el("span", t)); mini.appendChild(d); };
+      kpi("recKpiAnuncios", sim.anunciosOk + " / " + R.MAX_ANUNCIOS, "anúncios (" + sim.anunciosTotal + " na base)");
+      kpi("recKpiVariacoes", sim.variacoesOk + " / " + sim.variacoesTotal, "variações elegíveis");
+      kpi("recKpiUnidades", String(sim.unidades), "unidades na campanha");
+      kpi("recKpiIgnoradas", String(sim.variacoesTotal - sim.variacoesOk), "variações ignoradas");
+      corpo.appendChild(mini);
+      var mot = el("div", null, "chips");
+      mot.id = "recMotivos";
+      var ks = Object.keys(sim.porMotivo);
+      if (!ks.length) mot.appendChild(el("span", "Nenhuma variação ignorada.", "hint"));
+      ks.forEach(function (k) { var mm = MOTIVO[k] || [k, "t-neutral"]; mot.appendChild(badge(mm[1], "✕", mm[0] + " · " + sim.porMotivo[k])); });
+      corpo.appendChild(mot);
+      var dm = R.descontoMinimoDosCriterios(state.rec.janela.criterios);
+      corpo.appendChild(el("p", dm == null
+        ? "Desconto mínimo da Shopee não informado nos critérios: o desconto é conferido só na criação."
+        : "Preço promocional = o da oferta-base (o desconto nunca é aumentado). Abaixo de " + pct(dm) + " de desconto (menor mínimo dos critérios; pode ser maior por categoria) a variação fica fora para revalidar.", "hint"));
+      var bp = el("button", "Ver itens elegíveis e ignorados");
+      bp.type = "button";
+      bp.id = "btnVerPrevia";
+      bp.addEventListener("click", function () {
+        state.rec.previaAberta = true;
+        renderPrevia();
+        if (typeof $("cardPrevia").scrollIntoView === "function") $("cardPrevia").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      corpo.appendChild(bp);
+    }
+
+    corpo.appendChild(el("h3", "Conferência no servidor"));
+    renderPreviaServidor(corpo);
+    renderHistorico(corpo);
+    renderPrevia();
+  }
+
+  function renderConfig(cfg, sim) {
+    var box = el("div", null, "cfg");
+    box.id = "recConfig";
+    box.hidden = !state.rec.cfgAberta;
+    // Oferta-base: ofertas elegíveis da página atual da lista (+ a base escolhida).
+    var lb = el("label", null, "field");
+    lb.appendChild(el("span", "Oferta-base", "lbl"));
+    var sel = document.createElement("select");
+    sel.id = "recBaseSelect";
+    addOption(sel, "", "— Escolha uma oferta-base —");
+    var vistos = {};
+    state.ofertas.lista.forEach(function (of) {
+      var pb = R.podeSerBase(of);
+      var id = Number(of.flash_sale_id);
+      vistos[id] = true;
+      var o = document.createElement("option");
+      o.value = String(id);
+      o.textContent = id + " · " + fmtTs(Number(of.start_time)) + " · " + (of.item_count == null ? "?" : of.item_count) + " anúncios" + (pb.ok ? "" : " — " + pb.motivo);
+      o.disabled = !pb.ok;
+      sel.appendChild(o);
+    });
+    if (cfg.baseId && !vistos[cfg.baseId]) addOption(sel, String(cfg.baseId), String(cfg.baseId) + " (fora desta página da lista)");
+    sel.value = cfg.baseId ? String(cfg.baseId) : "";
+    sel.addEventListener("change", function () {
+      var id = idNumero(sel.value);
+      var c = configDaConta();
+      if (!id) {
+        c.baseId = null; c.excecoes = {}; c.sujo = true; state.seq.base++;
+        state.rec.base = { id: null, dados: null, carregando: false, erro: null };
+        renderRecorrencia(); renderOfertas();
+        return;
+      }
+      var of = state.ofertas.lista.filter(function (x) { return Number(x.flash_sale_id) === id; })[0];
+      if (of) usarComoBase(of);
+    });
+    lb.appendChild(sel);
+    lb.appendChild(el("span", "Cópia por referência: itens, variações e preços promocionais vêm da base, que nunca é alterada. Máx. " + R.MAX_ANUNCIOS + " anúncios. Lista da página atual de ofertas.", "hint"));
+    box.appendChild(lb);
+
+    // Regra geral de estoque
+    var fr = el("div", null, "field");
+    fr.appendChild(el("span", "Estoque da campanha · regra geral", "lbl"));
+    var linha = el("div", null, "row");
+    var seg = el("div", null, "seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Tipo de regra de estoque");
+    [["pct", "% do saldo"], ["fixo", "Quantidade fixa"]].forEach(function (m) {
+      var bt = el("button", m[1]);
+      bt.type = "button";
+      bt.setAttribute("data-acao", "regra-" + m[0]);
+      bt.setAttribute("aria-pressed", cfg.regra.modo === m[0] ? "true" : "false");
+      bt.addEventListener("click", function () {
+        var c = configDaConta();
+        if (c.regra.modo === m[0]) return;
+        c.rascunhos[c.regra.modo] = c.regra.valor;
+        c.regra = { modo: m[0], valor: c.rascunhos[m[0]] };
+        c.sujo = true;
+        renderRecorrencia();
+      });
+      seg.appendChild(bt);
+    });
+    linha.appendChild(seg);
+    var inp = document.createElement("input");
+    inp.type = "text";
+    inp.inputMode = "numeric";
+    inp.id = "recRegraValor";
+    inp.style.width = "72px";
+    inp.value = cfg.regra.valor;
+    inp.setAttribute("aria-label", cfg.regra.modo === "pct" ? "Percentual do saldo por variação" : "Quantidade fixa por anúncio");
+    var erroRegra = el("span", null, "msg err");
+    erroRegra.setAttribute("role", "alert");
+    var syncErro = function () {
+      var v = R.validarRegra(configDaConta().regra);
+      inp.setAttribute("aria-invalid", v.ok ? "false" : "true");
+      erroRegra.hidden = v.ok;
+      erroRegra.textContent = v.ok ? "" : v.erro;
+    };
+    inp.addEventListener("input", function () {
+      configDaConta().regra.valor = inp.value.trim();
+      marcarSujo();
+      syncErro();
+      renderResumoSemConfig();
+    });
+    linha.appendChild(inp);
+    linha.appendChild(el("span", cfg.regra.modo === "pct" ? "% por variação" : "un. por anúncio", "muted"));
+    fr.appendChild(linha);
+    fr.appendChild(erroRegra);
+    fr.appendChild(el("span", cfg.regra.modo === "pct"
+      ? "Sobre o saldo de cada variação, arredondado para baixo; saldo 0 nunca entra."
+      : "Teto total do anúncio, distribuído entre as variações sem passar do saldo; se o saldo elegível for menor, o anúncio é pulado.", "hint"));
+    syncErro();
+    box.appendChild(fr);
+
+    // Exceções por anúncio
+    var fe = el("div", null, "field");
+    fe.appendChild(el("span", "Exceções por anúncio", "lbl"));
+    if (!sim) fe.appendChild(el("span", cfg.baseId ? "Disponível depois de carregar a oferta-base." : "Escolha a oferta-base.", "hint"));
+    else sim.anuncios.forEach(function (a) {
+      var ln = el("div", null, "exc");
+      var nm = el("span", a.nome || ("item " + a.itemId));
+      nm.title = a.nome || "";
+      ln.appendChild(nm);
+      var ctl = el("span", null, "row");
+      var e = cfg.excecoes[a.itemId] || { modo: "herdar" };
+      var s = document.createElement("select");
+      s.setAttribute("data-excecao", String(a.itemId));
+      s.setAttribute("aria-label", "Regra de " + (a.nome || a.itemId));
+      [["herdar", "Regra geral"], ["pct", "% próprio"], ["fixo", "Fixo próprio"], ["excluir", "Excluir"]].forEach(function (o) { addOption(s, o[0], o[1]); });
+      s.value = e.modo;
+      s.addEventListener("change", function () {
+        var c = configDaConta();
+        if (s.value === "herdar") delete c.excecoes[a.itemId];
+        else if (s.value === "excluir") c.excecoes[a.itemId] = { modo: "excluir" };
+        else c.excecoes[a.itemId] = { modo: s.value, valor: s.value === "pct" ? c.rascunhos.pct : c.rascunhos.fixo };
+        c.sujo = true;
+        renderRecorrencia();
+      });
+      ctl.appendChild(s);
+      if (e.modo === "pct" || e.modo === "fixo") {
+        var iv = document.createElement("input");
+        iv.type = "text";
+        iv.inputMode = "numeric";
+        iv.style.width = "56px";
+        iv.value = e.valor;
+        iv.setAttribute("aria-label", e.modo === "pct" ? "Percentual próprio" : "Fixo próprio por anúncio");
+        iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
+        iv.addEventListener("input", function () {
+          e.valor = iv.value.trim();
+          marcarSujo();
+          iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
+          renderResumoSemConfig();
+        });
+        ctl.appendChild(iv);
+      }
+      ln.appendChild(ctl);
+      fe.appendChild(ln);
+    });
+    box.appendChild(fe);
+    return box;
+  }
+
+  function atualizarPainel() {
+    var cfgEl = $("recConfig");
+    if (cfgEl && cfgEl.contains(document.activeElement)) renderResumoSemConfig();
+    else renderRecorrencia();
+  }
+
+  // Re-render sem destruir a configuração (mantém o foco do campo que está sendo digitado).
+  function renderResumoSemConfig() {
+    var cfgEl = $("recConfig");
+    if (!cfgEl) { renderRecorrencia(); return; }
+    var foco = document.activeElement;
+    renderRecorrencia();
+    var novo = $("recConfig");
+    if (novo && novo !== cfgEl) novo.parentNode.replaceChild(cfgEl, novo);
+    if (foco && typeof foco.focus === "function" && document.contains(foco)) foco.focus();
+  }
+
+  function renderPrevia() {
+    var card = $("cardPrevia");
+    var sim = simulacaoAtual();
+    if (!state.rec.previaAberta || !sim || sim.bloqueio) { card.hidden = true; return; }
+    card.hidden = false;
+    var f = state.rec.previaFiltro;
+    Array.prototype.forEach.call(card.querySelectorAll("[data-previa-filtro]"), function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-previa-filtro") === f ? "true" : "false");
+    });
+    $("previaTitulo").textContent = "Prévia · oferta-base " + configDaConta().baseId;
+    var ul = $("previaLista");
+    limpar(ul);
+    sim.anuncios.forEach(function (a) {
+      var vis = a.variacoes.filter(function (x) { return f === "ok" ? x.codigo === "ok" : f === "ign" ? x.codigo !== "ok" : true; });
+      if (!vis.length) return;
+      var li = el("li");
+      var topo = el("div", null, "row");
+      var nome = el("div", null, "grow");
+      nome.appendChild(el("strong", a.nome || ("item " + a.itemId)));
+      nome.appendChild(el("div", "item_id " + a.itemId + " · " + a.variacoesOk + "/" + a.variacoes.length + " variações · " + regraTexto(a.regra) + " · limite " + a.limite + "/comprador", "muted"));
+      topo.appendChild(nome);
+      topo.appendChild(a.ok ? el("strong", a.qtd + " un.", "num") : badge("t-neutral", "✕", "fora"));
+      li.appendChild(topo);
+      var vl = el("ul", null, "vlist");
+      vis.forEach(function (x) {
+        var vli = el("li");
+        vli.appendChild(el("strong", x.nome || (x.modelId ? "model_id " + x.modelId : "Sem variação")));
+        vli.appendChild(el("span", "saldo " + x.saldo + " · " + brl(x.precoPromo) + " (desconto " + pct(x.desconto) + ")", "muted"));
+        vli.appendChild(el("span", x.codigo === "ok" ? x.qtd + " un." : "—", "num"));
+        if (x.calculo && x.calculo !== "—") vli.appendChild(el("span", x.calculo, "mono"));
+        var mm = x.codigo === "ok" ? ["Elegível", "t-success"] : (MOTIVO[x.codigo] || [x.codigo, "t-neutral"]);
+        vli.appendChild(badge(mm[1], x.codigo === "ok" ? "✓" : "✕", mm[0]));
+        vl.appendChild(vli);
+      });
+      li.appendChild(vl);
+      ul.appendChild(li);
+    });
+    if (!ul.children.length) ul.appendChild(el("li", f === "ign" ? "Nenhuma variação ignorada." : "Nenhuma variação elegível.", "empty"));
+  }
+
+  // ---------- Duplicar oferta (rotas 3, 4, 6, 7) ----------
+  function fecharDuplicar() {
+    state.seq.dup++; state.seq.dupHorarios++;
+    state.dup = { origem: null, base: null, carregando: false, horarios: [], enviando: false };
+    if (!$("cardDuplicar")) return;
+    $("cardDuplicar").hidden = true;
+    limpar($("dupResumo"));
+    limpar($("dupHorarios"));
+    limpar($("avisoDuplicar"));
+  }
+
+  async function abrirDuplicar(of) {
+    var id = idNumero(of.flash_sale_id);
+    if (!state.contaId || !id) return;
+    fecharDuplicar();
+    var g = novaCarga("dup");
+    var conta = state.contaId;
+    state.dup.origem = id;
+    state.dup.carregando = true;
+    $("cardDuplicar").hidden = false;
+    $("dupOrigem").textContent = String(id);
+    $("dupResumo").appendChild(el("p", "Lendo os itens da oferta " + id + "…", "hint"));
+    if (typeof $("cardDuplicar").scrollIntoView === "function") $("cardDuplicar").scrollIntoView({ behavior: "smooth", block: "start" });
+    var info = [], models = [], offset = 0, total = 0;
+    for (;;) {
+      var r = await api(FS_BASE + "/contas/" + conta + "/ofertas/" + id + "/itens?offset=" + offset + "&limit=100");
+      if (!vigente(g)) return;
+      if (!r.ok) {
+        state.dup.carregando = false;
+        limpar($("dupResumo"));
+        $("dupResumo").appendChild(msg("Não foi possível ler os itens da oferta: " + erroTexto(r), "err"));
+        return;
+      }
+      var d = r.dados || {};
+      var lote = Array.isArray(d.item_info) ? d.item_info : [];
+      info = info.concat(lote);
+      models = models.concat(Array.isArray(d.models) ? d.models : []);
+      total = Number(d.total_count) || 0;
+      offset += 100;
+      if (!lote.length || offset >= total || offset > 1000) break;
+    }
+    state.dup.carregando = false;
+    state.dup.base = R.normalizarBase({ item_info: info, models: models });
+    renderDupResumo(total);
+  }
+
+  function renderDupResumo(total) {
+    var box = $("dupResumo");
+    limpar(box);
+    var c = R.itensParaDuplicar(state.dup.base);
+    var nVar = c.items.reduce(function (s, it) { return s + (it.models ? it.models.length : 1); }, 0);
+    var t = c.items.length + " anúncios · " + nVar + " variações copiáveis";
+    if (c.ignorados.length) t += " · " + c.ignorados.length + " variação(ões) fora (saldo 0 ou inativa na origem)";
+    box.appendChild(el("p", t, "num"));
+    if (total > state.dup.base.anuncios.length) box.appendChild(msg("A origem tem " + total + " itens, mas só " + state.dup.base.anuncios.length + " puderam ser lidos (limite de paginação da Shopee).", "warn"));
+    if (!c.items.length) box.appendChild(msg("Nada a copiar: nenhuma variação ativa com saldo.", "warn"));
+  }
+
+  function ofertaNoPeriodo(h) {
+    var a = Number(h.start_time), b = Number(h.end_time);
+    var todas = state.ofertas.lista.concat(state.rec.janela.ofertas);
+    return todas.filter(function (o) { return Number(o.status) !== 0 && Number(o.start_time) < b && Number(o.end_time) > a; })[0] || null;
+  }
+
+  async function buscarHorariosDuplicar(btn) {
+    if (!state.contaId || !state.dup.base) return;
+    limpar($("avisoDuplicar"));
+    var agora = Math.floor(Date.now() / 1000);
+    var ini = inputParaSegundos($("dupInicio").value);
+    if (ini == null || ini < agora) { $("dupInicio").value = paraInputLocal(new Date()); ini = agora; }
+    var fim = inputParaSegundos($("dupFim").value);
+    if (fim == null || !(ini < fim)) { $("avisoDuplicar").appendChild(msg("Informe um intervalo válido (início antes do fim).", "err")); return; }
+    var g = novaCarga("dupHorarios");
+    var conta = state.contaId;
+    btn.disabled = true;
+    var r = await api(FS_BASE + "/contas/" + conta + "/horarios?startTime=" + ini + "&endTime=" + fim);
+    btn.disabled = false;
+    if (!vigente(g)) return;
+    var box = $("dupHorarios");
+    limpar(box);
+    if (!r.ok) { $("avisoDuplicar").appendChild(msg(erroTexto(r), "err")); return; }
+    state.dup.horarios = Array.isArray(r.dados) ? r.dados : [];
+    if (!state.dup.horarios.length) { box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "hint")); return; }
+    var copiavel = R.itensParaDuplicar(state.dup.base).items.length > 0;
+    state.dup.horarios.forEach(function (h) {
+      var linha = el("div", null, "horario");
+      linha.appendChild(el("span", fmtTs(Number(h.start_time)) + " → " + fmtTs(Number(h.end_time))));
+      linha.appendChild(el("span", "timeslot_id " + h.timeslot_id, "mono"));
+      if (R.janelaIntegral(h)) linha.appendChild(badge("t-info", null, "dia inteiro"));
+      var occ = ofertaNoPeriodo(h);
+      if (occ) linha.appendChild(badge("t-warning", "■", "já existe a oferta " + occ.flash_sale_id));
+      var b = el("button", "Criar cópia neste horário", "primary");
+      b.type = "button";
+      b.setAttribute("data-timeslot", String(h.timeslot_id));
+      b.disabled = !copiavel;
+      b.addEventListener("click", function () { duplicarNoHorario(h, occ); });
+      linha.appendChild(b);
+      box.appendChild(linha);
+    });
+  }
+
+  function travarHorariosDup(sim) {
+    Array.prototype.forEach.call($("dupHorarios").querySelectorAll("button"), function (b) { b.disabled = sim; });
+  }
+
+  async function duplicarNoHorario(h, occ) {
+    if (!state.contaId || !state.dup.base || state.dup.enviando) return;
+    var timeslotId = idNumero(h.timeslot_id);
+    if (!timeslotId) return;
+    var c = R.itensParaDuplicar(state.dup.base);
+    if (!c.items.length) return;
+    var origem = state.dup.origem;
+    var texto = "Criar uma cópia da oferta " + origem + " em " + fmtTs(Number(h.start_time)) + " → " + fmtTs(Number(h.end_time)) + " com " + c.items.length + " anúncio(s)?\nPreços promocionais e limites da origem; a origem não é alterada.";
+    if (occ) texto += "\n\nAtenção: este período já tem a oferta " + occ.flash_sale_id + ".";
+    if (!window.confirm(texto)) return;
+    var g = state.contaGen;
+    var conta = state.contaId;
+    var rotulo = "Conta: " + rotuloConta(conta) + ". ";
+    var aviso = $("avisoDuplicar");
+    state.dup.enviando = true;
+    travarHorariosDup(true);
+    limpar(aviso);
+    var r = await api(FS_BASE + "/contas/" + conta + "/ofertas", { method: "POST", body: { timeslotId: timeslotId } });
+    var novoId = r.ok && r.dados ? idNumero(r.dados.flash_sale_id) : null;
+    if (!r.ok || !novoId) {
+      state.dup.enviando = false;
+      if (g !== state.contaGen) return;
+      renderResultado(aviso, r.ok ? { ok: false, erro: "A Shopee não devolveu o flash_sale_id da nova oferta. Confira a lista antes de tentar de novo." } : r, rotulo + "Criação da cópia: ");
+      travarHorariosDup(false);
+      return;
+    }
+    // A oferta nova existe: os lotes seguem na MESMA conta (capturada) mesmo se a tela trocar.
+    var resultados = [];
+    var lotes = R.lotes(c.items, 50);
+    var falhou = null, motivo = null;
+    for (var i = 0; i < lotes.length; i++) {
+      var ri = await api(FS_BASE + "/contas/" + conta + "/ofertas/" + novoId + "/itens", { method: "POST", body: { items: lotes[i] } });
+      resultados.push(ri);
+      // Para no 1º lote com erro OU com failed_items (HTTP ok, itens recusados): sem retry
+      // cego e sem seguir enviando; o operador confere a oferta antes de continuar.
+      var st = R.statusDoLote(ri);
+      if (st !== "ok") { falhou = i; motivo = st; break; }
+    }
+    state.dup.enviando = false;
+    if (g !== state.contaGen) return;
+    aviso.appendChild(msg(rotulo + "Oferta " + novoId + " criada como cópia de " + origem + ".", "ok"));
+    resultados.forEach(function (ri, k) { renderResultado(aviso, ri, "Itens, lote " + (k + 1) + " de " + lotes.length + ": "); });
+    if (falhou != null) {
+      aviso.appendChild(msg("O envio parou no lote " + (falhou + 1) + (motivo === "recusados" ? ": itens recusados pela Shopee nesse lote (lista acima)" : "") + "." + (falhou < lotes.length - 1 ? " Os " + (lotes.length - falhou - 1) + " lote(s) seguintes NÃO foram enviados." : "") + " Abra a oferta " + novoId + " e confira antes de tentar de novo.", "warn"));
+    }
+    if (c.ignorados.length) aviso.appendChild(msg(c.ignorados.length + " variação(ões) da origem ficaram fora (saldo 0 ou inativa).", "info"));
+    await carregarOfertas(false);
+    carregarJanela();
+  }
+
   // ---------- Carga / eventos ----------
   // ---------- Eventos ----------
   function ligarEventos() {
+    $("recSwitch").addEventListener("click", function () { alternarRecorrencia(); });
 
     $("filtroType").addEventListener("change", function () {
       state.seq.ofertas++;
@@ -1421,6 +2371,13 @@
 
     $("btnBuscarHorarios").addEventListener("click", function () { buscarHorarios($("btnBuscarHorarios")); });
 
+    $("btnFecharPrevia").addEventListener("click", function () { state.rec.previaAberta = false; renderPrevia(); });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-previa-filtro]"), function (b) {
+      b.addEventListener("click", function () { state.rec.previaFiltro = b.getAttribute("data-previa-filtro"); renderPrevia(); });
+    });
+    $("btnDupFechar").addEventListener("click", fecharDuplicar);
+    $("btnDupHorarios").addEventListener("click", function () { buscarHorariosDuplicar($("btnDupHorarios")); });
+
     $("cardCriterios").addEventListener("toggle", function () {
       if ($("cardCriterios").open) carregarCriterios();
     });
@@ -1431,6 +2388,8 @@
     var depois = new Date(agora.getTime() + 7 * 24 * 60 * 60 * 1000);
     $("novoInicio").value = paraInputLocal(agora);
     $("novoFim").value = paraInputLocal(depois);
+    $("dupInicio").value = paraInputLocal(agora);
+    $("dupFim").value = paraInputLocal(depois);
     ligarEventos();
     // Registrado ANTES do vf-shell.js (module, deferido): nenhum emit de vf:context se perde.
     document.addEventListener("vf:context", aoMudarContexto);
