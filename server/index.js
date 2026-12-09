@@ -104,6 +104,8 @@ const promoSnapshotRoutes = require("./routes/promoSnapshotRoutes");
 // VenForce Resgate: auditoria financeira multiconta (somente leitura no ML; 503 sem a migration).
 const resgateRoutes = require("./routes/resgateRoutes");
 const diagnosticoInicialRoutes = require("./routes/diagnosticoInicialRoutes");
+// Chat de IA interno (SSE, somente leitura). Ver services/chatIa/.
+const chatIaRoutes = require("./routes/chatIaRoutes");
 const adsRoutes = require("./routes/adsRoutes");
 const designImageRoutes = require("./routes/designImageRoutes");
 const designStudioRoutes = require("./routes/designStudioRoutes");
@@ -880,6 +882,7 @@ app.use("/dashboard", dashboardRoutes);
 app.use("/fechamentos", fechamentosFinanceiroRoutes);
 app.use("/fechamentos", fechamentoDebugRoutes);
 app.use("/fechamentos", fechamentoIncidentesRoutes);
+app.use("/chat-ia", chatIaRoutes);
 app.use("/", mlRoutes);
 app.use("/", clienteContasRoutes);
 app.use("/me", meRoutes);

@@ -235,6 +235,7 @@ const UI_ICONS = {
   sair: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path><path d="m16 17 5-5-5-5"></path><path d="M21 12H9"></path>',
   lua: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>',
   sol: '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2"></path><path d="M12 20v2"></path><path d="m4.93 4.93 1.41 1.41"></path><path d="m17.66 17.66 1.41 1.41"></path><path d="M2 12h2"></path><path d="M20 12h2"></path><path d="m6.34 17.66-1.41 1.41"></path><path d="m19.07 4.93-1.41 1.41"></path>',
+  assistente: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M8 9h8"></path><path d="M8 13h5"></path>',
 };
 
 // Tema claro/escuro — vf-theme.js (carregado no <head>) expõe window.vfTheme.
@@ -264,6 +265,122 @@ function botaoTema() {
 function svgIcone(paths, cls, tam = 18) {
   return '<svg class="' + cls + '" width="' + tam + '" height="' + tam + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths + "</svg>";
 }
+
+/* ── Assistente IA — botão no rodapé + loader sob demanda ─────────────────
+   O shell NÃO importa React. O primeiro clique busca `chat-ia.html` (saída do
+   build da ilha), lê os assets hasheados que o Vite gerou e os injeta na
+   página atual; os próximos cliques só reenviam o evento. Falha de carga nunca
+   derruba a sidebar: no máximo um aviso no console. */
+const CHAT_IA_HTML = "chat-ia.html";
+let falhasBundleChatIa = 0;
+
+function carregarChatIa() {
+  if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve();
+  const base = new URL(CHAT_IA_HTML, window.location.href);
+
+  return fetch(CHAT_IA_HTML, { cache: "no-store" })
+    .then((resposta) => {
+      if (!resposta.ok) throw new Error("HTTP " + resposta.status);
+      return resposta.text();
+    })
+    .then((html) => {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+
+      // Só os assets DESTA ilha (os links absolutos de tokens/componentes já
+      // estão na página que abriga o shell).
+      if (!document.querySelector('link[data-vf-chat-ia="true"]')) {
+        const links = doc.querySelectorAll('link[rel="stylesheet"][href]');
+        for (const link of links) {
+          const href = link.getAttribute("href") || "";
+          if (!/assets\/chat-ia\//.test(href)) continue;
+          const elLink = document.createElement("link");
+          elLink.rel = "stylesheet";
+          elLink.href = new URL(href, base).href;
+          elLink.dataset.vfChatIa = "true";
+          (document.head || document.documentElement).appendChild(elLink);
+        }
+      }
+
+      const scripts = doc.querySelectorAll('script[type="module"][src]');
+      for (const script of scripts) {
+        const src = script.getAttribute("src") || "";
+        if (!/assets\/chat-ia\//.test(src)) continue;
+        if (document.querySelector('script[data-vf-chat-ia="true"]')) return;
+        const elScript = document.createElement("script");
+        const url = new URL(src, base);
+        if (falhasBundleChatIa) url.searchParams.set("vf-retry", String(falhasBundleChatIa));
+        elScript.type = "module";
+        elScript.src = url.href;
+        elScript.dataset.vfChatIa = "true";
+        return new Promise((resolve, reject) => {
+          elScript.onload = resolve;
+          elScript.onerror = () => {
+            elScript.remove();
+            falhasBundleChatIa += 1;
+            reject(new Error("Falha ao carregar o bundle do assistente."));
+          };
+          (document.head || document.documentElement).appendChild(elScript);
+        });
+      }
+    })
+    .catch((err) => {
+      window.__vfChatIaCarregando = false;
+      console.warn("[chat-ia] não foi possível carregar a interface do assistente.", err);
+    });
+}
+
+function alternarChatIa() {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  if (window.__vfChatIaIniciado) {
+    document.dispatchEvent(new CustomEvent("vf:chat-ia:toggle"));
+    return;
+  }
+  // Primeira abertura: o bundle lê esta flag ao carregar (ver
+  // frontend-react/src/chat-ia-main.jsx) e monta o drawer já aberto.
+  window.__vfChatIaAbrirAoCarregar = true;
+  if (window.__vfChatIaCarregando) return;
+  window.__vfChatIaCarregando = true;
+  carregarChatIa().then(() => {
+    window.__vfChatIaCarregando = false;
+  });
+}
+
+function botaoAssistente() {
+  const btn = el("button", "vf-shell__logout vf-shell__assistente");
+  btn.type = "button";
+  btn.innerHTML = svgIcone(UI_ICONS.assistente, "vf-shell__assistente-icon", 16);
+  btn.dataset.tip = "Assistente IA (Alt+/)";
+  btn.setAttribute("aria-label", "Abrir assistente de IA");
+  btn.addEventListener("click", () => alternarChatIa());
+  return btn;
+}
+
+// Atalho global Alt+/ (toggle). Ignorado quando o foco está digitando FORA do
+// drawer — dentro dele, o atalho continua valendo para fechar. Só funciona
+// depois que o backend anunciou o chat habilitado (GET /chat-ia/status).
+function atalhoChatIa(event) {
+  if (typeof window !== "undefined" && window.__vfChatIaHabilitado !== true) return;
+  if (!event || !event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key !== "/" && event.code !== "Slash") return;
+  const alvo = event.target;
+  // O drawer do chat vive num portal do Radix direto em <body>, FORA de
+  // #vf-chat-ia-root — por isso o marcador data-vf-chat-ia no próprio painel.
+  const dentroDoDrawer = !!(
+    alvo &&
+    typeof alvo.closest === "function" &&
+    (alvo.closest("[data-vf-chat-ia]") || alvo.closest("#vf-chat-ia-root"))
+  );
+  const digitando =
+    !!alvo && (alvo.tagName === "INPUT" || alvo.tagName === "TEXTAREA" || alvo.isContentEditable === true);
+  if (digitando && !dentroDoDrawer) return;
+  event.preventDefault();
+  alternarChatIa();
+}
+
+if (typeof document !== "undefined") {
+  document.addEventListener("keydown", atalhoChatIa);
+}
+
 
 // Fora da sidebar para todos os perfis, mas ainda registradas em MODULOS/GLOBAIS
 // (rota, gating e destaque continuam valendo) — acessíveis só por URL direta:
@@ -656,6 +773,41 @@ export function createVfShell(options = {}) {
      esquema de cache do avatar de cliente: a última foto fica no
      sessionStorage (chave por usuário) para a próxima página não piscar. */
   const perfilApi = options.perfilApi && typeof options.perfilApi.carregar === "function" ? options.perfilApi : null;
+
+  /* ── Capacidade do Assistente IA ─────────────────────────────────────────
+     O botão e o atalho Alt+/ só existem depois que GET /chat-ia/status
+     responde habilitado=true para o usuário logado. API antiga (404), sessão
+     expirada (401), papel sem acesso (403), chat desligado (503), rede ou
+     JSON inválido = botão oculto, sem aviso visível. */
+  const chatIaStatusApi =
+    typeof options.chatIaStatusApi === "function" ? options.chatIaStatusApi : () => vfApi.get("/chat-ia/status");
+  let chatIaHabilitado = false;
+  let chatIaStatusConsultado = false;
+  // Insere o botão no rodapé já montado sem um render completo — um status
+  // lento não pode fechar um dropdown que o usuário abriu entretanto.
+  function aplicarBotaoChatIa() {
+    const footer = host && host.querySelector(".vf-shell__footer");
+    if (!footer || footer.querySelector(".vf-shell__assistente")) return false;
+    const botao = botaoAssistente();
+    const tema = footer.querySelector(".vf-shell__theme");
+    if (tema) footer.insertBefore(botao, tema);
+    else footer.appendChild(botao);
+    return true;
+  }
+  function consultarChatIa() {
+    if (chatIaStatusConsultado) return;
+    chatIaStatusConsultado = true;
+    Promise.resolve()
+      .then(() => chatIaStatusApi())
+      .catch(() => null)
+      .then((data) => {
+        if (!data || data.ok === false || data.habilitado !== true) return;
+        chatIaHabilitado = true;
+        if (win) win.__vfChatIaHabilitado = true;
+        if (!aplicarBotaoChatIa()) redesenhar();
+      });
+  }
+
   let meuAvatar = null;
   let perfilMenuAberto = false;
   let perfilOcupado = false;
@@ -847,6 +999,17 @@ export function createVfShell(options = {}) {
   }
 
   function doLogout() {
+    if (win) {
+      win.__vfChatIaAbrirAoCarregar = false;
+      win.__vfChatIaHabilitado = false;
+      doc.dispatchEvent(new win.Event("vf:chat-ia:logout"));
+    }
+    chatIaHabilitado = false;
+    try {
+      sessao && sessao.removeItem("vf-chat-ia:v1");
+    } catch {
+      /* A sessão em memória já recebeu o evento de logout. */
+    }
     ctxStore.clearOperationalContext(); // D12 — logout limpa o contexto operacional
     try {
       storage && storage.removeItem(TOKEN_KEY);
@@ -1147,6 +1310,7 @@ export function createVfShell(options = {}) {
     sair.dataset.tip = "Sair";
     sair.setAttribute("aria-label", "Sair");
     sair.addEventListener("click", () => onCommand("logout"));
+    if (chatIaHabilitado) footer.appendChild(botaoAssistente());
     if (typeof window !== "undefined" && window.vfTheme) footer.appendChild(botaoTema());
     footer.appendChild(sair);
     host.appendChild(footer);
@@ -1631,6 +1795,7 @@ export function createVfShell(options = {}) {
   const unsubscribe = ctxStore.subscribe((snap) => render(snap));
   recarregarAvatares();
   recarregarMeuAvatar();
+  consultarChatIa();
 
   return {
     setUnificacaoUiEnabled(value) {
