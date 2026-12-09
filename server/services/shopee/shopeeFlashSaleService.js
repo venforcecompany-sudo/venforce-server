@@ -23,6 +23,11 @@ const PATHS = Object.freeze({
   excluirItens: "/api/v2/shop_flash_sale/delete_shop_flash_sale_items",
 });
 
+// HOTFIX 2026-12-08: a Shopee recusa get_time_slot_id com "start_time should be
+// >= now" quando o start cai no segundo corrente (o relógio dela já avançou).
+// Chamadas próximas de agora ganham esta margem; datas futuras não mudam.
+const MARGEM_START_HORARIOS_SEGUNDOS = 30;
+
 const ERROS_FLASH_SALE = Object.freeze({
   PARAMETRO_INVALIDO: [400, "Parâmetro inválido."],
   NAO_CONFIGURADO: [503, "App Shopee LIVE não configurado no servidor."],
@@ -392,12 +397,21 @@ function createShopeeFlashSaleService({
     if (!Number.isSafeInteger(startTime) || startTime <= 0) throw invalido("start_time inválido.");
     if (!Number.isSafeInteger(endTime) || endTime <= 0) throw invalido("end_time inválido.");
     if (startTime >= endTime) throw invalido("start_time deve ser menor que end_time.");
-    if (startTime < Math.floor(now() / 1000) - 60) throw invalido("start_time não pode estar no passado.");
+    const agoraSegundos = Math.floor(now() / 1000);
+    if (startTime < agoraSegundos - 60) throw invalido("start_time não pode estar no passado.");
     if (endTime > 2145887999) throw invalido("end_time excede o máximo permitido.");
+
+    // Só aproxima para a margem quando o start pedido está dentro dela; um
+    // start já futuro (ex.: amanhã) chega à Shopee sem deslocamento.
+    const startTimeEfetivo = Math.max(startTime, agoraSegundos + MARGEM_START_HORARIOS_SEGUNDOS);
+    if (startTimeEfetivo >= endTime) {
+      throw invalido(`start_time com margem de ${MARGEM_START_HORARIOS_SEGUNDOS}s deve ser menor que end_time.`);
+    }
+
     return executar(clienteContaId, {
       method: "GET",
       path: PATHS.listarHorarios,
-      params: { start_time: startTime, end_time: endTime },
+      params: { start_time: startTimeEfetivo, end_time: endTime },
     });
   }
 
