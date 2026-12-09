@@ -492,6 +492,7 @@
     var o = state.ofertas;
     if (!state.contaId) { linhaVazia(corpo, 7, "Selecione uma conta para ver as ofertas."); return; }
     if (!o.lista.length) { linhaVazia(corpo, 7, "Nenhuma oferta encontrada neste filtro."); return; }
+    var contaDaLista = state.contaId;
     o.lista.forEach(function (of) {
       var tr = el("tr");
       tr.setAttribute("data-fs", String(of.flash_sale_id));
@@ -518,9 +519,52 @@
       if (bdup.disabled) bdup.title = "Oferta sem itens ou excluída: nada a copiar.";
       bdup.addEventListener("click", function () { abrirDuplicar(of); });
       box.appendChild(bdup);
+      // Lixeira direta: mesma regra do botão "Excluir oferta" do Detalhe (futura, status 1/2).
+      if (Number(of.type) === 1 && (Number(of.status) === 1 || Number(of.status) === 2)) {
+        box.appendChild(botaoExcluirLinha(of, contaDaLista));
+      }
       tr.appendChild(td(box, "sfs-col-acoes"));
       corpo.appendChild(tr);
     });
+  }
+
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  function iconeLixeira() {
+    if (typeof document.createElementNS !== "function") return null;
+    var svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "16");
+    svg.setAttribute("height", "16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "2");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    ["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v6", "M14 11v6"].forEach(function (d) {
+      var p = document.createElementNS(SVG_NS, "path");
+      p.setAttribute("d", d);
+      svg.appendChild(p);
+    });
+    return svg;
+  }
+
+  // Botão de lixeira da linha: reaproveita excluirOferta (confirmação + digitação do ID).
+  function botaoExcluirLinha(of, contaDaLista) {
+    var b = el("button", null, "vf-btn vf-btn--sm vf-btn--ghost vf-btn--icon sfs-perigo");
+    b.type = "button";
+    b.setAttribute("data-acao", "excluir");
+    b.setAttribute("aria-label", "Excluir oferta");
+    b.title = "Excluir oferta " + of.flash_sale_id;
+    var ic = iconeLixeira();
+    if (ic) b.appendChild(ic); else b.textContent = "🗑";
+    b.addEventListener("click", function () {
+      // Lista desatualizada (conta trocada depois da renderização): não exclui nada.
+      if (state.contaId == null || state.contaId !== contaDaLista) return;
+      excluirOferta(of, b, $("avisoOfertas"));
+    });
+    return b;
   }
 
   // Situação = fase da oferta (próxima/em andamento/encerrada) + estado só quando foge do normal.
