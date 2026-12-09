@@ -32,6 +32,7 @@ const { limitar, MAX_BYTES_PADRAO } = require("../saida");
 const {
   ErroChat,
   assertPodeUsarChat,
+  clientesGlobaisAtivo,
   autorizarCliente,
   resolverConta,
   listarCarteira,
@@ -262,7 +263,10 @@ function criarRegistro(listasDeDefinicoes = []) {
       // Erro de autorização vindo de dentro da tool: mesma regra de não vazar.
       const status = Number(err?.statusCode);
       if (status === 403 || status === 404) {
-        return fim({ erro: "CLIENTE_FORA_DA_CARTEIRA", mensagem: "Cliente não encontrado na sua carteira." }, err.code || `HTTP_${status}`);
+        const mensagem = clientesGlobaisAtivo()
+          ? "Cliente não encontrado."
+          : "Cliente não encontrado na sua carteira.";
+        return fim({ erro: "CLIENTE_FORA_DA_CARTEIRA", mensagem }, err.code || `HTTP_${status}`);
       }
       if (err && err.code === "MULTIPLE_MARKETPLACE_ACCOUNTS") {
         return fim({ erro: "CONTA_AMBIGUA", mensagem: "O cliente tem mais de uma conta do Mercado Livre. Pergunte ao usuário qual conta usar." }, err.code);

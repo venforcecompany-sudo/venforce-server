@@ -3,7 +3,8 @@
 // Tool de CARTEIRA do Chat de IA: resumo por cliente de uma competência, com
 // variação vs. a competência imediatamente anterior. Escopo "carteira": o
 // executor já entrega a lista de clientes autorizada (interseção Painel ∩
-// carteira global) — esta tool usa SÓ esses ids e NUNCA resolve escopo de
+// carteira global ou, com CHAT_IA_CLIENTES_GLOBAIS ligada, todos os clientes
+// ativos) — esta tool usa SÓ esses ids e NUNCA resolve escopo de
 // novo (nada de painelContasService.listar/resolverEscopoPainel aqui).
 //
 // Fonte: leitura em LOTE (número fixo de queries, independente do tamanho da
@@ -18,6 +19,7 @@ const { deriveResumo } = require("../../painelContas/painelContasMetricas");
 const { variacaoResumo } = require("../../painelContas/painelContasVariacao");
 const { selecionarMelhorImportPorCompetencia } = require("../../centralVendas/centralVendasRepository");
 const { numeroOuNull, textoCurto } = require("../saida");
+const { clientesGlobaisAtivo } = require("../autorizacaoChat");
 
 const ORDENACOES = new Set(["faturamento", "queda_faturamento", "queda_lucro", "atencao"]);
 const LIMITE_PADRAO = 15;
@@ -120,7 +122,7 @@ async function executarCarteira({ args, carteira }, deps) {
       totalClientes: 0,
       clientes: [],
       semDados: 0,
-      avisos: ["Sua carteira está vazia."],
+      avisos: [clientesGlobaisAtivo() ? "Nenhum cliente ativo disponível para consulta." : "Sua carteira está vazia."],
       frescor: { consultadoEm, competencia, fonte: "cliente_360_resumos_mensais + central_vendas_imports" },
     };
   }
@@ -235,7 +237,7 @@ module.exports = [
   {
     nome: "carteira_resumo",
     descricao:
-      "Resumo da SUA carteira de clientes em uma competência (YYYY-MM): faturamento, lucro de contribuição, margem, variação vs. mês anterior e quem precisa de atenção. "
+      "Resumo dos clientes que você pode consultar em uma competência (YYYY-MM): faturamento, lucro de contribuição, margem, variação vs. mês anterior e quem precisa de atenção. "
       + "Fonte: snapshot mensal do Cliente 360 (cliente_360_resumos_mensais) e, quando faltar, o import oficial da Central de Vendas. "
       + "Leitura em lote; devolve no máximo 50 clientes. null = dado ausente (nunca 0).",
     escopo: "carteira",
