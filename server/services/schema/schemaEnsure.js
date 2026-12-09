@@ -385,6 +385,24 @@ async function ensureShopeeGrantsSchema(db = pool) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
+// Shopee LIVE — recorrência diária de ofertas relâmpago. Quatro tabelas novas:
+// configuração por tenant+conta, snapshots versionados da oferta-base,
+// execuções (claim de loja/dia + reconciliação) e eventos. A execução real do
+// worker é opt-in por flag; o schema pode ser garantido no boot sempre.
+const SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION = "20261208_shopee_flash_sale_recorrencia.sql";
+const SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY = "vf:schema:shopee_flash_sale_recorrencia";
+const shopeeFlashSaleRecorrenciaEmCurso = new WeakMap();
+
+function shopeeFlashSaleRecorrenciaDdl() {
+  return fs.readFileSync(path.join(migrationsDir, SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION), "utf8");
+}
+
+async function ensureShopeeFlashSaleRecorrenciaSchema(db = pool) {
+  return singleFlight(shopeeFlashSaleRecorrenciaEmCurso, db, (chave) =>
+    aplicarMigrationSerializada(chave, shopeeFlashSaleRecorrenciaDdl(), SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY));
+}
+
+// ───────────────────────────────────────────────────────────────────────────
 // BLOCO 18 — GOVERNANÇA DE MIGRATIONS (inventário legível por máquina)
 // ───────────────────────────────────────────────────────────────────────────
 // `auto: true`  → aplicada por um `ensure*` no boot (idempotente, aditiva).
@@ -631,6 +649,25 @@ const MIGRATIONS_INVENTARIO = [
       "IF NOT EXISTS anulável, sem backfill; tabela pequena, lock_timeout do schemaVersionado",
     rollback: "ALTER TABLE shopee_grants DROP COLUMN das quatro colunas last_refresh_*",
   },
+  {
+    arquivo: SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION,
+    descricao:
+      "cria as tabelas da recorrência diária de ofertas relâmpago Shopee " +
+      "(configuração por tenant+conta, snapshots versionados da oferta-base, execuções " +
+      "com guarda de unicidade loja/dia e eventos de auditoria)",
+    tipo: "estrutural-aditiva",
+    auto: true,
+    runner: "schemaEnsure.ensureShopeeFlashSaleRecorrenciaSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito:
+      "nenhum (FKs para clientes/cliente_contas guardadas por to_regclass). Serializado por " +
+      "pg_advisory_xact_lock: seguro com duas instâncias subindo ao mesmo tempo",
+    rollback:
+      "DROP TABLE shopee_flash_sale_recorrencia_eventos, shopee_flash_sale_recorrencia_execucoes, " +
+      "shopee_flash_sale_recorrencia_snapshots, shopee_flash_sale_recorrencias " +
+      "(nenhuma tabela existente é alterada)",
+  },
 ];
 
 // Arquivos que QUALQUER runner automático tem permissão de aplicar. Usado por
@@ -664,6 +701,10 @@ module.exports = {
   SHOPEE_GRANTS_MIGRATION,
   SHOPEE_GRANTS_REFRESH_MIGRATION,
   SHOPEE_GRANTS_LOCK_KEY,
+  ensureShopeeFlashSaleRecorrenciaSchema,
+  shopeeFlashSaleRecorrenciaDdl,
+  SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION,
+  SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY,
   MIGRATIONS_INVENTARIO,
   MIGRATIONS_AUTO,
   migrationsDir,

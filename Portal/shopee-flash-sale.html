@@ -11,39 +11,107 @@
   <link rel="stylesheet" href="css/vf-shell.css">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <style>
+    /* Estilo local escopado em .sfs: a moldura (sidebar, fundo, tema) é do Shell V3.
+       Só tokens do design system (claro/escuro). */
     .sfs *{box-sizing:border-box}
-    /* Estilo local escopado em .sfs: a moldura (sidebar, fundo, tema) é do Shell V3. */
-    .sfs{max-width:1200px;margin:0 auto;padding:16px;font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#1c1f26}
-    .sfs h1{font-size:20px;margin:0 0 12px;letter-spacing:.04em}
-    .sfs h2{font-size:16px;margin:0 0 8px}
-    .sfs a{color:#1c4fd8}
-    .sfs .card{background:#fff;border:1px solid #dfe2e8;border-radius:8px;padding:12px;margin-bottom:12px}
-    .sfs .subcard{background:#fafbfc;border:1px dashed #c5cad3;border-radius:8px;padding:10px;margin-top:10px}
+    .sfs{max-width:1360px;margin:0 auto;padding:16px;font:14px/1.45 var(--vf-font-body,var(--vf-font));color:var(--vf-text)}
+    .sfs h1{font-family:var(--vf-font-display);font-size:22px;letter-spacing:-.015em;margin:0 0 12px}
+    .sfs h2{font-size:15px;font-weight:700;margin:0}
+    .sfs h3{font-size:14px;margin:0}
+    .sfs a{color:var(--vf-primary)}
+    .sfs .card{background:var(--vf-surface);border:1px solid var(--vf-border);border-radius:var(--vf-radius);padding:12px 14px;margin-bottom:12px;min-width:0}
+    .sfs .card > .row:first-child,.sfs .card__h{margin-bottom:8px}
+    .sfs .subcard{background:var(--vf-surface-2);border:1px dashed var(--vf-border-strong);border-radius:var(--vf-radius-sm);padding:10px;margin-top:10px}
     .sfs .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-    .sfs .grow{flex:1 1 200px}
-    .sfs input[type=search],.sfs input[type=text],.sfs input[type=number],.sfs input[type=datetime-local],.sfs select{padding:7px;border:1px solid #c5cad3;border-radius:6px;font:inherit;background:#fff}
-    .sfs button{padding:7px 12px;border:1px solid #98a1b0;background:#fff;border-radius:6px;cursor:pointer;font:inherit}
-    .sfs button.primary{background:#1c4fd8;color:#fff;border-color:#1c4fd8}
-    .sfs button.danger{background:#fff;color:#8a1c1c;border-color:#c98a8a}
+    .sfs .grow{flex:1 1 auto}
+    .sfs .stack{display:flex;flex-direction:column;gap:10px}
+    .sfs input[type=search],.sfs input[type=text],.sfs input[type=number],.sfs input[type=datetime-local],.sfs select{height:var(--vf-control-h-sm,32px);padding:0 8px;border:1px solid var(--vf-border-strong);border-radius:var(--vf-radius-sm);font:inherit;background:var(--vf-surface);color:var(--vf-text);min-width:0}
+    .sfs input[aria-invalid=true]{border-color:var(--vf-danger);background:var(--vf-danger-bg)}
+    .sfs button{height:var(--vf-control-h-sm,32px);padding:0 12px;border:1px solid var(--vf-border-strong);background:var(--vf-surface);color:var(--vf-text);border-radius:var(--vf-radius-sm);cursor:pointer;font:inherit;font-size:13px;font-weight:500;white-space:nowrap}
+    .sfs button:hover{background:var(--vf-surface-hover);border-color:var(--vf-border-hover)}
+    .sfs button.primary{background:var(--vf-primary);color:var(--vf-text-on-primary,#fff);border-color:var(--vf-primary)}
+    .sfs button.primary:hover{background:var(--vf-primary-hover)}
+    .sfs button.ghost{border-color:transparent;background:transparent;color:var(--vf-primary-strong)}
+    .sfs button.danger{color:var(--vf-danger-strong);border-color:var(--vf-danger-border)}
+    .sfs button.sm{height:28px;padding:0 9px;font-size:12px}
     .sfs button:disabled{opacity:.5;cursor:not-allowed}
     .sfs .tablewrap{overflow-x:auto}
-    .sfs table{border-collapse:collapse;width:100%;min-width:900px;background:#fff}
-    .sfs th,.sfs td{border-bottom:1px solid #e6e8ee;padding:6px 8px;text-align:left;vertical-align:top}
-    .sfs th{background:#eef0f4;font-size:12px;text-transform:uppercase}
-    .sfs .mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;word-break:break-all}
-    .sfs .muted{color:#667085;font-size:12px}
-    .sfs .msg{padding:8px 10px;border-radius:6px;margin-top:6px}
-    .sfs .msg.err{background:#fde8e8;color:#8a1c1c}
-    .sfs .msg.ok{background:#e6f6ea;color:#17602b}
-    .sfs .msg.warn{background:#fff4d6;color:#7a5200}
+    .sfs table{border-collapse:collapse;width:100%;background:var(--vf-surface)}
+    .sfs #cardDetalhe table{min-width:900px}
+    .sfs th,.sfs td{border-bottom:1px solid var(--vf-border);padding:7px 8px;text-align:left;vertical-align:top}
+    .sfs th{background:var(--vf-surface-2);color:var(--vf-text-muted);font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}
+    .sfs tr.is-base td{background:var(--vf-primary-soft)}
+    .sfs .mono{font-family:var(--vf-font-mono);font-size:12px;word-break:break-all}
+    .sfs .muted{color:var(--vf-text-muted);font-size:12px}
+    .sfs .hint{color:var(--vf-text-secondary);font-size:12px;margin:0}
+    .sfs .num{font-variant-numeric:tabular-nums}
+    .sfs .msg{padding:8px 10px;border-radius:var(--vf-radius-sm);border:1px solid transparent;margin-top:6px;font-size:13px}
+    .sfs .msg.err{background:var(--vf-danger-bg);border-color:var(--vf-danger-border);color:var(--vf-danger-strong)}
+    .sfs .msg.ok{background:var(--vf-success-bg);border-color:var(--vf-success-border);color:var(--vf-success-strong)}
+    .sfs .msg.warn{background:var(--vf-warning-bg);border-color:var(--vf-warning-border);color:var(--vf-warning-strong)}
+    .sfs .msg.info{background:var(--vf-info-bg);border-color:var(--vf-info-border);color:var(--vf-info-strong)}
     .sfs .msg ul{margin:6px 0 0 18px;padding:0}
-    .sfs .detail td{background:#fafbfc}
-    .sfs .actions{display:flex;flex-direction:column;gap:4px}
-    .sfs .itemlinha{border-top:1px solid #e6e8ee;padding-top:8px;margin-top:8px}
-    .sfs .criterio{border-top:1px solid #e6e8ee;padding:8px 0}
-    .sfs .horario{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-top:1px solid #e6e8ee;padding:8px 0}
+    .sfs .detail td{background:var(--vf-surface-2)}
+    .sfs .actions{display:flex;flex-wrap:wrap;gap:4px;min-width:210px}
+    .sfs .actions button{height:28px;padding:0 9px;font-size:12px}
+    .sfs #cardOfertas td.num{white-space:nowrap}
+    .sfs .itemlinha{border-top:1px solid var(--vf-border);padding-top:8px;margin-top:8px}
+    .sfs .criterio{border-top:1px solid var(--vf-border);padding:8px 0}
+    .sfs .horario{display:flex;flex-wrap:wrap;gap:10px;align-items:center;border-top:1px solid var(--vf-border);padding:8px 0}
     .sfs .edit-linha{margin-top:8px}
     .sfs details.card summary{cursor:pointer;font-weight:600;margin:-2px 0 6px}
+    .sfs .badge{display:inline-flex;align-items:center;gap:4px;min-height:22px;padding:2px 8px;border-radius:999px;border:1px solid;font-size:12px;font-weight:600;line-height:1.15;white-space:nowrap}
+    .sfs .t-success{background:var(--vf-success-bg);border-color:var(--vf-success-border);color:var(--vf-success-strong)}
+    .sfs .t-warning{background:var(--vf-warning-bg);border-color:var(--vf-warning-border);color:var(--vf-warning-strong)}
+    .sfs .t-danger{background:var(--vf-danger-bg);border-color:var(--vf-danger-border);color:var(--vf-danger-strong)}
+    .sfs .t-info{background:var(--vf-info-bg);border-color:var(--vf-info-border);color:var(--vf-info-strong)}
+    .sfs .t-neutral{background:var(--vf-neutral-bg);border-color:var(--vf-neutral-border);color:var(--vf-neutral-strong)}
+    .sfs .t-primary{background:var(--vf-primary-soft);border-color:var(--vf-primary-border);color:var(--vf-primary-strong)}
+    .sfs .chips{display:flex;flex-wrap:wrap;gap:6px}
+    /* V1 · painel integrado: lista real à esquerda, Recorrência diária à direita */
+    .sfs-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+    .sfs-grid > *{min-width:0}
+    .sfs .insp{border-color:var(--vf-primary-border);position:sticky;top:12px}
+    .sfs .dl{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;margin:0;font-size:13px}
+    .sfs .dl dt{color:var(--vf-text-muted)}
+    .sfs .dl dd{margin:0;font-weight:500;min-width:0;overflow-wrap:anywhere}
+    .sfs .cfg{border:1px solid var(--vf-border);border-radius:var(--vf-radius-sm);padding:10px;background:var(--vf-surface-2);display:flex;flex-direction:column;gap:10px}
+    .sfs .field{display:flex;flex-direction:column;gap:4px;min-width:0}
+    .sfs .lbl{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--vf-text-muted);font-weight:600}
+    .sfs .seg{display:inline-flex;border:1px solid var(--vf-border-strong);border-radius:var(--vf-radius-sm);padding:2px;background:var(--vf-bg-2);gap:2px}
+    .sfs .seg button{border:0;height:26px;background:transparent;color:var(--vf-text-secondary)}
+    .sfs .seg button[aria-pressed=true]{background:var(--vf-surface);color:var(--vf-primary-strong);font-weight:600}
+    .sfs .sw{display:inline-flex;align-items:center;gap:8px;border:0;background:none;padding:0 2px;font-weight:600}
+    .sfs .sw__t{position:relative;width:36px;height:20px;border-radius:999px;background:var(--vf-border-hover);flex:none}
+    .sfs .sw__t::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:#fff}
+    .sfs .sw[aria-checked=true] .sw__t{background:var(--vf-success)}
+    .sfs .sw[aria-checked=true] .sw__t::after{left:19px}
+    .sfs .mini{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+    .sfs .mini > div{border:1px solid var(--vf-border);border-radius:var(--vf-radius-sm);padding:8px 10px;background:var(--vf-surface-2)}
+    .sfs .mini b{display:block;font-family:var(--vf-font-display);font-size:18px;font-variant-numeric:tabular-nums}
+    .sfs .mini span{font-size:12px;color:var(--vf-text-secondary)}
+    .sfs .strip{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+    .sfs .strip button{height:auto;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 2px;font-size:11px;color:var(--vf-text-secondary)}
+    .sfs .strip button b{font-size:14px;color:var(--vf-text)}
+    .sfs .strip button[aria-pressed=true]{border-color:var(--vf-primary);background:var(--vf-primary-soft)}
+    .sfs .exc{display:flex;align-items:center;justify-content:space-between;gap:8px}
+    .sfs .exc > span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+    .sfs .exc .row{flex-wrap:nowrap;gap:4px}
+    .sfs .plist{list-style:none;margin:0;padding:0}
+    .sfs .plist > li{border-top:1px solid var(--vf-border);padding:8px 0}
+    .sfs .plist > li:first-child{border-top:0}
+    .sfs .vlist{list-style:none;margin:6px 0 0 14px;padding:0 0 0 10px;border-left:2px solid var(--vf-primary-border)}
+    .sfs .vlist li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:4px 0;font-size:12px}
+    .sfs .empty{padding:18px 8px;text-align:center;color:var(--vf-text-secondary)}
+    .sfs .empty b{display:block;color:var(--vf-text);margin-bottom:4px}
+    @media (max-width:1180px){
+      .sfs-grid{grid-template-columns:minmax(0,1fr)}
+      .sfs .insp{position:static}
+    }
+    @media (max-width:640px){
+      .sfs{padding:12px 8px}
+      .sfs .strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+    }
   </style>
 </head>
 <!-- Feature própria no Shell V3 (item "Relâmpago Shopee" da sidebar, só admin), independente
@@ -58,9 +126,11 @@
   <div id="avisoTopo" aria-live="polite"></div>
 
   <div id="conteudoLoja" hidden>
+  <div class="sfs-grid">
+  <div class="stack" id="colunaOfertas">
 
-  <div class="card">
-    <h2>Ofertas</h2>
+  <div class="card" id="cardOfertas">
+    <div class="row"><h2>Ofertas da loja</h2></div>
     <div class="row">
       <label for="filtroType">Filtro:</label>
       <select id="filtroType">
@@ -86,12 +156,48 @@
           <th>Itens hab./total</th>
           <th>Lembretes</th>
           <th>Cliques</th>
+          <th>Recorrência</th>
           <th>Ações</th>
         </tr></thead>
-        <tbody id="corpoOfertas"><tr><td colspan="9">Selecione uma conta.</td></tr></tbody>
+        <tbody id="corpoOfertas"><tr><td colspan="10">Selecione uma conta.</td></tr></tbody>
       </table>
     </div>
   </div>
+
+  <!-- Prévia completa da recorrência (abre pelo painel à direita). Somente leitura. -->
+  <section class="card" id="cardPrevia" hidden aria-labelledby="previaTitulo">
+    <div class="row">
+      <h2 id="previaTitulo">Prévia</h2>
+      <span id="previaDia"></span>
+      <div class="grow"></div>
+      <div class="seg" role="group" aria-label="Filtrar prévia">
+        <button type="button" data-previa-filtro="todos" aria-pressed="true">Tudo</button>
+        <button type="button" data-previa-filtro="ok" aria-pressed="false">Elegíveis</button>
+        <button type="button" data-previa-filtro="ign" aria-pressed="false">Ignoradas</button>
+      </div>
+      <button type="button" id="btnFecharPrevia" class="sm">Fechar prévia</button>
+    </div>
+    <ul class="plist" id="previaLista"></ul>
+    <p class="hint">Simulação sobre a oferta-base real. A oferta-base nunca é alterada. A Shopee pode recusar itens, horários ou descontos na criação; saldo e desconto são revalidados no momento da criação.</p>
+  </section>
+
+  <!-- Duplicar oferta: cópia pelas rotas existentes (criar oferta + adicionar itens). -->
+  <section class="card" id="cardDuplicar" hidden aria-labelledby="dupTitulo">
+    <div class="row">
+      <h2 id="dupTitulo">Duplicar oferta <span class="mono" id="dupOrigem"></span></h2>
+      <div class="grow"></div>
+      <button type="button" id="btnDupFechar" class="sm">Fechar</button>
+    </div>
+    <div id="dupResumo"></div>
+    <p class="hint">A cópia usa os itens, variações, preços promocionais e limites da oferta de origem (estoque de campanha limitado ao saldo atual). A oferta de origem não é alterada; a Shopee revalida cada item na criação.</p>
+    <div class="row">
+      <label>Início <input type="datetime-local" id="dupInicio"></label>
+      <label>Fim <input type="datetime-local" id="dupFim"></label>
+      <button id="btnDupHorarios" type="button" class="primary">Buscar horários</button>
+    </div>
+    <div id="dupHorarios"></div>
+    <div id="avisoDuplicar" aria-live="polite"></div>
+  </section>
 
   <div class="card" id="cardDetalhe" hidden>
     <div class="row">
@@ -162,8 +268,26 @@
     <div id="corpoCriterios"></div>
   </details>
   </div>
+
+  <!-- Recorrência diária (V1 · painel integrado). A configuração e a prévia usam só dados
+       reais lidos pelas rotas existentes; salvar/ligar dependem da API de recorrência do
+       backend e ficam bloqueados enquanto ela não existir. -->
+  <aside class="card insp" id="painelRecorrencia" aria-labelledby="recTitulo">
+    <div class="row">
+      <h2 id="recTitulo">Recorrência diária</h2>
+      <div class="grow"></div>
+      <button type="button" class="sw" id="recSwitch" role="switch" aria-checked="false" disabled>
+        <span class="sw__t" aria-hidden="true"></span><span id="recSwitchTxt">Desligada</span>
+      </button>
+    </div>
+    <div id="recServidor" class="msg warn" role="status"></div>
+    <div class="stack" id="recCorpo"></div>
+  </aside>
+  </div>
+  </div>
 </div>
 </main>
+<script src="shopee-flash-sale-recorrencia.js"></script>
 <script src="shopee-flash-sale.js"></script>
 <script type="module" src="vf-shell.js"></script>
 </body>
