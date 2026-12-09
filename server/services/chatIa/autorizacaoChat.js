@@ -10,6 +10,11 @@
 //     escopo do Painel de Contas (assertClienteNoPainel). O chat nunca libera
 //     algo que uma rota existente negaria.
 //   - Carteira (listagem) = resolverEscopoPainel ∩ resolvePortfolioClientes.
+//   - EXCEÇÃO opt-in: com CHAT_IA_CLIENTES_GLOBAIS ligada (1/true/on), o gate
+//     de papel continua o mesmo, mas qualquer usuário aceito consulta qualquer
+//     cliente ATIVO da base (lookup canônico por id/slug, sem adivinhar nome) e
+//     a listagem devolve todos os ativos. A flag é lida a cada chamada; ausente
+//     ou falsa = política antiga de carteira ∩ Painel, sem mudança de fluxo.
 //   - Conta = pertence ao cliente, ativa, marketplace meli. O modelo NUNCA vê
 //     o id do banco: ele recebe o ÍNDICE ESTÁVEL (1, 2, 3…) — a posição do
 //     cliente_contas.id em ordem ASCENTE entre TODAS as contas meli do
@@ -29,6 +34,7 @@ const pool = require("../../config/database");
 const {
   assertClienteNaCarteira,
   resolvePortfolioClientes,
+  resolverClienteRef,
 } = require("../squads/authorizationService");
 const {
   assertClienteNoPainel,
@@ -36,6 +42,9 @@ const {
 } = require("../painelContas/painelContasAcesso");
 
 const PAPEIS_CHAT = new Set(["admin", "user", "membro"]);
+
+const FLAGS_CLIENTES_GLOBAIS_LIGADAS = new Set(["1", "true", "on"]);
+const MENSAGEM_CLIENTE_GLOBAL = "Cliente não encontrado.";
 
 const MENSAGENS = Object.freeze({
   SEM_PERMISSAO: "Seu perfil não tem acesso ao chat de IA.",
@@ -72,8 +81,24 @@ function podeUsarChat(user) {
   return PAPEIS_CHAT.has(papel(user)) && Number.isInteger(id) && id > 0;
 }
 
+/** CHAT_IA_CLIENTES_GLOBAIS: lida a cada chamada; só 1/true/on liga. */
+function clientesGlobaisAtivo(env = process.env) {
+  const flag = String(env?.CHAT_IA_CLIENTES_GLOBAIS || "").trim().toLowerCase();
+  return FLAGS_CLIENTES_GLOBAIS_LIGADAS.has(flag);
+}
+
 function assertPodeUsarChat(user) {
   if (!podeUsarChat(user)) throw new ErroChat("SEM_PERMISSAO");
+}
+
+// Mesmo código para o modelo em qualquer negação de cliente; a mensagem muda
+// só com a flag global (não existe "carteira" no modo global) e o motivo real
+// continua apenas em codigoLog.
+function erroClienteForaDaCarteira(codigoLog, globais = clientesGlobaisAtivo()) {
+  return new ErroChat("CLIENTE_FORA_DA_CARTEIRA", {
+    codigoLog,
+    mensagem: globais ? MENSAGEM_CLIENTE_GLOBAL : null,
+  });
 }
 
 // Converte erro de autorização dos services (statusCode/code) em ErroChat.
@@ -92,8 +117,18 @@ function traduzirErroCliente(err) {
  */
 async function autorizarCliente(user, ref, db = pool) {
   assertPodeUsarChat(user);
+  const globais = clientesGlobaisAtivo();
   const bruto = String(ref ?? "").trim();
-  if (!bruto) throw new ErroChat("CLIENTE_FORA_DA_CARTEIRA", { codigoLog: "CLIENTE_VAZIO" });
+  if (!bruto) throw erroClienteForaDaCarteira("CLIENTE_VAZIO", globais);
+
+  if (globais) {
+    // Consulta canônica (id numérico ou slug EXATO): nome parcial não resolve.
+    const cliente = await resolverClienteRef(bruto, db);
+    if (!cliente) throw erroClienteForaDaCarteira("CLIENTE_NAO_ENCONTRADO", globais);
+    if (cliente.ativo === false) throw erroClienteForaDaCarteira("CLIENTE_INATIVO", globais);
+    return { id: Number(cliente.id), slug: cliente.slug, nome: cliente.nome, ativo: cliente.ativo !== false };
+  }
+
   let cliente;
   try {
     cliente = await assertClienteNaCarteira(user, bruto, db);
@@ -232,6 +267,15 @@ async function resolverConta(user, cliente, contaId, { contaNome = null, obrigat
  */
 async function listarCarteira(user, db = pool) {
   assertPodeUsarChat(user);
+  if (clientesGlobaisAtivo()) {
+    const { rows } = await db.query(
+      `/* chatIa:CLIENTES_GLOBAIS */
+       SELECT id, slug, nome FROM clientes WHERE ativo = true ORDER BY nome`
+    );
+    return (rows || [])
+      .map((c) => ({ id: Number(c.id), slug: c.slug, nome: c.nome }))
+      .sort((a, b) => String(a.nome).localeCompare(String(b.nome), "pt-BR"));
+  }
   const [escopo, global] = await Promise.all([
     resolverEscopoPainel(user, db),
     resolvePortfolioClientes(user, db),
@@ -247,6 +291,7 @@ module.exports = {
   PAPEIS_CHAT,
   ErroChat,
   podeUsarChat,
+  clientesGlobaisAtivo,
   assertPodeUsarChat,
   autorizarCliente,
   autorizarConta,
