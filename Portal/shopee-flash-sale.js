@@ -17,6 +17,7 @@
   function vigente(t) { return t.n === state.seq[t.k] && t.c === state.contaGen; }
   var state = {
     contaGen: 0,
+    aba: "ofertas",
     seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, criterios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
     contas: [],
     contaId: null,
@@ -30,10 +31,9 @@
     rec: {
       porConta: {},
       servidor: null,
-      histAberto: false,
       janela: { ofertas: [], horarios: [], criterios: null, carregada: false, erro: null },
       base: { id: null, dados: null, carregando: false, erro: null },
-      cfgAberta: false, previaAberta: false, previaFiltro: "todos", diaSel: null,
+      previaFiltro: "todos", diaSel: null,
     },
     dup: { origem: null, base: null, carregando: false, horarios: [], enviando: false },
   };
@@ -65,7 +65,134 @@
     return e;
   }
   function limpar(node) { if (node) node.textContent = ""; }
-  function msg(texto, tipo) { return el("div", texto, "msg " + (tipo || "")); }
+  // Mensagem = vf-banner compacto do design system. tipo: err | ok | warn | info.
+  var TOM_MSG = { err: "is-danger", ok: "is-success", warn: "is-warning", info: "is-info" };
+  function msg(texto, tipo) {
+    var d = el("div", texto, "vf-banner vf-banner--compact sfs-msg " + (TOM_MSG[tipo] || ""));
+    if (tipo === "err") d.setAttribute("role", "alert");
+    return d;
+  }
+  function btn(texto, variante) {
+    var b = el("button", texto, "vf-btn vf-btn--sm vf-btn--" + (variante || "secondary"));
+    b.type = "button";
+    return b;
+  }
+  // Campo rotulado no padrão do design system (label.vf-field > rótulo + controle).
+  function campo(rotulo, controle) {
+    var l = el("label", null, "vf-field");
+    l.appendChild(el("span", rotulo, "vf-field__label"));
+    l.appendChild(controle);
+    return l;
+  }
+  function inputNum(cls, min, step) {
+    var i = document.createElement("input");
+    i.type = "number";
+    i.className = "vf-input vf-input--sm " + (cls || "");
+    if (min != null) i.min = String(min);
+    if (step != null) i.step = String(step);
+    return i;
+  }
+  function selectSm() { var s = document.createElement("select"); s.className = "vf-select vf-select--sm"; return s; }
+
+  // Miniatura do anúncio. A Shopee devolve em `image` o id da imagem (hash do CDN);
+  // a URL é montada no CDN público da Shopee Brasil. Sem imagem ou se o CDN falhar,
+  // fica o ícone neutro — nunca um quadrado vazio.
+  var CDN_IMAGEM = "https://down-br.img.susercontent.com/file/";
+  function urlImagem(id) {
+    var s = String(id == null ? "" : id).trim();
+    if (!s) return null;
+    if (/^https:\/\//i.test(s)) return s;
+    if (!/^[A-Za-z0-9_-]{6,120}$/.test(s)) return null;
+    return CDN_IMAGEM + s + "_tn";
+  }
+  function thumb(imagemId, pequena) {
+    var box = el("span", null, "sfs-thumb" + (pequena ? " sfs-thumb--sm" : ""));
+    box.setAttribute("aria-hidden", "true");
+    var u = urlImagem(imagemId);
+    if (!u) { box.classList.add("is-vazia"); return box; }
+    var img = document.createElement("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", function () {
+      // 1ª falha: tenta a imagem cheia (sem o sufixo de miniatura); 2ª: ícone neutro.
+      if (/_tn$/.test(img.src)) { img.src = img.src.replace(/_tn$/, ""); return; }
+      if (img.parentNode) img.parentNode.removeChild(img);
+      box.classList.add("is-vazia");
+    });
+    img.src = u;
+    box.appendChild(img);
+    return box;
+  }
+  // Produto: miniatura + nome inteiro (quebra linha, nunca corta) + linha de apoio.
+  function produto(imagemId, nome, sub, opts) {
+    opts = opts || {};
+    var d = el("div", null, "sfs-produto" + (opts.variacao ? " sfs-produto--variacao" : ""));
+    if (!opts.variacao) d.appendChild(thumb(imagemId, opts.pequena));
+    var info = el("div", null, "sfs-produto__info");
+    info.appendChild(el("div", nome, "sfs-produto__nome"));
+    if (sub) {
+      var s = el("span", null, "sfs-sub");
+      (Array.isArray(sub) ? sub : [sub]).forEach(function (p, i) {
+        if (i) s.appendChild(document.createTextNode(" · "));
+        if (p && p.mono) s.appendChild(el("span", p.mono, "vf-mono"));
+        else s.appendChild(document.createTextNode(String(p)));
+      });
+      info.appendChild(s);
+    }
+    d.appendChild(info);
+    return d;
+  }
+  function td(conteudo, cls, rotulo) {
+    var c = el("td", null, cls || null);
+    if (rotulo) c.setAttribute("data-label", rotulo);
+    if (conteudo == null) return c;
+    if (typeof conteudo === "string" || typeof conteudo === "number") c.textContent = String(conteudo);
+    else c.appendChild(conteudo);
+    return c;
+  }
+  function comSub(principal, sub) {
+    var f = document.createDocumentFragment();
+    f.appendChild(el("span", principal));
+    if (sub) f.appendChild(el("span", sub, "sfs-sub"));
+    return f;
+  }
+  function linhaVazia(corpo, colunas, texto) {
+    var tr = el("tr");
+    var c = el("td", texto, "sfs-vazio");
+    c.colSpan = colunas;
+    tr.appendChild(c);
+    corpo.appendChild(tr);
+  }
+  // Preço promocional em destaque; original riscado + desconto embaixo. O preço "com
+  // imposto" da Shopee só aparece quando difere do digitado (no Brasil costuma ser igual).
+  function precoCelula(original, promo, comImposto) {
+    var d = el("div", null, "sfs-preco");
+    var p = promo == null || promo === "" ? null : Number(promo);
+    var o = original == null || original === "" ? null : Number(original);
+    d.appendChild(el("span", p == null || !isFinite(p) ? "—" : brl(p), "sfs-preco__promo num"));
+    if (o != null && isFinite(o) && o > 0) {
+      var linha = el("span", null, "sfs-preco__linha");
+      linha.appendChild(el("span", brl(o), "sfs-riscado num"));
+      if (p != null && isFinite(p) && p < o) linha.appendChild(el("span", "−" + pct(1 - p / o), "sfs-tag is-success"));
+      d.appendChild(linha);
+    }
+    var t = comImposto == null || comImposto === "" ? null : Number(comImposto);
+    if (t != null && isFinite(t) && p != null && Math.abs(t - p) >= 0.005) d.appendChild(el("span", "com imposto " + brl(t), "sfs-sub num"));
+    return d;
+  }
+  // "qui 11/12/2026 · 00:00–23:59" (mesmo dia) ou "11/12 22:00 → 12/12 02:00".
+  function fmtPeriodo(ini, fim) {
+    var a = typeof ini === "number" && isFinite(ini) ? new Date(ini * 1000) : null;
+    var b = typeof fim === "number" && isFinite(fim) ? new Date(fim * 1000) : null;
+    if (!a || isNaN(a.getTime())) return "—";
+    var hm = function (d) { return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); };
+    var dia = function (d) { return pad2(d.getDate()) + "/" + pad2(d.getMonth() + 1); };
+    if (!b || isNaN(b.getTime())) return WD[a.getDay()] + " " + dia(a) + "/" + a.getFullYear() + " · " + hm(a);
+    if (a.toDateString() === b.toDateString()) return WD[a.getDay()] + " " + dia(a) + "/" + a.getFullYear() + " · " + hm(a) + "–" + hm(b);
+    return dia(a) + " " + hm(a) + " → " + dia(b) + " " + hm(b);
+  }
   function addOption(sel, valor, texto) {
     var o = document.createElement("option");
     o.value = valor;
@@ -84,12 +211,6 @@
     var d = new Date(sec * 1000);
     return isNaN(d.getTime()) ? "—" : d.toLocaleString("pt-BR");
   }
-  function fmtNumero(v) {
-    if (v == null || v === "") return "—";
-    var n = Number(v);
-    if (!isFinite(n)) return String(v);
-    return n.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
   // Lista: dd/mm/aaaa hh:mm, sem segundos (o detalhe continua com fmtTs completo).
   function fmtCurto(sec) {
     if (typeof sec !== "number" || !isFinite(sec)) return "—";
@@ -105,6 +226,11 @@
     var d = new Date(v);
     return isNaN(d.getTime()) ? null : Math.floor(d.getTime() / 1000);
   }
+  // Estado por FORMA + texto (vf-status), nunca só cor.
+  var TOM_TIPO = { 1: "is-info", 2: "is-success", 3: "is-empty" };
+  var TOM_STATUS_OFERTA = { 0: "", 1: "is-success", 2: "", 3: "is-danger" };
+  var TOM_STATUS_ITEM = { 0: "is-empty", 1: "is-success", 2: "is-empty", 4: "is-danger", 5: "is-danger" };
+  function statusEl(texto, tom) { return el("span", texto, "vf-status " + (tom || "")); }
   function textoStatusOferta(s) { return STATUS_OFERTA[s] || (s == null ? "—" : "Status " + s); }
   function textoTipoOferta(t) { return TIPO_OFERTA[t] || (t == null ? "—" : "Tipo " + t); }
   function textoStatusItem(s) { return STATUS_ITEM[s] || (s == null ? "—" : "Status " + s); }
@@ -135,12 +261,6 @@
     if (obj && obj.reject_reason) partes.push(String(obj.reject_reason));
     textosUnqualified(obj && obj.unqualified_conditions).forEach(function (m) { partes.push(m); });
     return partes.length ? partes.join(" · ") : "—";
-  }
-  function linhaInfo(rotulo, valor) {
-    var d = el("div");
-    d.appendChild(el("strong", rotulo + ": "));
-    d.appendChild(document.createTextNode(valor == null || valor === "" ? "—" : String(valor)));
-    return d;
   }
 
   async function api(path, opts) {
@@ -200,7 +320,7 @@
         if (f.model_id != null && Number(f.model_id) !== 0) ref += ", model_id " + f.model_id;
         li.appendChild(el("div", ref + ": " + (f.err_msg || "sem mensagem")));
         textosUnqualified(f.unqualified_conditions).forEach(function (t) {
-          li.appendChild(el("div", "• " + t, "muted"));
+          li.appendChild(el("div", "• " + t, "sfs-sub"));
         });
         ul.appendChild(li);
       });
@@ -258,6 +378,7 @@
     definirConta(null);
     var g = novaCarga("contas");
     mostrarConteudo(false);
+    $("lojaRotulo").textContent = "Crie, acompanhe e repita as ofertas relâmpago da loja.";
     if (!c.pronto || !c.id) { avisoLoja(""); return; } // o Shell mostra o estado do contexto
     if (!c.meta || c.meta.marketplace !== "shopee") {
       avisoLoja("Esta conta não é uma loja Shopee. Escolha uma operação Shopee na barra lateral para operar ofertas relâmpago.", "warn");
@@ -279,7 +400,7 @@
       return;
     }
     limpar($("avisoTopo"));
-    $("avisoTopo").appendChild(el("div", "Loja: " + rotuloConta(c.id), "muted"));
+    $("lojaRotulo").textContent = "Loja " + rotuloConta(c.id) + ". Crie, acompanhe e repita as ofertas relâmpago.";
     mostrarConteudo(true);
     definirConta(c.id);
   }
@@ -290,6 +411,8 @@
     state.contaGen++;
     state.contaId = novo;
     fecharDetalhe();
+    fecharCriar();
+    $("btnNovaOferta").disabled = !novo;
     state.horarios = [];
     state.buscouHorarios = false;
     limpar($("listaHorarios"));
@@ -306,7 +429,7 @@
       state.ofertas.total = 0;
       renderOfertas();
       carregarOfertas(true);
-      if ($("cardCriterios").open) carregarCriterios();
+      if (state.aba === "criterios") carregarCriterios();
       carregarJanela();
       var cfg = configDaConta();
       if (cfg.baseId) carregarBase(cfg.baseId);
@@ -356,7 +479,9 @@
     var o = state.ofertas;
     var ini = o.total ? o.offset + 1 : 0;
     var fim = Math.min(o.offset + o.limit, o.total);
-    $("ofertasInfo").textContent = !state.contaId ? "" : (o.total ? "Ofertas " + ini + "–" + fim + " de " + o.total : "Nenhuma oferta");
+    $("ofertasInfo").textContent = !state.contaId ? "" : (o.total ? ini + "–" + fim + " de " + o.total : "Nenhuma oferta");
+    $("tabOfertasTotal").hidden = !state.contaId || !o.total;
+    $("tabOfertasTotal").textContent = String(o.total || 0);
     $("btnOfertasAnterior").disabled = o.offset <= 0;
     $("btnOfertasProxima").disabled = o.offset + o.limit >= o.total || o.offset + o.limit > 1000;
   }
@@ -365,67 +490,45 @@
     var corpo = $("corpoOfertas");
     limpar(corpo);
     var o = state.ofertas;
-    if (!state.contaId) {
-      var tr0 = el("tr");
-      var td0 = el("td", "Selecione uma conta para ver as ofertas.");
-      td0.colSpan = 10;
-      tr0.appendChild(td0);
-      corpo.appendChild(tr0);
-      return;
-    }
-    if (!o.lista.length) {
-      var trv = el("tr");
-      var tdv = el("td", "Nenhuma oferta encontrada.");
-      tdv.colSpan = 10;
-      trv.appendChild(tdv);
-      corpo.appendChild(trv);
-      return;
-    }
+    if (!state.contaId) { linhaVazia(corpo, 7, "Selecione uma conta para ver as ofertas."); return; }
+    if (!o.lista.length) { linhaVazia(corpo, 7, "Nenhuma oferta encontrada neste filtro."); return; }
     o.lista.forEach(function (of) {
       var tr = el("tr");
       tr.setAttribute("data-fs", String(of.flash_sale_id));
       if (state.rec.base.id != null && Number(of.flash_sale_id) === Number(state.rec.base.id)) tr.className = "is-base";
-      tr.appendChild(el("td", of.flash_sale_id, "mono"));
-      tr.appendChild(el("td", fmtCurto(Number(of.start_time)), "num"));
-      tr.appendChild(el("td", fmtCurto(Number(of.end_time)), "num"));
-      tr.appendChild(el("td", textoStatusOferta(of.status)));
-      tr.appendChild(el("td", textoTipoOferta(of.type)));
-      tr.appendChild(el("td", (of.enabled_item_count == null ? "—" : of.enabled_item_count) + " / " + (of.item_count == null ? "—" : of.item_count)));
-      tr.appendChild(el("td", of.remindme_count == null ? "—" : String(of.remindme_count)));
-      tr.appendChild(el("td", of.click_count == null ? "—" : String(of.click_count)));
+      var oferta = document.createDocumentFragment();
+      oferta.appendChild(el("div", fmtPeriodo(Number(of.start_time), Number(of.end_time)), "sfs-oferta__periodo"));
+      var idl = el("span", null, "sfs-sub");
+      idl.appendChild(document.createTextNode("ID "));
+      idl.appendChild(el("span", of.flash_sale_id, "vf-mono"));
+      oferta.appendChild(idl);
+      tr.appendChild(td(oferta, null, "Oferta"));
+      tr.appendChild(td(celulaSituacao(of), null, "Situação"));
+      tr.appendChild(td((of.enabled_item_count == null ? "—" : of.enabled_item_count) + " / " + (of.item_count == null ? "—" : of.item_count), "num", "Itens ativos"));
+      tr.appendChild(td(of.remindme_count == null ? "—" : String(of.remindme_count), "num", "Lembretes"));
+      tr.appendChild(td(of.click_count == null ? "—" : String(of.click_count), "num", "Cliques"));
       tr.appendChild(celulaRecorrencia(of));
-      var tda = el("td");
-      var box = el("div", null, "actions");
-      var bd = el("button", "Detalhe");
-      bd.type = "button";
+      var box = el("div", null, "sfs-acoes-linha");
+      var bd = btn("Detalhe", "secondary");
       bd.addEventListener("click", function () { abrirDetalhe(Number(of.flash_sale_id)); });
       box.appendChild(bd);
-      var podeAcoes = of.status === 1 || of.status === 2;
-      if (podeAcoes) {
-        var novoStatus = of.status === 1 ? 2 : 1;
-        var bs = el("button", novoStatus === 2 ? "Desabilitar" : "Habilitar");
-        bs.type = "button";
-        bs.addEventListener("click", function () { alterarStatusOferta(Number(of.flash_sale_id), novoStatus, bs, $("avisoOfertas")); });
-        box.appendChild(bs);
-      }
-      if (of.type === 1 && podeAcoes) {
-        var be = el("button", "Excluir");
-        be.type = "button";
-        be.className = "danger";
-        be.addEventListener("click", function () { excluirOferta(of, be, $("avisoOfertas")); });
-        box.appendChild(be);
-      }
-      var bdup = el("button", "Duplicar");
-      bdup.type = "button";
+      var bdup = btn("Duplicar", "ghost");
       bdup.setAttribute("data-acao", "duplicar");
       bdup.disabled = !(Number(of.item_count) > 0) || Number(of.status) === 0;
       if (bdup.disabled) bdup.title = "Oferta sem itens ou excluída: nada a copiar.";
       bdup.addEventListener("click", function () { abrirDuplicar(of); });
       box.appendChild(bdup);
-      tda.appendChild(box);
-      tr.appendChild(tda);
+      tr.appendChild(td(box, "sfs-col-acoes"));
       corpo.appendChild(tr);
     });
+  }
+
+  // Situação = fase da oferta (próxima/em andamento/encerrada) + estado só quando foge do normal.
+  function celulaSituacao(of) {
+    var box = el("div", null, "sfs-situacao");
+    box.appendChild(statusEl(textoTipoOferta(of.type), TOM_TIPO[of.type]));
+    if (Number(of.status) !== 1) box.appendChild(el("span", textoStatusOferta(of.status), "sfs-tag " + (Number(of.status) === 3 ? "is-danger" : "")));
+    return box;
   }
 
   async function alterarStatusOferta(flashSaleId, status, btn, avisoEl) {
@@ -471,8 +574,12 @@
     });
     if (btn) btn.disabled = false;
     if (g !== state.contaGen) return;
+    if (r.ok && state.detalhe.aberto && Number(state.detalhe.flashSaleId) === id) {
+      fecharDetalhe(); // o resultado vai para a lista, que é o que fica visível
+      avisoEl = $("avisoOfertas");
+      limpar(avisoEl);
+    }
     renderResultado(avisoEl, r, rotulo);
-    if (r.ok && state.detalhe.aberto && Number(state.detalhe.flashSaleId) === id) fecharDetalhe();
     await carregarOfertas(false);
   }
 
@@ -489,8 +596,10 @@
     state.detalhe.total = 0;
     state.detalhe.offset = 0;
     state.detalhe.selecionados = {};
-    $("cardDetalhe").hidden = false;
+    abrirDrawer("cardDetalhe");
     $("detalheId").textContent = String(id);
+    $("detalheSub").textContent = "";
+    $("btnDetalheDuplicar").hidden = true;
     limpar($("detalheCabecalho"));
     limpar($("avisoDetalhe"));
     limpar($("corpoItens"));
@@ -498,8 +607,36 @@
     fecharFormEdicao();
     fecharFormAdd();
     await carregarDetalhe();
-    if (typeof $("cardDetalhe").scrollIntoView === "function") {
-      $("cardDetalhe").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // ---------- Drawers (um por vez, backdrop compartilhado, Esc fecha) ----------
+  var drawerAberto = null;
+  var origemFoco = null;
+  function fecharDrawerAtual() {
+    var f = { cardDetalhe: fecharDetalhe, cardCriar: fecharCriar, cardDuplicar: fecharDuplicar }[drawerAberto];
+    if (f) f();
+  }
+  function abrirDrawer(id) {
+    if (drawerAberto && drawerAberto !== id) fecharDrawerAtual();
+    var d = $(id);
+    if (drawerAberto !== id) origemFoco = document.activeElement;
+    d.hidden = false;
+    void d.offsetWidth; // aplica o estado fechado antes de animar a entrada
+    d.classList.add("is-open");
+    $("sfsBackdrop").classList.add("is-open");
+    drawerAberto = id;
+    if (typeof d.focus === "function") d.focus({ preventScroll: true });
+  }
+  function esconderDrawer(id) {
+    var d = $(id);
+    if (!d) return;
+    d.classList.remove("is-open");
+    d.hidden = true;
+    if (drawerAberto === id) {
+      drawerAberto = null;
+      $("sfsBackdrop").classList.remove("is-open");
+      if (origemFoco && document.contains(origemFoco) && typeof origemFoco.focus === "function") origemFoco.focus({ preventScroll: true });
+      origemFoco = null;
     }
   }
 
@@ -522,14 +659,24 @@
 
   function renderDetalheCabecalho() {
     var of = state.detalhe.oferta || {};
-    limpar($("detalheCabecalho"));
+    var box = $("detalheCabecalho");
+    limpar(box);
     $("detalheId").textContent = of.flash_sale_id == null ? "—" : String(of.flash_sale_id);
-    $("detalheCabecalho").appendChild(linhaInfo("Timeslot", of.timeslot_id == null ? "—" : of.timeslot_id));
-    $("detalheCabecalho").appendChild(linhaInfo("Início", fmtTs(Number(of.start_time))));
-    $("detalheCabecalho").appendChild(linhaInfo("Fim", fmtTs(Number(of.end_time))));
-    $("detalheCabecalho").appendChild(linhaInfo("Status", textoStatusOferta(of.status)));
-    $("detalheCabecalho").appendChild(linhaInfo("Situação", textoTipoOferta(of.type)));
-    $("detalheCabecalho").appendChild(linhaInfo("Itens habilitados/total", (of.enabled_item_count == null ? "—" : of.enabled_item_count) + " / " + (of.item_count == null ? "—" : of.item_count)));
+    $("detalheSub").textContent = fmtPeriodo(Number(of.start_time), Number(of.end_time));
+    function item(rotulo, valor, mono) {
+      var d = el("div", null, "sfs-resumo__item");
+      d.appendChild(el("span", rotulo, "sfs-resumo__rotulo"));
+      var v = el("span", null, "sfs-resumo__valor" + (mono ? " vf-mono" : ""));
+      if (valor && valor.nodeType) v.appendChild(valor); else v.textContent = valor == null || valor === "" ? "—" : String(valor);
+      d.appendChild(v);
+      box.appendChild(d);
+    }
+    item("Início", fmtTs(Number(of.start_time)));
+    item("Fim", fmtTs(Number(of.end_time)));
+    item("Situação", statusEl(textoTipoOferta(of.type), TOM_TIPO[of.type]));
+    item("Status na Shopee", statusEl(textoStatusOferta(of.status), TOM_STATUS_OFERTA[of.status]));
+    item("Itens ativos", (of.enabled_item_count == null ? "—" : of.enabled_item_count) + " de " + (of.item_count == null ? "—" : of.item_count));
+    item("Horário (timeslot)", of.timeslot_id == null ? "—" : of.timeslot_id, true);
   }
 
   function renderDetalheBotoes() {
@@ -544,6 +691,7 @@
       bs.textContent = "";
     }
     $("btnDetalheExcluir").hidden = !(of.type === 1 && podeEditar);
+    $("btnDetalheDuplicar").hidden = !(Number(of.item_count) > 0) || Number(of.status) === 0;
   }
 
   async function carregarItens() {
@@ -593,6 +741,26 @@
     $("btnAbrirAdd").disabled = !d.flashSaleId || !podeEditar;
   }
 
+  function faixaPreco(lista, campo) {
+    var v = lista.map(function (m) { return Number(m[campo]); }).filter(function (n) { return isFinite(n) && n > 0; });
+    if (!v.length) return null;
+    return { min: Math.min.apply(null, v), max: Math.max.apply(null, v) };
+  }
+  function somaCampo(lista, campo) {
+    var v = lista.map(function (m) { return m[campo]; }).filter(function (x) { return x != null && x !== "" && isFinite(Number(x)); });
+    return v.length ? v.reduce(function (s, x) { return s + Number(x); }, 0) : null;
+  }
+  function celulaStatusItem(st, obj) {
+    var f = document.createDocumentFragment();
+    f.appendChild(statusEl(textoStatusItem(st), TOM_STATUS_ITEM[st]));
+    var mot = textoMotivo(obj);
+    if (mot !== "—") f.appendChild(el("span", mot, "sfs-sub"));
+    return f;
+  }
+  function celulaEstoque(campanha, saldo) {
+    return comSub(campanha == null ? "—" : String(campanha), saldo == null ? null : "de " + saldo + " em estoque");
+  }
+
   function renderItens() {
     var corpo = $("corpoItens");
     limpar(corpo);
@@ -600,11 +768,7 @@
     var of = d.oferta || {};
     var podeEditar = of.status === 1 || of.status === 2;
     if (!d.itens.length) {
-      var tr = el("tr");
-      var td = el("td", "Nenhum item nesta oferta.");
-      td.colSpan = 12;
-      tr.appendChild(td);
-      corpo.appendChild(tr);
+      linhaVazia(corpo, 7, "Nenhum item nesta oferta.");
       $("chkTodosItens").checked = false;
       $("chkTodosItens").indeterminate = false;
       return;
@@ -614,63 +778,61 @@
       var modelos = d.modelos.filter(function (m) { return Number(m.item_id) === itemId; });
       var tr = el("tr");
 
-      var tdc = el("td");
+      var lc = el("label", null, "vf-check");
       var cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = !!d.selecionados[itemId];
-      cb.setAttribute("aria-label", "Selecionar item " + itemId);
+      cb.setAttribute("aria-label", "Selecionar " + (item.item_name || "item " + itemId));
       cb.addEventListener("change", function () {
         if (cb.checked) d.selecionados[itemId] = true;
         else delete d.selecionados[itemId];
         atualizaBotoesItens();
         sincronizaChkTodos();
       });
-      tdc.appendChild(cb);
-      tr.appendChild(tdc);
+      lc.appendChild(cb);
+      tr.appendChild(td(lc, "sfs-col-chk"));
 
-      var tdn = el("td");
-      tdn.appendChild(el("div", item.item_name || "(sem nome)"));
-      tdn.appendChild(el("div", "item_id " + itemId, "mono"));
-      tr.appendChild(tdn);
-      tr.appendChild(el("td", item.image == null || item.image === "" ? "—" : String(item.image), "mono"));
-      tr.appendChild(el("td", fmtNumero(item.original_price)));
-      tr.appendChild(el("td", fmtNumero(item.input_promotion_price)));
-      tr.appendChild(el("td", fmtNumero(item.promotion_price_with_tax)));
-      tr.appendChild(el("td", item.campaign_stock == null ? "—" : String(item.campaign_stock)));
-      tr.appendChild(el("td", item.stock == null ? "—" : String(item.stock)));
-      tr.appendChild(el("td", item.purchase_limit == null ? "—" : String(item.purchase_limit)));
-      tr.appendChild(el("td", modelos.length && item.item_status == null ? "— (variação)" : textoStatusItem(item.item_status)));
-      tr.appendChild(el("td", textoMotivo(item)));
+      var sub = [{ mono: "ID " + itemId }];
+      if (modelos.length) sub.push(modelos.length + (modelos.length === 1 ? " variação" : " variações"));
+      tr.appendChild(td(produto(item.image, item.item_name || "(sem nome)", sub), "sfs-col-produto"));
 
-      var tda = el("td");
-      var box = el("div", null, "actions");
-      if (podeEditar) {
-        var be = el("button", "Editar");
-        be.type = "button";
-        be.addEventListener("click", function () { abrirFormEdicao(item, modelos); });
-        box.appendChild(be);
+      if (modelos.length) {
+        // Anúncio com variação: a linha-mãe resume as variações (faixa de preço, soma do estoque).
+        var fp = faixaPreco(modelos, "input_promotion_price");
+        var precoTxt = !fp ? "—" : fp.min === fp.max ? brl(fp.min) : brl(fp.min) + " – " + brl(fp.max);
+        tr.appendChild(td(comSub(precoTxt, "ver variações"), "num", "Preço promocional"));
+        tr.appendChild(td(celulaEstoque(somaCampo(modelos, "campaign_stock"), somaCampo(modelos, "stock")), "num", "Estoque na oferta"));
+        tr.appendChild(td(comSub(item.purchase_limit == null ? "—" : String(item.purchase_limit), "por comprador"), "num", "Limite"));
+        var ativas = modelos.filter(function (m) { return Number(m.status) === 1; }).length;
+        var fs = document.createDocumentFragment();
+        fs.appendChild(statusEl(ativas + " de " + modelos.length + " ativas", ativas ? "is-success" : "is-empty"));
+        if (textoMotivo(item) !== "—") fs.appendChild(el("span", textoMotivo(item), "sfs-sub"));
+        tr.appendChild(td(fs, null, "Status"));
+      } else {
+        tr.appendChild(td(precoCelula(item.original_price, item.input_promotion_price, item.promotion_price_with_tax), "num", "Preço promocional"));
+        tr.appendChild(td(celulaEstoque(item.campaign_stock, item.stock), "num", "Estoque na oferta"));
+        tr.appendChild(td(comSub(item.purchase_limit == null ? "—" : String(item.purchase_limit), "por comprador"), "num", "Limite"));
+        tr.appendChild(td(celulaStatusItem(item.item_status, item), null, "Status"));
       }
-      tda.appendChild(box);
+
+      var tda = td(null, "sfs-col-acoes");
+      if (podeEditar) {
+        var be = btn("Editar", "secondary");
+        be.addEventListener("click", function () { abrirFormEdicao(item, modelos); });
+        tda.appendChild(be);
+      }
       tr.appendChild(tda);
       corpo.appendChild(tr);
 
       modelos.forEach(function (m) {
-        var trm = el("tr", null, "detail");
-        trm.appendChild(el("td"));
-        var tdnm = el("td");
-        tdnm.appendChild(el("div", "↳ " + (m.model_name || "(sem nome)")));
-        tdnm.appendChild(el("div", "model_id " + m.model_id, "mono"));
-        trm.appendChild(tdnm);
-        trm.appendChild(el("td", "—"));
-        trm.appendChild(el("td", fmtNumero(m.original_price)));
-        trm.appendChild(el("td", fmtNumero(m.input_promotion_price)));
-        trm.appendChild(el("td", fmtNumero(m.promotion_price_with_tax)));
-        trm.appendChild(el("td", m.campaign_stock == null ? "—" : String(m.campaign_stock)));
-        trm.appendChild(el("td", m.stock == null ? "—" : String(m.stock)));
-        trm.appendChild(el("td", m.purchase_limit == null ? "—" : String(m.purchase_limit)));
-        trm.appendChild(el("td", textoStatusItem(m.status)));
-        trm.appendChild(el("td", textoMotivo(m)));
-        trm.appendChild(el("td", "—"));
+        var trm = el("tr", null, "is-variacao");
+        trm.appendChild(td(null, "sfs-col-chk"));
+        trm.appendChild(td(produto(null, m.model_name || "(sem nome)", [{ mono: "Variação " + m.model_id }], { variacao: true }), "sfs-col-produto"));
+        trm.appendChild(td(precoCelula(m.original_price, m.input_promotion_price, m.promotion_price_with_tax), "num", "Preço promocional"));
+        trm.appendChild(td(celulaEstoque(m.campaign_stock, m.stock), "num", "Estoque na oferta"));
+        trm.appendChild(td(m.purchase_limit == null ? "" : String(m.purchase_limit), "num", m.purchase_limit == null ? null : "Limite"));
+        trm.appendChild(td(celulaStatusItem(m.status, m), null, "Status"));
+        trm.appendChild(td(null, "sfs-col-acoes"));
         corpo.appendChild(trm);
       });
     });
@@ -695,7 +857,7 @@
     state.detalhe.total = 0;
     state.detalhe.offset = 0;
     state.detalhe.selecionados = {};
-    $("cardDetalhe").hidden = true;
+    esconderDrawer("cardDetalhe");
     limpar($("detalheCabecalho"));
     limpar($("avisoDetalhe"));
     limpar($("corpoItens"));
@@ -755,107 +917,59 @@
   }
 
   function adicionarLinhaItem() {
-    var box = el("div", null, "itemlinha");
-    var topo = el("div", null, "row");
-    var lId = el("label", "item_id ");
+    var box = el("div", null, "itemlinha sfs-item-novo");
+    var topo = el("div", null, "sfs-form-linha");
     var inId = document.createElement("input");
     inId.type = "text";
     inId.inputMode = "numeric";
-    inId.className = "campoId";
+    inId.className = "vf-input vf-input--sm campoId";
     inId.placeholder = "ex.: 3744623870";
-    lId.appendChild(inId);
-    var lLim = el("label", "limite/comprador ");
-    var inLim = document.createElement("input");
-    inLim.type = "number";
-    inLim.min = "0";
-    inLim.step = "1";
+    var inLim = inputNum("campoLimite sfs-input-curto", 0, 1);
     inLim.value = "0";
-    inLim.className = "campoLimite";
-    inLim.style.width = "90px";
-    lLim.appendChild(inLim);
-    var lModo = el("label", "modo ");
-    var selModo = document.createElement("select");
-    var oSimples = document.createElement("option");
-    oSimples.value = "simples";
-    oSimples.textContent = "Sem variação";
-    selModo.appendChild(oSimples);
-    var oModelos = document.createElement("option");
-    oModelos.value = "modelos";
-    oModelos.textContent = "Com variação (modelos)";
-    selModo.appendChild(oModelos);
-    lModo.appendChild(selModo);
-    var grow = el("div", null, "grow");
-    var btnDel = el("button", "Remover item");
-    btnDel.type = "button";
-    btnDel.className = "danger";
+    var selModo = selectSm();
+    addOption(selModo, "simples", "Sem variação");
+    addOption(selModo, "modelos", "Com variação");
+    var btnDel = btn("Remover item", "ghost");
+    btnDel.classList.add("sfs-perigo");
     btnDel.addEventListener("click", function () { if (box.parentNode) box.parentNode.removeChild(box); });
-    topo.appendChild(lId);
-    topo.appendChild(lLim);
-    topo.appendChild(lModo);
-    topo.appendChild(grow);
+    topo.appendChild(campo("ID do item", inId));
+    topo.appendChild(campo("Limite por comprador", inLim));
+    topo.appendChild(campo("Tipo", selModo));
+    topo.appendChild(el("span", null, "sfs-grow"));
     topo.appendChild(btnDel);
     box.appendChild(topo);
-    var corpo = el("div");
+    var corpo = el("div", null, "sfs-stack");
     box.appendChild(corpo);
 
     var listaModelos = [];
 
     function criarCamposSimples() {
-      var r = el("div", null, "row");
-      var l1 = el("label", "preço promo ");
-      var p = document.createElement("input");
-      p.type = "number";
-      p.min = "0.01";
-      p.step = "0.01";
-      p.className = "campoPreco";
-      l1.appendChild(p);
-      var l2 = el("label", "estoque ");
-      var s = document.createElement("input");
-      s.type = "number";
-      s.min = "1";
-      s.step = "1";
-      s.className = "campoEstoque";
-      l2.appendChild(s);
-      r.appendChild(l1);
-      r.appendChild(l2);
+      var r = el("div", null, "sfs-form-linha");
+      var p = inputNum("campoPreco", "0.01", "0.01");
+      var s = inputNum("campoEstoque sfs-input-curto", 1, 1);
+      r.appendChild(campo("Preço promocional (R$)", p));
+      r.appendChild(campo("Estoque na oferta", s));
       return { el: r, preco: p, estoque: s };
     }
 
     function criarLinhaModelo() {
-      var r = el("div", null, "row modelolinha");
-      var l1 = el("label", "model_id ");
+      var r = el("div", null, "sfs-form-linha modelolinha");
       var mi = document.createElement("input");
       mi.type = "text";
       mi.inputMode = "numeric";
-      mi.className = "campoModelId";
-      l1.appendChild(mi);
-      var l2 = el("label", "preço promo ");
-      var mp = document.createElement("input");
-      mp.type = "number";
-      mp.min = "0.01";
-      mp.step = "0.01";
-      mp.className = "campoPreco";
-      l2.appendChild(mp);
-      var l3 = el("label", "estoque ");
-      var ms = document.createElement("input");
-      ms.type = "number";
-      ms.min = "1";
-      ms.step = "1";
-      ms.className = "campoEstoque";
-      l3.appendChild(ms);
-      var growM = el("div", null, "grow");
-      var del = el("button", "Remover modelo");
-      del.type = "button";
+      mi.className = "vf-input vf-input--sm campoModelId";
+      var mp = inputNum("campoPreco", "0.01", "0.01");
+      var ms = inputNum("campoEstoque sfs-input-curto", 1, 1);
+      var del = btn("Remover variação", "ghost");
       var obj = { el: r, modelId: mi, preco: mp, estoque: ms };
       del.addEventListener("click", function () {
         if (r.parentNode) r.parentNode.removeChild(r);
         var i = listaModelos.indexOf(obj);
         if (i >= 0) listaModelos.splice(i, 1);
       });
-      r.appendChild(l1);
-      r.appendChild(l2);
-      r.appendChild(l3);
-      r.appendChild(growM);
+      r.appendChild(campo("ID da variação", mi));
+      r.appendChild(campo("Preço promocional (R$)", mp));
+      r.appendChild(campo("Estoque na oferta", ms));
       r.appendChild(del);
       return obj;
     }
@@ -865,17 +979,14 @@
       listaModelos = [];
       if (selModo.value === "modelos") {
         var boxModelos = el("div");
-        var rAdd = el("div", null, "row");
-        var add = el("button", "+ Modelo");
-        add.type = "button";
+        var add = btn("+ Variação", "secondary");
         add.addEventListener("click", function () {
           var m = criarLinhaModelo();
           listaModelos.push(m);
           boxModelos.appendChild(m.el);
         });
-        rAdd.appendChild(add);
         corpo.appendChild(boxModelos);
-        corpo.appendChild(rAdd);
+        corpo.appendChild(add);
         add.click();
       } else {
         corpo.appendChild(criarCamposSimples().el);
@@ -976,13 +1087,15 @@
     limpar($("formEdicao"));
   }
 
-  function criarCampoEdicaoItem(item, container) {
-    var statusAtual = item.item_status == null ? null : Number(item.item_status);
+  // Campos de edição de um item sem variação (tipo "item", status em item_status) ou de
+  // uma variação (tipo "modelo", status em status). Preço/estoque só vão ao reabilitar.
+  function criarCampoEdicao(obj, tipo, container) {
+    var st = tipo === "item" ? obj.item_status : obj.status;
+    var statusAtual = st == null ? null : Number(st);
     var editavel = statusAtual === 0 || statusAtual === 1;
-    var linha = el("div", null, "edit-linha");
-    var r = el("div", null, "row");
-    var lStatus = el("label", "status ");
-    var sel = document.createElement("select");
+    var linha = el("div", null, "sfs-form-linha edit-linha");
+    if (tipo === "modelo") linha.appendChild(el("span", (obj.model_name || "(sem nome)") + " · variação " + obj.model_id, "sfs-edit-alvo"));
+    var sel = selectSm();
     if (editavel) {
       addOption(sel, "0", "Desabilitado");
       addOption(sel, "1", "Habilitado");
@@ -992,109 +1105,31 @@
       sel.value = String(statusAtual);
       sel.disabled = true;
     }
-    lStatus.appendChild(sel);
-    var lPreco = el("label", "preço promo ");
-    var preco = document.createElement("input");
-    preco.type = "number";
-    preco.min = "0.01";
-    preco.step = "0.01";
-    preco.value = item.input_promotion_price == null ? "" : String(item.input_promotion_price);
-    if (item.input_promotion_price == null) preco.placeholder = "—";
-    lPreco.appendChild(preco);
-    var lEst = el("label", "estoque campanha ");
-    var estoque = document.createElement("input");
-    estoque.type = "number";
-    estoque.min = "1";
-    estoque.step = "1";
-    estoque.value = item.campaign_stock == null ? "" : String(item.campaign_stock);
-    if (item.campaign_stock == null) estoque.placeholder = "—";
-    lEst.appendChild(estoque);
-    r.appendChild(lStatus);
-    r.appendChild(lPreco);
-    r.appendChild(lEst);
+    var preco = inputNum("", "0.01", "0.01");
+    preco.value = obj.input_promotion_price == null ? "" : String(obj.input_promotion_price);
+    if (obj.input_promotion_price == null) preco.placeholder = "—";
+    var estoque = inputNum("sfs-input-curto", 1, 1);
+    estoque.value = obj.campaign_stock == null ? "" : String(obj.campaign_stock);
+    if (obj.campaign_stock == null) estoque.placeholder = "—";
+    linha.appendChild(campo("Status", sel));
+    linha.appendChild(campo("Preço promocional (R$)", preco));
+    linha.appendChild(campo("Estoque na oferta", estoque));
     function sincroniza() {
       var podeCampos = editavel && statusAtual === 0 && sel.value === "1";
       preco.disabled = !podeCampos;
       estoque.disabled = !podeCampos;
-      if (statusAtual === 1) {
-        preco.title = TEXTO_PRECO_ESTOQUE;
-        estoque.title = TEXTO_PRECO_ESTOQUE;
-      } else if (!editavel) {
-        preco.title = "Edição indisponível para este status.";
-        estoque.title = "Edição indisponível para este status.";
-      } else {
-        preco.title = podeCampos ? "" : "Preço só pode ser enviado ao reabilitar um item desabilitado.";
-        estoque.title = podeCampos ? "" : "Estoque só pode ser enviado ao reabilitar um item desabilitado.";
-      }
+      var t = statusAtual === 1 ? TEXTO_PRECO_ESTOQUE
+        : !editavel ? "Edição indisponível para este status."
+        : podeCampos ? "" : "Preço e estoque só podem ser enviados ao reabilitar um item desabilitado.";
+      preco.title = t;
+      estoque.title = t;
     }
     sel.addEventListener("change", sincroniza);
     sincroniza();
-    if (statusAtual === 1) r.appendChild(el("span", TEXTO_PRECO_ESTOQUE, "muted"));
-    else if (!editavel) r.appendChild(el("span", "Status " + textoStatusItem(statusAtual) + ": edição indisponível.", "muted"));
-    linha.appendChild(r);
+    if (statusAtual === 1) linha.appendChild(el("p", TEXTO_PRECO_ESTOQUE, "sfs-hint"));
+    else if (!editavel) linha.appendChild(el("p", "Status " + textoStatusItem(statusAtual) + ": edição indisponível.", "sfs-hint"));
     container.appendChild(linha);
-    return { tipo: "item", sel: sel, preco: preco, estoque: estoque, obj: item, editavel: editavel, statusAtual: statusAtual };
-  }
-
-  function criarCampoEdicaoModelo(m, container) {
-    var statusAtual = m.status == null ? null : Number(m.status);
-    var editavel = statusAtual === 0 || statusAtual === 1;
-    var linha = el("div", null, "edit-linha");
-    var r = el("div", null, "row");
-    r.appendChild(el("span", (m.model_name || "(sem nome)") + " · model_id " + m.model_id, "muted"));
-    var lStatus = el("label", "status ");
-    var sel = document.createElement("select");
-    if (editavel) {
-      addOption(sel, "0", "Desabilitado");
-      addOption(sel, "1", "Habilitado");
-      sel.value = statusAtual === 1 ? "1" : "0";
-    } else {
-      addOption(sel, String(statusAtual), textoStatusItem(statusAtual));
-      sel.value = String(statusAtual);
-      sel.disabled = true;
-    }
-    lStatus.appendChild(sel);
-    var lPreco = el("label", "preço promo ");
-    var preco = document.createElement("input");
-    preco.type = "number";
-    preco.min = "0.01";
-    preco.step = "0.01";
-    preco.value = m.input_promotion_price == null ? "" : String(m.input_promotion_price);
-    if (m.input_promotion_price == null) preco.placeholder = "—";
-    lPreco.appendChild(preco);
-    var lEst = el("label", "estoque campanha ");
-    var estoque = document.createElement("input");
-    estoque.type = "number";
-    estoque.min = "1";
-    estoque.step = "1";
-    estoque.value = m.campaign_stock == null ? "" : String(m.campaign_stock);
-    if (m.campaign_stock == null) estoque.placeholder = "—";
-    lEst.appendChild(estoque);
-    r.appendChild(lStatus);
-    r.appendChild(lPreco);
-    r.appendChild(lEst);
-    function sincroniza() {
-      var podeCampos = editavel && statusAtual === 0 && sel.value === "1";
-      preco.disabled = !podeCampos;
-      estoque.disabled = !podeCampos;
-      if (statusAtual === 1) {
-        preco.title = TEXTO_PRECO_ESTOQUE;
-        estoque.title = TEXTO_PRECO_ESTOQUE;
-      } else if (!editavel) {
-        preco.title = "Edição indisponível para este status.";
-        estoque.title = "Edição indisponível para este status.";
-      } else {
-        preco.title = podeCampos ? "" : "Preço só pode ser enviado ao reabilitar um item desabilitado.";
-        estoque.title = podeCampos ? "" : "Estoque só pode ser enviado ao reabilitar um item desabilitado.";
-      }
-    }
-    sel.addEventListener("change", sincroniza);
-    sincroniza();
-    if (statusAtual === 1) r.appendChild(el("span", TEXTO_PRECO_ESTOQUE, "muted"));
-    else if (!editavel) r.appendChild(el("span", "Status " + textoStatusItem(statusAtual) + ": edição indisponível.", "muted"));
-    linha.appendChild(r);
-    container.appendChild(linha);
-    return { tipo: "modelo", sel: sel, preco: preco, estoque: estoque, obj: m, editavel: editavel, statusAtual: statusAtual };
+    return { tipo: tipo, sel: sel, preco: preco, estoque: estoque, obj: obj, editavel: editavel, statusAtual: statusAtual };
   }
 
   function abrirFormEdicao(item, modelos) {
@@ -1107,42 +1142,32 @@
     var box = $("formEdicao");
     limpar(box);
     $("formAdicionar").hidden = true;
-    box.appendChild(el("strong", "Editar item " + item.item_id + (item.item_name ? " — " + item.item_name : "")));
-    var campos = el("div");
+    box.appendChild(produto(item.image, "Editar: " + (item.item_name || "item " + item.item_id), [{ mono: "ID " + item.item_id }], { pequena: true }));
+    var campos = el("div", null, "sfs-horarios");
     box.appendChild(campos);
     var refs = [];
-    if (temModelos) {
-      modelos.forEach(function (m) { refs.push(criarCampoEdicaoModelo(m, campos)); });
-    } else {
-      refs.push(criarCampoEdicaoItem(item, campos));
-    }
-    var rowLim = el("div", null, "row");
-    var lLim = el("label", "limite por comprador ");
-    var inLim = document.createElement("input");
-    inLim.type = "number";
-    inLim.min = "0";
-    inLim.step = "1";
+    if (temModelos) modelos.forEach(function (m) { refs.push(criarCampoEdicao(m, "modelo", campos)); });
+    else refs.push(criarCampoEdicao(item, "item", campos));
+    var rowLim = el("div", null, "sfs-form-linha");
+    var inLim = inputNum("sfs-input-curto", 0, 1);
     inLim.value = item.purchase_limit == null ? "" : String(item.purchase_limit);
     if (item.purchase_limit == null) inLim.placeholder = "—";
     var algumHabilitado = temModelos
       ? modelos.some(function (m) { return m.status === 1; })
       : item.item_status === 1;
     inLim.disabled = algumHabilitado;
-    lLim.appendChild(inLim);
-    rowLim.appendChild(lLim);
-    if (algumHabilitado) rowLim.appendChild(el("span", "Limite só pode ser alterado com o item desabilitado.", "muted"));
+    rowLim.appendChild(campo("Limite por comprador", inLim));
+    if (algumHabilitado) rowLim.appendChild(el("p", "O limite só pode ser alterado com o item desabilitado.", "sfs-hint"));
     box.appendChild(rowLim);
 
-    var acoes = el("div", null, "row");
-    var bSalvar = el("button", "Salvar item");
-    bSalvar.type = "button";
-    bSalvar.className = "primary";
-    var bCancelar = el("button", "Cancelar");
-    bCancelar.type = "button";
+    var acoes = el("div", null, "sfs-acoes");
+    var bSalvar = btn("Salvar item", "primary");
+    var bCancelar = btn("Cancelar", "ghost");
     bCancelar.addEventListener("click", fecharFormEdicao);
     bSalvar.addEventListener("click", function () { salvarEdicao(item, refs, inLim, bSalvar); });
-    acoes.appendChild(bSalvar);
+    acoes.appendChild(el("span", null, "sfs-grow"));
     acoes.appendChild(bCancelar);
+    acoes.appendChild(bSalvar);
     box.appendChild(acoes);
     box.hidden = false;
     if (typeof box.scrollIntoView === "function") box.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -1279,20 +1304,39 @@
     var box = $("listaHorarios");
     limpar(box);
     if (!state.horarios.length) {
-      if (state.buscouHorarios) box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "muted"));
+      if (state.buscouHorarios) box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "sfs-hint"));
       return;
     }
     state.horarios.forEach(function (h) {
-      var linha = el("div", null, "horario");
-      linha.appendChild(el("span", fmtTs(Number(h.start_time)) + " → " + fmtTs(Number(h.end_time))));
-      linha.appendChild(el("span", "timeslot_id " + h.timeslot_id, "mono"));
-      var b = el("button", "Criar oferta neste horário");
-      b.type = "button";
-      b.className = "primary";
+      var b = btn("Criar oferta", "primary");
       b.addEventListener("click", function () { criarOferta(h, b); });
-      linha.appendChild(b);
-      box.appendChild(linha);
+      box.appendChild(linhaHorario(h, b, []));
     });
+  }
+
+  // Um horário liberado pela Shopee: período em destaque, timeslot como identificador.
+  function linhaHorario(h, botao, tags) {
+    var linha = el("div", null, "sfs-horario");
+    var t = el("div", null, "sfs-horario__texto");
+    t.appendChild(el("div", fmtPeriodo(Number(h.start_time), Number(h.end_time)), "sfs-horario__periodo"));
+    var sub = el("span", null, "sfs-sub");
+    sub.appendChild(document.createTextNode("Horário "));
+    sub.appendChild(el("span", h.timeslot_id, "vf-mono"));
+    t.appendChild(sub);
+    linha.appendChild(t);
+    if (R && R.janelaIntegral(h)) linha.appendChild(el("span", "Dia inteiro", "sfs-tag is-info"));
+    (tags || []).forEach(function (x) { linha.appendChild(x); });
+    linha.appendChild(botao);
+    return linha;
+  }
+
+  function abrirCriar() {
+    if (!state.contaId) return;
+    abrirDrawer("cardCriar");
+  }
+  function fecharCriar() {
+    state.seq.horarios++;
+    esconderDrawer("cardCriar");
   }
 
   async function criarOferta(h, btn) {
@@ -1318,6 +1362,7 @@
     var novoId = r.dados && idNumero(r.dados.flash_sale_id);
     state.horarios = state.horarios.filter(function (x) { return String(x.timeslot_id) !== String(timeslotId); });
     renderHorarios();
+    carregarJanela();
     await carregarOfertas(false);
     if (novoId && state.contaId === conta) abrirDetalhe(novoId);
   }
@@ -1358,26 +1403,27 @@
     limpar(corpo);
     var criterios = Array.isArray(dados.criteria) ? dados.criteria : [];
     var pares = Array.isArray(dados.pair_ids) ? dados.pair_ids : [];
-    if (!criterios.length) corpo.appendChild(el("p", "Nenhum critério retornado.", "muted"));
+    if (!criterios.length) { corpo.appendChild(el("p", "A Shopee não retornou critérios para esta loja.", "sfs-hint")); return; }
+    var grade = el("div", null, "sfs-criterios");
     criterios.forEach(function (c) {
-      var box = el("div", null, "criterio");
-      box.appendChild(el("strong", "Critério " + (c.criteria_id == null ? "—" : c.criteria_id)));
-      Object.keys(CRITERIOS_ROTULOS).forEach(function (campo) {
-        if (!(campo in c)) return;
-        box.appendChild(linhaInfo(CRITERIOS_ROTULOS[campo], valorCriterio(campo, c[campo])));
-      });
+      var box = el("div", null, "sfs-criterio");
       var par = pares.filter(function (p) { return Number(p.criteria_id) === Number(c.criteria_id); })[0];
-      if (par && Array.isArray(par.category_list) && par.category_list.length) {
-        var cats = par.category_list.map(function (cat) {
-          var nome = Number(cat.category_id) === 0 ? "Todas as categorias" : (cat.name || "Categoria");
-          return nome + " (" + cat.category_id + ")";
-        });
-        box.appendChild(el("div", "Categorias: " + cats.join("; "), "muted"));
-      }
-      corpo.appendChild(box);
+      var cats = par && Array.isArray(par.category_list) ? par.category_list.map(function (cat) {
+        return Number(cat.category_id) === 0 ? "Todas as categorias" : (cat.name || "Categoria " + cat.category_id);
+      }) : [];
+      box.appendChild(el("h3", cats.length ? cats.join(", ") : "Critério " + (c.criteria_id == null ? "—" : c.criteria_id)));
+      var dl = el("dl", null, "sfs-dl");
+      Object.keys(CRITERIOS_ROTULOS).forEach(function (k) {
+        if (!(k in c)) return;
+        dl.appendChild(el("dt", CRITERIOS_ROTULOS[k]));
+        dl.appendChild(el("dd", valorCriterio(k, c[k]), "num"));
+      });
+      box.appendChild(dl);
+      corpo.appendChild(grade);
+      grade.appendChild(box);
     });
     if (Array.isArray(dados.overlap_block_category_ids) && dados.overlap_block_category_ids.length) {
-      corpo.appendChild(el("div", "Categorias bloqueadas por regulação: " + dados.overlap_block_category_ids.join(", "), "muted"));
+      corpo.appendChild(el("p", "Categorias bloqueadas por regulação: " + dados.overlap_block_category_ids.join(", "), "sfs-hint"));
     }
   }
 
@@ -1422,7 +1468,8 @@
   };
 
   function badge(tom, glifo, texto) {
-    var b = el("span", null, "badge " + tom);
+    // Tons "t-*" das tabelas acima viram a tag semântica do design system (is-*).
+    var b = el("span", null, "sfs-tag " + String(tom || "").replace(/^t-/, "is-"));
     if (glifo) { var i = el("span", glifo); i.setAttribute("aria-hidden", "true"); b.appendChild(i); }
     b.appendChild(document.createTextNode(texto));
     return b;
@@ -1456,8 +1503,6 @@
     state.rec.servidor = novoServidor();
     state.rec.janela = { ofertas: [], horarios: [], criterios: null, carregada: false, erro: null };
     state.rec.base = { id: null, dados: null, carregando: false, erro: null };
-    state.rec.cfgAberta = false;
-    state.rec.previaAberta = false;
     state.rec.diaSel = null;
     renderRecorrencia();
   }
@@ -1513,22 +1558,21 @@
     var id = idNumero(of.flash_sale_id);
     if (!id || !R.podeSerBase(of).ok) return;
     if (cfg.baseId !== id) { cfg.baseId = id; cfg.excecoes = {}; cfg.sujo = true; }
-    state.rec.previaAberta = false;
     carregarBase(id);
   }
 
   function celulaRecorrencia(of) {
-    var td = el("td");
+    var c = td(null, null, "Recorrência");
     var id = Number(of.flash_sale_id);
-    if (state.rec.base.id != null && id === Number(state.rec.base.id)) { td.appendChild(badge("t-primary", "◆", "Base")); return td; }
+    if (state.rec.base.id != null && id === Number(state.rec.base.id)) { c.appendChild(badge("t-primary", "◆", "Oferta-base")); return c; }
     var pb = R.podeSerBase(of);
-    if (!pb.ok) { td.appendChild(el("span", pb.motivo, "muted")); return td; }
-    var b = el("button", "Usar como base", "sm");
-    b.type = "button";
+    if (!pb.ok) { c.appendChild(el("span", pb.motivo, "sfs-sub")); return c; }
+    var b = btn("Usar como base", "ghost");
     b.setAttribute("data-acao", "usar-base");
-    b.addEventListener("click", function () { usarComoBase(of); });
-    td.appendChild(b);
-    return td;
+    b.title = "Usar esta oferta como modelo da recorrência diária";
+    b.addEventListener("click", function () { usarComoBase(of); mostrarAba("recorrencia"); });
+    c.appendChild(b);
+    return c;
   }
 
   function simulacaoAtual() {
@@ -1707,57 +1751,82 @@
     var sw = $("recSwitch");
     sw.disabled = !rec || !!sv.alternando || !state.contaId;
     sw.setAttribute("aria-checked", rec && rec.ativa ? "true" : "false");
-    $("recSwitchTxt").textContent = !rec ? "Desligada" : rec.ativa ? "Ligada" : "Pausada";
+    var txt = !rec ? "Desligada" : rec.ativa ? "Ligada" : "Pausada";
+    $("recSwitchTxt").textContent = txt;
     sw.title = !state.contaId ? "" : !rec ? "Salve a configuração para poder ligar." : rec.ativa ? "Pausar: para de criar dias novos, sem cancelar ofertas." : "Ligar com a configuração salva.";
+    var ts = $("tabRecStatus");
+    ts.textContent = txt;
+    ts.className = "vf-status " + (!rec ? "is-empty" : rec.ativa ? "is-success" : "is-warning");
   }
 
-  function renderPreviaServidor(corpo) {
+  // Cartão padrão da recorrência: cabeçalho (título + apoio + ações) e corpo.
+  function cartao(titulo, apoio, id) {
+    var c = el("section", null, "vf-card");
+    if (id) c.id = id;
+    var h = el("div", null, "vf-card__header");
+    var tt = el("div");
+    tt.appendChild(el("h3", titulo, "vf-card__title"));
+    if (apoio) tt.appendChild(el("p", apoio, "sfs-hint"));
+    h.appendChild(tt);
+    c.appendChild(h);
+    var b = el("div", null, "vf-card__body");
+    c.appendChild(b);
+    return { el: c, header: h, body: b };
+  }
+
+  function renderPreviaServidor(col) {
     var sv = state.rec.servidor;
-    var box = el("div", null, "stack");
+    var c = cartao("Conferência no servidor", "Somente leitura: não grava nem cria oferta.");
+    var box = el("div", null, "sfs-horarios");
     box.id = "recPreviaServidor";
     var pv = previaServidorVigente();
     var p = R.payloadPrevia(configDaConta(), DIAS_JANELA);
-    if (sv.previa && sv.previa.carregando) box.appendChild(el("p", "Conferindo no servidor (somente leitura)…", "hint"));
+    if (sv.previa && sv.previa.carregando) box.appendChild(el("p", "Conferindo no servidor (somente leitura)…", "sfs-hint"));
     else if (sv.previa && sv.previa.erro) box.appendChild(msg("A conferência no servidor falhou: " + sv.previa.erro, "err"));
     else if (pv) {
       var si = pv.simulacao || {};
       var d = pv.desconto || {};
-      box.appendChild(el("p", "Servidor (somente leitura, " + (pv.timezone || "") + "): " + (si.anunciosOk == null ? "?" : si.anunciosOk) + " / " + R.MAX_ANUNCIOS + " anúncios · " +
-        (si.variacoesOk == null ? "?" : si.variacoesOk) + " / " + (si.variacoesTotal == null ? "?" : si.variacoesTotal) + " variações · " + (si.unidades == null ? "?" : si.unidades) + " un." +
-        " · desconto aceito " + (d.minimo == null ? "—" : pct(d.minimo)) + " a " + (d.maximo == null ? "—" : pct(d.maximo)) + ".", "num"));
+      var dl = el("dl", null, "sfs-dl");
+      var par = function (t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v, "num")); };
+      par("Anúncios", (si.anunciosOk == null ? "?" : si.anunciosOk) + " / " + R.MAX_ANUNCIOS);
+      par("Variações", (si.variacoesOk == null ? "?" : si.variacoesOk) + " / " + (si.variacoesTotal == null ? "?" : si.variacoesTotal));
+      par("Unidades", (si.unidades == null ? "?" : si.unidades) + " un.");
+      par("Desconto aceito", (d.minimo == null ? "—" : pct(d.minimo)) + " a " + (d.maximo == null ? "—" : pct(d.maximo)));
+      box.appendChild(el("p", "Servidor (somente leitura, " + (pv.timezone || "") + ")", "sfs-hint"));
+      box.appendChild(dl);
       if (si.bloqueio) box.appendChild(msg("Bloqueio do servidor: " + si.bloqueio + ".", "err"));
       (Array.isArray(pv.avisos) ? pv.avisos : []).forEach(function (a) { box.appendChild(msg(String(a), "warn")); });
     } else if (sv.previa && sv.previa.dados) {
-      box.appendChild(el("p", "Os campos mudaram desde a última conferência no servidor.", "hint"));
+      box.appendChild(el("p", "Os campos mudaram desde a última conferência no servidor.", "sfs-hint"));
     } else {
-      box.appendChild(el("p", "Confira a regra com os dados do servidor (somente leitura: não grava nem cria oferta).", "hint"));
+      box.appendChild(el("p", "Confira a regra com os dados do servidor antes de ligar.", "sfs-hint"));
     }
-    var b = el("button", pv ? "Conferir de novo" : "Conferir no servidor", "sm");
-    b.type = "button";
+    var b = btn(pv ? "Conferir de novo" : "Conferir no servidor", "secondary");
     b.id = "btnConferirServidor";
     b.disabled = !p.ok || !sv.carregado || !!(sv.previa && sv.previa.carregando);
     b.addEventListener("click", function () { carregarPreviaServidor(); });
-    box.appendChild(b);
-    corpo.appendChild(box);
+    c.header.appendChild(b);
+    c.body.appendChild(box);
+    col.appendChild(c.el);
   }
 
-  function renderHistorico(corpo) {
+  function renderHistorico(col) {
     var h = state.rec.servidor.hist;
-    var det = document.createElement("details");
-    det.id = "recHistorico";
-    det.open = state.rec.histAberto;
-    det.addEventListener("toggle", function () { state.rec.histAberto = det.open; });
-    det.appendChild(el("summary", "Histórico de execuções"));
-    if (h.erro) det.appendChild(msg("Não foi possível ler o histórico: " + h.erro, "err"));
-    else if (!h.dados) det.appendChild(el("p", h.carregando ? "Carregando histórico…" : "Histórico ainda não carregado.", "hint"));
+    var c = cartao("Histórico de execuções", "O que a recorrência criou ou pulou, dia a dia.", "recHistorico");
+    var b = btn("Atualizar", "ghost");
+    b.disabled = h.carregando;
+    b.addEventListener("click", function () { carregarHistorico(); });
+    c.header.appendChild(b);
+    if (h.erro) c.body.appendChild(msg("Não foi possível ler o histórico: " + h.erro, "err"));
+    else if (!h.dados) c.body.appendChild(el("p", h.carregando ? "Carregando histórico…" : "Histórico ainda não carregado.", "sfs-hint"));
     else {
       var ex = Array.isArray(h.dados.execucoes) ? h.dados.execucoes : [];
-      if (!ex.length) det.appendChild(el("p", "Nenhuma execução registrada nesta loja.", "hint"));
-      var ul = el("ul", null, "plist");
+      if (!ex.length) c.body.appendChild(el("p", "Nenhuma execução registrada nesta loja.", "sfs-hint"));
+      var ul = el("ul", null, "sfs-hist");
       ex.forEach(function (x) {
         var li = el("li");
-        var topo = el("div", null, "row");
-        topo.appendChild(el("strong", "Dia " + diaBr(x.dia)));
+        var topo = el("div", null, "sfs-hist__topo");
+        topo.appendChild(el("span", "Dia " + diaBr(x.dia)));
         topo.appendChild(badge(TOM_EXEC[x.status] || "t-neutral", null, x.statusLabel || x.status || "—"));
         li.appendChild(topo);
         var partes = [];
@@ -1765,18 +1834,13 @@
         if (x.itens) partes.push(x.itens.anuncios + " anúncios · " + x.itens.unidades + " un." + (x.itens.ignorados ? " · " + x.itens.ignorados + " ignorada(s)" : ""));
         if (x.erroCodigo) partes.push(x.erroCodigo);
         partes.push("registrada " + dataIso(x.criadoEm));
-        li.appendChild(el("div", partes.join(" · "), "muted"));
+        li.appendChild(el("span", partes.join(" · "), "sfs-sub"));
         ul.appendChild(li);
       });
-      if (ex.length) det.appendChild(ul);
-      if (Number(h.dados.total) > ex.length) det.appendChild(el("p", "Mostrando as " + ex.length + " mais recentes de " + h.dados.total + ".", "hint"));
+      if (ex.length) c.body.appendChild(ul);
+      if (Number(h.dados.total) > ex.length) c.body.appendChild(el("p", "Mostrando as " + ex.length + " mais recentes de " + h.dados.total + ".", "sfs-hint"));
     }
-    var b = el("button", "Atualizar histórico", "sm");
-    b.type = "button";
-    b.disabled = h.carregando;
-    b.addEventListener("click", function () { carregarHistorico(); });
-    det.appendChild(b);
-    corpo.appendChild(det);
+    col.appendChild(c.el);
   }
 
   function explicarDia(x) {
@@ -1801,154 +1865,63 @@
     return (regra.modo === "pct" ? regra.valor + "% do saldo por variação" : "fixo " + regra.valor + " un. por anúncio") + (regra.herdada ? "" : " (exceção)");
   }
 
+  // Redesenha preservando o foco e o cursor do campo em edição (chave estável data-k).
+  function comFoco(fn) {
+    var a = document.activeElement;
+    var k = a && a.getAttribute ? a.getAttribute("data-k") : null;
+    var ini = null, fim = null;
+    try { ini = a.selectionStart; fim = a.selectionEnd; } catch (_) { /* select/checkbox */ }
+    fn();
+    if (!k) return;
+    var n = document.querySelector('[data-k="' + k + '"]');
+    if (!n || n === a) return;
+    n.focus({ preventScroll: true });
+    try { if (ini != null) n.setSelectionRange(ini, fim); } catch (_) { /* sem seleção */ }
+  }
+
+  var TOM_BANNER = { ok: "is-success", info: "is-info", warn: "is-warning", err: "is-danger" };
+
   function renderRecorrencia() {
-    var painel = $("painelRecorrencia");
-    if (!painel || !R) return;
+    if (!$("painelRecorrencia") || !R) return;
     if (!state.rec.servidor) state.rec.servidor = novoServidor();
+    comFoco(desenharRecorrencia);
+  }
+  function atualizarPainel() { renderRecorrencia(); }
+
+  function desenharRecorrencia() {
     renderSwitch();
     var corpo = $("recCorpo");
     limpar(corpo);
     if (!state.contaId) { $("recServidor").textContent = ""; $("recServidor").hidden = true; return; }
     var ts = textoServidor();
     $("recServidor").hidden = false;
-    $("recServidor").className = "msg " + ts[1];
+    $("recServidor").className = "vf-banner vf-banner--compact sfs-rec__estado " + (TOM_BANNER[ts[1]] || "");
     $("recServidor").textContent = ts[0];
-    var sv = state.rec.servidor;
-    var cfg = configDaConta();
-    var b = state.rec.base;
     var sim = simulacaoAtual();
-
-    var dl = el("dl", null, "dl");
-    function par(t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v)); }
-    par("Oferta-base", cfg.baseId ? String(cfg.baseId) + (sim ? " · " + sim.anunciosTotal + " anúncios" : "") : "nenhuma");
-    par("Período", "1 por dia · janela integral 00:00–23:59 oferecida pela Shopee");
-    var vg = R.validarRegra(cfg.regra);
-    var nExc = Object.keys(cfg.excecoes).length;
-    par("Estoque", (vg.ok ? regraTexto({ modo: cfg.regra.modo, valor: vg.valor, herdada: true }) : "regra inválida") + (nExc ? " · " + nExc + " exceção(ões)" : ""));
-    var rec = sv.rec, w = rec && rec.worker || {};
-    if (rec) par("Salva", versaoSnap(rec) + " da base " + rec.base.flashSaleId + " · " + dataIso(rec.base.snapshotCriadoEm));
-    par("Execução", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
-      : w.habilitado ? "automática às " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "automática desligada no servidor");
-    if (rec && rec.ultimaExecucao) par("Última execução", diaBr(rec.ultimaExecucao.dia) + " · " + (rec.ultimaExecucao.statusLabel || rec.ultimaExecucao.status));
-    corpo.appendChild(dl);
-
-    var bc = el("button", (state.rec.cfgAberta ? "▾ " : "▸ ") + "Configurar OR base", "primary");
-    bc.type = "button";
-    bc.id = "btnConfigurarBase";
-    bc.setAttribute("aria-expanded", state.rec.cfgAberta ? "true" : "false");
-    bc.setAttribute("aria-controls", "recConfig");
-    bc.addEventListener("click", function () { state.rec.cfgAberta = !state.rec.cfgAberta; renderRecorrencia(); });
-    corpo.appendChild(bc);
-    corpo.appendChild(renderConfig(cfg, sim));
-
-    var pc = R.payloadConfig(cfg);
-    var acoes = el("div", null, "row");
-    var bs = el("button", sv.salvando ? "Salvando…" : "Salvar configuração", "primary");
-    bs.type = "button";
-    bs.id = "btnSalvarRec";
-    bs.disabled = !pc.ok || sv.salvando || !sv.carregado || !!(sim && sim.bloqueio);
-    bs.addEventListener("click", function () { salvarRecorrencia(); });
-    acoes.appendChild(bs);
-    acoes.appendChild(el("span", !pc.ok ? pc.erro : !sv.carregado ? "Salvar depende do servidor." : "Grava a config e um snapshot da base; não cria oferta.", "hint"));
-    corpo.appendChild(acoes);
-    if (sv.acao) corpo.appendChild(msg(sv.acao.texto, sv.acao.tipo));
-
-    corpo.appendChild(el("h3", "Prévia por dia"));
-    var j = state.rec.janela;
-    if (j.erro) corpo.appendChild(msg("Não foi possível ler a semana na Shopee (" + j.erro + "). Dias não confirmados.", "err"));
-    if (!j.carregada && !j.erro) corpo.appendChild(el("p", "Carregando janelas da Shopee…", "hint"));
-    var plano = planoAtual(sim);
-    var doDia = function (off) { return plano.filter(function (x) { return x.off === off; })[0]; };
-    if (plano.length) {
-      if (state.rec.diaSel == null || !doDia(state.rec.diaSel)) {
-        var pref = plano.filter(function (x) { return ["pausado", "sem_base", "sem_itens", "proxima", "agendado"].indexOf(x.status) >= 0; })[0];
-        state.rec.diaSel = pref ? pref.off : plano[Math.min(1, plano.length - 1)].off;
-      }
-      var strip = el("div", null, "strip");
-      strip.id = "recDias";
-      strip.setAttribute("role", "group");
-      strip.setAttribute("aria-label", "Próximos " + DIAS_JANELA + " dias");
-      plano.forEach(function (x) {
-        var m = dstatus(x.status);
-        var bt = el("button");
-        bt.type = "button";
-        bt.setAttribute("data-dia", String(x.off));
-        bt.setAttribute("data-status", x.status);
-        bt.setAttribute("aria-pressed", state.rec.diaSel === x.off ? "true" : "false");
-        bt.setAttribute("aria-label", fmtDia(x.data, x.off) + ": " + m[0]);
-        bt.title = m[0];
-        bt.appendChild(el("span", WD[x.data.getDay()]));
-        bt.appendChild(el("b", pad2(x.data.getDate())));
-        var gi = el("span", m[2], "badge " + m[1]);
-        gi.setAttribute("aria-hidden", "true");
-        bt.appendChild(gi);
-        bt.addEventListener("click", function () { state.rec.diaSel = x.off; renderRecorrencia(); });
-        strip.appendChild(bt);
-      });
-      corpo.appendChild(strip);
-      var dSel = doDia(state.rec.diaSel);
-      var pd = el("p", null, "hint");
-      pd.appendChild(el("strong", fmtDia(dSel.data, dSel.off) + " · " + dstatus(dSel.status)[0] + ": "));
-      pd.appendChild(document.createTextNode(explicarDia(dSel)));
-      corpo.appendChild(pd);
-    }
-
-    if (!cfg.baseId) {
-      var vazio = el("div", null, "empty");
-      vazio.appendChild(el("b", "Sem oferta-base"));
-      vazio.appendChild(el("span", "A recorrência copia itens, variações e preços promocionais de uma oferta existente, sem alterá-la. Use \"Usar como base\" na lista ou \"Configurar OR base\"."));
-      corpo.appendChild(vazio);
-    } else if (b.carregando) {
-      corpo.appendChild(el("p", "Carregando itens da oferta-base…", "hint"));
-    } else if (b.erro) {
-      corpo.appendChild(msg("Não foi possível ler a oferta-base: " + b.erro, "err"));
-    } else if (sim && sim.bloqueio) {
-      corpo.appendChild(msg("A oferta-base tem " + sim.anunciosTotal + " anúncios: o limite é " + R.MAX_ANUNCIOS + ". Escolha outra base.", "err"));
-    } else if (sim) {
-      var mini = el("div", null, "mini");
-      var kpi = function (id, v, t) { var d = el("div"); var bb = el("b", v); bb.id = id; d.appendChild(bb); d.appendChild(el("span", t)); mini.appendChild(d); };
-      kpi("recKpiAnuncios", sim.anunciosOk + " / " + R.MAX_ANUNCIOS, "anúncios (" + sim.anunciosTotal + " na base)");
-      kpi("recKpiVariacoes", sim.variacoesOk + " / " + sim.variacoesTotal, "variações elegíveis");
-      kpi("recKpiUnidades", String(sim.unidades), "unidades na campanha");
-      kpi("recKpiIgnoradas", String(sim.variacoesTotal - sim.variacoesOk), "variações ignoradas");
-      corpo.appendChild(mini);
-      var mot = el("div", null, "chips");
-      mot.id = "recMotivos";
-      var ks = Object.keys(sim.porMotivo);
-      if (!ks.length) mot.appendChild(el("span", "Nenhuma variação ignorada.", "hint"));
-      ks.forEach(function (k) { var mm = MOTIVO[k] || [k, "t-neutral"]; mot.appendChild(badge(mm[1], "✕", mm[0] + " · " + sim.porMotivo[k])); });
-      corpo.appendChild(mot);
-      var dm = R.descontoMinimoDosCriterios(state.rec.janela.criterios);
-      corpo.appendChild(el("p", dm == null
-        ? "Desconto mínimo da Shopee não informado nos critérios: o desconto é conferido só na criação."
-        : "Preço promocional = o da oferta-base (o desconto nunca é aumentado). Abaixo de " + pct(dm) + " de desconto (menor mínimo dos critérios; pode ser maior por categoria) a variação fica fora para revalidar.", "hint"));
-      var bp = el("button", "Ver itens elegíveis e ignorados");
-      bp.type = "button";
-      bp.id = "btnVerPrevia";
-      bp.addEventListener("click", function () {
-        state.rec.previaAberta = true;
-        renderPrevia();
-        if (typeof $("cardPrevia").scrollIntoView === "function") $("cardPrevia").scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-      corpo.appendChild(bp);
-    }
-
-    corpo.appendChild(el("h3", "Conferência no servidor"));
-    renderPreviaServidor(corpo);
-    renderHistorico(corpo);
-    renderPrevia();
+    var colA = el("div", null, "sfs-rec__col");
+    var colB = el("div", null, "sfs-rec__col");
+    renderConfig(colA, sim);
+    renderAnuncios(colA, sim);
+    renderResumo(colB, sim);
+    renderDias(colB, sim);
+    renderPreviaServidor(colB);
+    renderHistorico(colB);
+    corpo.appendChild(colA);
+    corpo.appendChild(colB);
   }
 
-  function renderConfig(cfg, sim) {
-    var box = el("div", null, "cfg");
-    box.id = "recConfig";
-    box.hidden = !state.rec.cfgAberta;
-    // Oferta-base: ofertas elegíveis da página atual da lista (+ a base escolhida).
-    var lb = el("label", null, "field");
-    lb.appendChild(el("span", "Oferta-base", "lbl"));
-    var sel = document.createElement("select");
+  // 1. Oferta-base + regra geral de estoque + salvar.
+  function renderConfig(col, sim) {
+    var cfg = configDaConta();
+    var sv = state.rec.servidor;
+    var c = cartao("Configuração", "Escolha a oferta que serve de modelo e quanto estoque cada dia recebe.");
+    var grid = el("div", null, "sfs-config-grid");
+    grid.id = "recConfig";
+
+    var sel = selectSm();
     sel.id = "recBaseSelect";
-    addOption(sel, "", "— Escolha uma oferta-base —");
+    sel.setAttribute("data-k", "base");
+    addOption(sel, "", "Escolha uma oferta-base");
     var vistos = {};
     state.ofertas.lista.forEach(function (of) {
       var pb = R.podeSerBase(of);
@@ -1956,17 +1929,17 @@
       vistos[id] = true;
       var o = document.createElement("option");
       o.value = String(id);
-      o.textContent = id + " · " + fmtTs(Number(of.start_time)) + " · " + (of.item_count == null ? "?" : of.item_count) + " anúncios" + (pb.ok ? "" : " — " + pb.motivo);
+      o.textContent = fmtPeriodo(Number(of.start_time), Number(of.end_time)) + " · " + (of.item_count == null ? "?" : of.item_count) + " anúncios · ID " + id + (pb.ok ? "" : " (" + pb.motivo + ")");
       o.disabled = !pb.ok;
       sel.appendChild(o);
     });
-    if (cfg.baseId && !vistos[cfg.baseId]) addOption(sel, String(cfg.baseId), String(cfg.baseId) + " (fora desta página da lista)");
+    if (cfg.baseId && !vistos[cfg.baseId]) addOption(sel, String(cfg.baseId), "ID " + cfg.baseId + " (fora desta página da lista)");
     sel.value = cfg.baseId ? String(cfg.baseId) : "";
     sel.addEventListener("change", function () {
       var id = idNumero(sel.value);
-      var c = configDaConta();
+      var cc = configDaConta();
       if (!id) {
-        c.baseId = null; c.excecoes = {}; c.sujo = true; state.seq.base++;
+        cc.baseId = null; cc.excecoes = {}; cc.sujo = true; state.seq.base++;
         state.rec.base = { id: null, dados: null, carregando: false, erro: null };
         renderRecorrencia(); renderOfertas();
         return;
@@ -1974,28 +1947,28 @@
       var of = state.ofertas.lista.filter(function (x) { return Number(x.flash_sale_id) === id; })[0];
       if (of) usarComoBase(of);
     });
-    lb.appendChild(sel);
-    lb.appendChild(el("span", "Cópia por referência: itens, variações e preços promocionais vêm da base, que nunca é alterada. Máx. " + R.MAX_ANUNCIOS + " anúncios. Lista da página atual de ofertas.", "hint"));
-    box.appendChild(lb);
+    var fb = campo("Oferta-base", sel);
+    fb.appendChild(el("span", "Itens, variações e preços promocionais vêm daqui; a base nunca é alterada. Máx. " + R.MAX_ANUNCIOS + " anúncios.", "vf-field__hint"));
+    grid.appendChild(fb);
 
-    // Regra geral de estoque
-    var fr = el("div", null, "field");
-    fr.appendChild(el("span", "Estoque da campanha · regra geral", "lbl"));
-    var linha = el("div", null, "row");
-    var seg = el("div", null, "seg");
+    var fr = el("div", null, "vf-field");
+    fr.appendChild(el("span", "Estoque por dia · regra geral", "vf-field__label"));
+    var linha = el("div", null, "sfs-regra");
+    var seg = el("div", null, "vf-segmented");
     seg.setAttribute("role", "group");
     seg.setAttribute("aria-label", "Tipo de regra de estoque");
     [["pct", "% do saldo"], ["fixo", "Quantidade fixa"]].forEach(function (m) {
-      var bt = el("button", m[1]);
+      var bt = el("button", m[1], "vf-segmented__item" + (cfg.regra.modo === m[0] ? " is-active" : ""));
       bt.type = "button";
       bt.setAttribute("data-acao", "regra-" + m[0]);
+      bt.setAttribute("data-k", "regra-" + m[0]);
       bt.setAttribute("aria-pressed", cfg.regra.modo === m[0] ? "true" : "false");
       bt.addEventListener("click", function () {
-        var c = configDaConta();
-        if (c.regra.modo === m[0]) return;
-        c.rascunhos[c.regra.modo] = c.regra.valor;
-        c.regra = { modo: m[0], valor: c.rascunhos[m[0]] };
-        c.sujo = true;
+        var cc = configDaConta();
+        if (cc.regra.modo === m[0]) return;
+        cc.rascunhos[cc.regra.modo] = cc.regra.valor;
+        cc.regra = { modo: m[0], valor: cc.rascunhos[m[0]] };
+        cc.sujo = true;
         renderRecorrencia();
       });
       seg.appendChild(bt);
@@ -2005,136 +1978,241 @@
     inp.type = "text";
     inp.inputMode = "numeric";
     inp.id = "recRegraValor";
-    inp.style.width = "72px";
+    inp.className = "vf-input vf-input--sm";
+    inp.setAttribute("data-k", "regra-valor");
     inp.value = cfg.regra.valor;
     inp.setAttribute("aria-label", cfg.regra.modo === "pct" ? "Percentual do saldo por variação" : "Quantidade fixa por anúncio");
-    var erroRegra = el("span", null, "msg err");
-    erroRegra.setAttribute("role", "alert");
-    var syncErro = function () {
-      var v = R.validarRegra(configDaConta().regra);
-      inp.setAttribute("aria-invalid", v.ok ? "false" : "true");
-      erroRegra.hidden = v.ok;
-      erroRegra.textContent = v.ok ? "" : v.erro;
-    };
+    var vr = R.validarRegra(cfg.regra);
+    inp.setAttribute("aria-invalid", vr.ok ? "false" : "true");
     inp.addEventListener("input", function () {
       configDaConta().regra.valor = inp.value.trim();
       marcarSujo();
-      syncErro();
-      renderResumoSemConfig();
+      renderRecorrencia();
     });
     linha.appendChild(inp);
-    linha.appendChild(el("span", cfg.regra.modo === "pct" ? "% por variação" : "un. por anúncio", "muted"));
+    linha.appendChild(el("span", cfg.regra.modo === "pct" ? "% por variação" : "un. por anúncio", "sfs-hint"));
     fr.appendChild(linha);
-    fr.appendChild(erroRegra);
+    if (!vr.ok) { var er = el("span", vr.erro, "vf-field__error"); er.setAttribute("role", "alert"); fr.appendChild(er); }
     fr.appendChild(el("span", cfg.regra.modo === "pct"
       ? "Sobre o saldo de cada variação, arredondado para baixo; saldo 0 nunca entra."
-      : "Teto total do anúncio, distribuído entre as variações sem passar do saldo; se o saldo elegível for menor, o anúncio é pulado.", "hint"));
-    syncErro();
-    box.appendChild(fr);
+      : "Teto total do anúncio, distribuído entre as variações sem passar do saldo; se o saldo for menor, o anúncio é pulado.", "vf-field__hint"));
+    grid.appendChild(fr);
+    c.body.appendChild(grid);
 
-    // Exceções por anúncio
-    var fe = el("div", null, "field");
-    fe.appendChild(el("span", "Exceções por anúncio", "lbl"));
-    if (!sim) fe.appendChild(el("span", cfg.baseId ? "Disponível depois de carregar a oferta-base." : "Escolha a oferta-base.", "hint"));
-    else sim.anuncios.forEach(function (a) {
-      var ln = el("div", null, "exc");
-      var nm = el("span", a.nome || ("item " + a.itemId));
-      nm.title = a.nome || "";
-      ln.appendChild(nm);
-      var ctl = el("span", null, "row");
-      var e = cfg.excecoes[a.itemId] || { modo: "herdar" };
-      var s = document.createElement("select");
-      s.setAttribute("data-excecao", String(a.itemId));
-      s.setAttribute("aria-label", "Regra de " + (a.nome || a.itemId));
-      [["herdar", "Regra geral"], ["pct", "% próprio"], ["fixo", "Fixo próprio"], ["excluir", "Excluir"]].forEach(function (o) { addOption(s, o[0], o[1]); });
-      s.value = e.modo;
-      s.addEventListener("change", function () {
-        var c = configDaConta();
-        if (s.value === "herdar") delete c.excecoes[a.itemId];
-        else if (s.value === "excluir") c.excecoes[a.itemId] = { modo: "excluir" };
-        else c.excecoes[a.itemId] = { modo: s.value, valor: s.value === "pct" ? c.rascunhos.pct : c.rascunhos.fixo };
-        c.sujo = true;
+    var pc = R.payloadConfig(cfg);
+    var rod = el("div", null, "sfs-rodape-salvar");
+    var bs = btn(sv.salvando ? "Salvando…" : "Salvar configuração", "primary");
+    bs.id = "btnSalvarRec";
+    bs.disabled = !pc.ok || sv.salvando || !sv.carregado || !!(sim && sim.bloqueio);
+    bs.addEventListener("click", function () { salvarRecorrencia(); });
+    rod.appendChild(bs);
+    rod.appendChild(el("span", !pc.ok ? pc.erro : !sv.carregado ? "Salvar depende do servidor." : cfg.sujo ? "Há alterações não salvas. Salvar não cria oferta." : "Salvar grava a configuração e um retrato da base; não cria oferta.", "sfs-hint"));
+    c.body.appendChild(rod);
+    if (sv.acao) c.body.appendChild(msg(sv.acao.texto, sv.acao.tipo));
+    col.appendChild(c.el);
+  }
+
+  // 2. Anúncios da base: regra por anúncio (exceção), resultado e variações.
+  function renderAnuncios(col, sim) {
+    var cfg = configDaConta();
+    var b = state.rec.base;
+    var c = cartao("Anúncios da oferta-base", "Quanto de cada anúncio entra por dia. Ajuste um anúncio específico na coluna de regra.", "recAnuncios");
+    if (sim && !sim.bloqueio) {
+      var seg = el("div", null, "vf-segmented");
+      seg.setAttribute("role", "group");
+      seg.setAttribute("aria-label", "Filtrar variações");
+      [["todos", "Tudo"], ["ok", "Elegíveis"], ["ign", "Ignoradas"]].forEach(function (f) {
+        var on = state.rec.previaFiltro === f[0];
+        var bt = el("button", f[1], "vf-segmented__item" + (on ? " is-active" : ""));
+        bt.type = "button";
+        bt.setAttribute("data-previa-filtro", f[0]);
+        bt.setAttribute("aria-pressed", on ? "true" : "false");
+        bt.addEventListener("click", function () { state.rec.previaFiltro = f[0]; renderRecorrencia(); });
+        seg.appendChild(bt);
+      });
+      c.header.appendChild(seg);
+    }
+    var vazio = function (titulo, texto) {
+      var v = el("div", null, "sfs-vazio-bloco");
+      v.appendChild(el("b", titulo));
+      v.appendChild(el("span", texto));
+      c.body.appendChild(v);
+    };
+    if (!cfg.baseId) vazio("Sem oferta-base", "Escolha a oferta-base acima ou use “Usar como base” na lista de ofertas. A recorrência copia itens, variações e preços promocionais dela, sem alterá-la.");
+    else if (b.carregando) c.body.appendChild(el("p", "Carregando itens da oferta-base…", "sfs-hint"));
+    else if (b.erro) c.body.appendChild(msg("Não foi possível ler a oferta-base: " + b.erro, "err"));
+    else if (sim && sim.bloqueio) c.body.appendChild(msg("A oferta-base tem " + sim.anunciosTotal + " anúncios: o limite é " + R.MAX_ANUNCIOS + ". Escolha outra base.", "err"));
+    else if (sim) {
+      var f = state.rec.previaFiltro;
+      var ul = el("ul", null, "sfs-anuncios");
+      ul.id = "previaLista";
+      sim.anuncios.forEach(function (a) {
+        var vis = a.variacoes.filter(function (x) { return f === "ok" ? x.codigo === "ok" : f === "ign" ? x.codigo !== "ok" : true; });
+        if (!vis.length) return;
+        var li = el("li", null, "sfs-anuncio" + (a.ok ? "" : " is-fora"));
+        var topo = el("div", null, "sfs-anuncio__topo");
+        var sub = [{ mono: "ID " + a.itemId }, a.variacoesOk + "/" + a.variacoes.length + (a.variacoes.length === 1 ? " variação elegível" : " variações elegíveis"), "limite " + a.limite + "/comprador"];
+        topo.appendChild(produto(a.imagem, a.nome || ("item " + a.itemId), sub));
+        topo.appendChild(controleExcecao(cfg, a));
+        var q = a.ok ? el("span", a.qtd + " un.", "sfs-anuncio__qtd num") : el("span", null, "sfs-anuncio__qtd");
+        if (!a.ok) q.appendChild(badge("t-neutral", "✕", "Fora"));
+        q.title = regraTexto(a.regra);
+        topo.appendChild(q);
+        li.appendChild(topo);
+        var vl = el("ul", null, "sfs-vars");
+        vis.forEach(function (x) {
+          var v = el("li", null, "sfs-var");
+          v.appendChild(el("span", x.nome || (x.modelId ? "Variação " + x.modelId : "Sem variação"), "sfs-var__nome"));
+          v.appendChild(el("span", "saldo " + x.saldo, "num"));
+          v.appendChild(el("span", brl(x.precoPromo) + " · " + pct(x.desconto) + " off", "num"));
+          var qv = el("span", x.codigo === "ok" ? x.qtd + " un." : "—", "sfs-var__qtd num");
+          if (x.calculo && x.calculo !== "—") qv.title = x.calculo;
+          v.appendChild(qv);
+          var mm = x.codigo === "ok" ? ["Elegível", "t-success"] : (MOTIVO[x.codigo] || [x.codigo, "t-neutral"]);
+          var tg = badge(mm[1], x.codigo === "ok" ? "✓" : "✕", mm[0]);
+          tg.classList.add("sfs-var__motivo");
+          v.appendChild(tg);
+          vl.appendChild(v);
+        });
+        li.appendChild(vl);
+        ul.appendChild(li);
+      });
+      if (!ul.children.length) c.body.appendChild(el("p", f === "ign" ? "Nenhuma variação ignorada." : "Nenhuma variação elegível.", "sfs-hint"));
+      else c.body.appendChild(ul);
+      c.body.appendChild(el("p", "Simulação sobre a oferta-base real. A Shopee pode recusar itens, horários ou descontos na criação; saldo e desconto são revalidados no momento da criação.", "sfs-hint"));
+    } else c.body.appendChild(el("p", "Carregando itens da oferta-base…", "sfs-hint"));
+    col.appendChild(c.el);
+  }
+
+  // Regra própria de um anúncio: herda a geral, % próprio, fixo próprio ou excluir.
+  function controleExcecao(cfg, a) {
+    var ctl = el("div", null, "sfs-anuncio__regra");
+    var e = cfg.excecoes[a.itemId] || { modo: "herdar" };
+    var s = selectSm();
+    s.setAttribute("data-excecao", String(a.itemId));
+    s.setAttribute("data-k", "exc-" + a.itemId);
+    s.setAttribute("aria-label", "Regra de " + (a.nome || "item " + a.itemId));
+    [["herdar", "Regra geral"], ["pct", "% próprio"], ["fixo", "Fixo próprio"], ["excluir", "Excluir"]].forEach(function (o) { addOption(s, o[0], o[1]); });
+    s.value = e.modo;
+    s.addEventListener("change", function () {
+      var cc = configDaConta();
+      if (s.value === "herdar") delete cc.excecoes[a.itemId];
+      else if (s.value === "excluir") cc.excecoes[a.itemId] = { modo: "excluir" };
+      else cc.excecoes[a.itemId] = { modo: s.value, valor: s.value === "pct" ? cc.rascunhos.pct : cc.rascunhos.fixo };
+      cc.sujo = true;
+      renderRecorrencia();
+    });
+    ctl.appendChild(s);
+    if (e.modo === "pct" || e.modo === "fixo") {
+      var iv = document.createElement("input");
+      iv.type = "text";
+      iv.inputMode = "numeric";
+      iv.className = "vf-input vf-input--sm";
+      iv.setAttribute("data-k", "excv-" + a.itemId);
+      iv.value = e.valor;
+      iv.setAttribute("aria-label", e.modo === "pct" ? "Percentual próprio" : "Fixo próprio por anúncio");
+      iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
+      iv.addEventListener("input", function () {
+        e.valor = iv.value.trim();
+        marcarSujo();
         renderRecorrencia();
       });
-      ctl.appendChild(s);
-      if (e.modo === "pct" || e.modo === "fixo") {
-        var iv = document.createElement("input");
-        iv.type = "text";
-        iv.inputMode = "numeric";
-        iv.style.width = "56px";
-        iv.value = e.valor;
-        iv.setAttribute("aria-label", e.modo === "pct" ? "Percentual próprio" : "Fixo próprio por anúncio");
-        iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
-        iv.addEventListener("input", function () {
-          e.valor = iv.value.trim();
-          marcarSujo();
-          iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
-          renderResumoSemConfig();
-        });
-        ctl.appendChild(iv);
+      ctl.appendChild(iv);
+      ctl.appendChild(el("span", e.modo === "pct" ? "%" : "un.", "sfs-hint"));
+    }
+    return ctl;
+  }
+
+  // Resumo: o que está configurado e o que a simulação dá por dia.
+  function renderResumo(col, sim) {
+    var cfg = configDaConta();
+    var sv = state.rec.servidor;
+    var c = cartao("Resumo por dia", null, "recResumo");
+    var dl = el("dl", null, "sfs-dl");
+    var par = function (t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v)); };
+    par("Oferta-base", cfg.baseId ? "ID " + cfg.baseId + (sim ? " · " + sim.anunciosTotal + " anúncios" : "") : "nenhuma");
+    par("Período", "1 oferta por dia, das 00:00 às 23:59");
+    var vg = R.validarRegra(cfg.regra);
+    var nExc = Object.keys(cfg.excecoes).length;
+    par("Estoque", (vg.ok ? regraTexto({ modo: cfg.regra.modo, valor: vg.valor, herdada: true }) : "regra inválida") + (nExc ? " · " + nExc + " exceção(ões)" : ""));
+    var rec = sv.rec, w = rec && rec.worker || {};
+    if (rec) par("Salva", versaoSnap(rec) + " da base " + rec.base.flashSaleId + " · " + dataIso(rec.base.snapshotCriadoEm));
+    par("Execução", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
+      : w.habilitado ? "automática às " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "automática desligada no servidor");
+    if (rec && rec.ultimaExecucao) par("Última execução", diaBr(rec.ultimaExecucao.dia) + " · " + (rec.ultimaExecucao.statusLabel || rec.ultimaExecucao.status));
+    c.body.appendChild(dl);
+    if (sim && !sim.bloqueio) {
+      var k = el("div", null, "sfs-kpis");
+      var kpi = function (id, v, t) {
+        var d = el("div", null, "vf-kpi");
+        d.appendChild(el("span", t, "vf-kpi__label"));
+        var vv = el("span", v, "vf-kpi__value");
+        vv.id = id;
+        d.appendChild(vv);
+        k.appendChild(d);
+      };
+      kpi("recKpiAnuncios", sim.anunciosOk + " / " + R.MAX_ANUNCIOS, "Anúncios");
+      kpi("recKpiVariacoes", sim.variacoesOk + " / " + sim.variacoesTotal, "Variações elegíveis");
+      kpi("recKpiUnidades", String(sim.unidades), "Unidades por dia");
+      kpi("recKpiIgnoradas", String(sim.variacoesTotal - sim.variacoesOk), "Variações ignoradas");
+      c.body.appendChild(k);
+      var mot = el("div", null, "sfs-chips");
+      mot.id = "recMotivos";
+      var ks = Object.keys(sim.porMotivo);
+      if (!ks.length) mot.appendChild(el("span", "Nenhuma variação ignorada.", "sfs-hint"));
+      ks.forEach(function (kk) { var mm = MOTIVO[kk] || [kk, "t-neutral"]; mot.appendChild(badge(mm[1], "✕", mm[0] + " · " + sim.porMotivo[kk])); });
+      c.body.appendChild(mot);
+      var dm = R.descontoMinimoDosCriterios(state.rec.janela.criterios);
+      c.body.appendChild(el("p", dm == null
+        ? "Desconto mínimo da Shopee não informado nos critérios: o desconto é conferido só na criação."
+        : "O preço promocional é o da oferta-base (o desconto nunca é aumentado). Abaixo de " + pct(dm) + " de desconto a variação fica fora para revalidar.", "sfs-hint"));
+    }
+    col.appendChild(c.el);
+  }
+
+  // Próximos 7 dias com as janelas reais da Shopee (ou os dias da conferência do servidor).
+  function renderDias(col, sim) {
+    var c = cartao("Próximos " + DIAS_JANELA + " dias", "Clique num dia para ver o que acontece nele.");
+    var j = state.rec.janela;
+    if (j.erro) c.body.appendChild(msg("Não foi possível ler a semana na Shopee (" + j.erro + "). Dias não confirmados.", "err"));
+    if (!j.carregada && !j.erro) c.body.appendChild(el("p", "Carregando janelas da Shopee…", "sfs-hint"));
+    var plano = planoAtual(sim);
+    var doDia = function (off) { return plano.filter(function (x) { return x.off === off; })[0]; };
+    if (plano.length) {
+      if (state.rec.diaSel == null || !doDia(state.rec.diaSel)) {
+        var pref = plano.filter(function (x) { return ["pausado", "sem_base", "sem_itens", "proxima", "agendado"].indexOf(x.status) >= 0; })[0];
+        state.rec.diaSel = pref ? pref.off : plano[Math.min(1, plano.length - 1)].off;
       }
-      ln.appendChild(ctl);
-      fe.appendChild(ln);
-    });
-    box.appendChild(fe);
-    return box;
-  }
-
-  function atualizarPainel() {
-    var cfgEl = $("recConfig");
-    if (cfgEl && cfgEl.contains(document.activeElement)) renderResumoSemConfig();
-    else renderRecorrencia();
-  }
-
-  // Re-render sem destruir a configuração (mantém o foco do campo que está sendo digitado).
-  function renderResumoSemConfig() {
-    var cfgEl = $("recConfig");
-    if (!cfgEl) { renderRecorrencia(); return; }
-    var foco = document.activeElement;
-    renderRecorrencia();
-    var novo = $("recConfig");
-    if (novo && novo !== cfgEl) novo.parentNode.replaceChild(cfgEl, novo);
-    if (foco && typeof foco.focus === "function" && document.contains(foco)) foco.focus();
-  }
-
-  function renderPrevia() {
-    var card = $("cardPrevia");
-    var sim = simulacaoAtual();
-    if (!state.rec.previaAberta || !sim || sim.bloqueio) { card.hidden = true; return; }
-    card.hidden = false;
-    var f = state.rec.previaFiltro;
-    Array.prototype.forEach.call(card.querySelectorAll("[data-previa-filtro]"), function (b) {
-      b.setAttribute("aria-pressed", b.getAttribute("data-previa-filtro") === f ? "true" : "false");
-    });
-    $("previaTitulo").textContent = "Prévia · oferta-base " + configDaConta().baseId;
-    var ul = $("previaLista");
-    limpar(ul);
-    sim.anuncios.forEach(function (a) {
-      var vis = a.variacoes.filter(function (x) { return f === "ok" ? x.codigo === "ok" : f === "ign" ? x.codigo !== "ok" : true; });
-      if (!vis.length) return;
-      var li = el("li");
-      var topo = el("div", null, "row");
-      var nome = el("div", null, "grow");
-      nome.appendChild(el("strong", a.nome || ("item " + a.itemId)));
-      nome.appendChild(el("div", "item_id " + a.itemId + " · " + a.variacoesOk + "/" + a.variacoes.length + " variações · " + regraTexto(a.regra) + " · limite " + a.limite + "/comprador", "muted"));
-      topo.appendChild(nome);
-      topo.appendChild(a.ok ? el("strong", a.qtd + " un.", "num") : badge("t-neutral", "✕", "fora"));
-      li.appendChild(topo);
-      var vl = el("ul", null, "vlist");
-      vis.forEach(function (x) {
-        var vli = el("li");
-        vli.appendChild(el("strong", x.nome || (x.modelId ? "model_id " + x.modelId : "Sem variação")));
-        vli.appendChild(el("span", "saldo " + x.saldo + " · " + brl(x.precoPromo) + " (desconto " + pct(x.desconto) + ")", "muted"));
-        vli.appendChild(el("span", x.codigo === "ok" ? x.qtd + " un." : "—", "num"));
-        if (x.calculo && x.calculo !== "—") vli.appendChild(el("span", x.calculo, "mono"));
-        var mm = x.codigo === "ok" ? ["Elegível", "t-success"] : (MOTIVO[x.codigo] || [x.codigo, "t-neutral"]);
-        vli.appendChild(badge(mm[1], x.codigo === "ok" ? "✓" : "✕", mm[0]));
-        vl.appendChild(vli);
+      var strip = el("div", null, "sfs-dias");
+      strip.id = "recDias";
+      strip.setAttribute("role", "group");
+      strip.setAttribute("aria-label", "Próximos " + DIAS_JANELA + " dias");
+      plano.forEach(function (x) {
+        var m = dstatus(x.status);
+        var bt = el("button", null, "sfs-dia");
+        bt.type = "button";
+        bt.setAttribute("data-dia", String(x.off));
+        bt.setAttribute("data-status", x.status);
+        bt.setAttribute("data-k", "dia-" + x.off);
+        bt.setAttribute("aria-pressed", state.rec.diaSel === x.off ? "true" : "false");
+        bt.setAttribute("aria-label", fmtDia(x.data, x.off) + ": " + m[0]);
+        bt.title = m[0];
+        bt.appendChild(el("span", WD[x.data.getDay()]));
+        bt.appendChild(el("b", pad2(x.data.getDate())));
+        var gi = badge(m[1], null, m[2]);
+        gi.setAttribute("aria-hidden", "true");
+        bt.appendChild(gi);
+        bt.addEventListener("click", function () { state.rec.diaSel = x.off; renderRecorrencia(); });
+        strip.appendChild(bt);
       });
-      li.appendChild(vl);
-      ul.appendChild(li);
-    });
-    if (!ul.children.length) ul.appendChild(el("li", f === "ign" ? "Nenhuma variação ignorada." : "Nenhuma variação elegível.", "empty"));
+      c.body.appendChild(strip);
+      var dSel = doDia(state.rec.diaSel);
+      var pd = el("p", null, "sfs-dia-explica");
+      pd.appendChild(el("strong", fmtDia(dSel.data, dSel.off) + " · " + dstatus(dSel.status)[0] + ": "));
+      pd.appendChild(document.createTextNode(explicarDia(dSel)));
+      c.body.appendChild(pd);
+    }
+    col.appendChild(c.el);
   }
 
   // ---------- Duplicar oferta (rotas 3, 4, 6, 7) ----------
@@ -2142,7 +2220,7 @@
     state.seq.dup++; state.seq.dupHorarios++;
     state.dup = { origem: null, base: null, carregando: false, horarios: [], enviando: false };
     if (!$("cardDuplicar")) return;
-    $("cardDuplicar").hidden = true;
+    esconderDrawer("cardDuplicar");
     limpar($("dupResumo"));
     limpar($("dupHorarios"));
     limpar($("avisoDuplicar"));
@@ -2156,10 +2234,9 @@
     var conta = state.contaId;
     state.dup.origem = id;
     state.dup.carregando = true;
-    $("cardDuplicar").hidden = false;
+    abrirDrawer("cardDuplicar");
     $("dupOrigem").textContent = String(id);
-    $("dupResumo").appendChild(el("p", "Lendo os itens da oferta " + id + "…", "hint"));
-    if (typeof $("cardDuplicar").scrollIntoView === "function") $("cardDuplicar").scrollIntoView({ behavior: "smooth", block: "start" });
+    $("dupResumo").appendChild(el("p", "Lendo os itens da oferta " + id + "…", "sfs-hint"));
     var info = [], models = [], offset = 0, total = 0;
     for (;;) {
       var r = await api(FS_BASE + "/contas/" + conta + "/ofertas/" + id + "/itens?offset=" + offset + "&limit=100");
@@ -2190,7 +2267,7 @@
     var nVar = c.items.reduce(function (s, it) { return s + (it.models ? it.models.length : 1); }, 0);
     var t = c.items.length + " anúncios · " + nVar + " variações copiáveis";
     if (c.ignorados.length) t += " · " + c.ignorados.length + " variação(ões) fora (saldo 0 ou inativa na origem)";
-    box.appendChild(el("p", t, "num"));
+    box.appendChild(msg(t, "info"));
     if (total > state.dup.base.anuncios.length) box.appendChild(msg("A origem tem " + total + " itens, mas só " + state.dup.base.anuncios.length + " puderam ser lidos (limite de paginação da Shopee).", "warn"));
     if (!c.items.length) box.appendChild(msg("Nada a copiar: nenhuma variação ativa com saldo.", "warn"));
   }
@@ -2201,7 +2278,7 @@
     return todas.filter(function (o) { return Number(o.status) !== 0 && Number(o.start_time) < b && Number(o.end_time) > a; })[0] || null;
   }
 
-  async function buscarHorariosDuplicar(btn) {
+  async function buscarHorariosDuplicar(botao) {
     if (!state.contaId || !state.dup.base) return;
     limpar($("avisoDuplicar"));
     var agora = Math.floor(Date.now() / 1000);
@@ -2211,30 +2288,23 @@
     if (fim == null || !(ini < fim)) { $("avisoDuplicar").appendChild(msg("Informe um intervalo válido (início antes do fim).", "err")); return; }
     var g = novaCarga("dupHorarios");
     var conta = state.contaId;
-    btn.disabled = true;
+    botao.disabled = true;
     var r = await api(FS_BASE + "/contas/" + conta + "/horarios?startTime=" + ini + "&endTime=" + fim);
-    btn.disabled = false;
+    botao.disabled = false;
     if (!vigente(g)) return;
     var box = $("dupHorarios");
     limpar(box);
     if (!r.ok) { $("avisoDuplicar").appendChild(msg(erroTexto(r), "err")); return; }
     state.dup.horarios = Array.isArray(r.dados) ? r.dados : [];
-    if (!state.dup.horarios.length) { box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "hint")); return; }
+    if (!state.dup.horarios.length) { box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "sfs-hint")); return; }
     var copiavel = R.itensParaDuplicar(state.dup.base).items.length > 0;
     state.dup.horarios.forEach(function (h) {
-      var linha = el("div", null, "horario");
-      linha.appendChild(el("span", fmtTs(Number(h.start_time)) + " → " + fmtTs(Number(h.end_time))));
-      linha.appendChild(el("span", "timeslot_id " + h.timeslot_id, "mono"));
-      if (R.janelaIntegral(h)) linha.appendChild(badge("t-info", null, "dia inteiro"));
       var occ = ofertaNoPeriodo(h);
-      if (occ) linha.appendChild(badge("t-warning", "■", "já existe a oferta " + occ.flash_sale_id));
-      var b = el("button", "Criar cópia neste horário", "primary");
-      b.type = "button";
+      var b = btn("Criar cópia", "primary");
       b.setAttribute("data-timeslot", String(h.timeslot_id));
       b.disabled = !copiavel;
       b.addEventListener("click", function () { duplicarNoHorario(h, occ); });
-      linha.appendChild(b);
-      box.appendChild(linha);
+      box.appendChild(linhaHorario(h, b, occ ? [badge("t-warning", "■", "já existe a oferta " + occ.flash_sale_id)] : []));
     });
   }
 
@@ -2297,12 +2367,45 @@
   function ligarEventos() {
     $("recSwitch").addEventListener("click", function () { alternarRecorrencia(); });
 
-    $("filtroType").addEventListener("change", function () {
-      state.seq.ofertas++;
-      state.ofertas.type = Number($("filtroType").value) || 0;
-      state.ofertas.offset = 0;
-      limpar($("avisoOfertas"));
-      carregarOfertas(true);
+    Array.prototype.forEach.call($("filtroType").querySelectorAll("[data-filtro]"), function (b) {
+      b.addEventListener("click", function () {
+        var tipo = Number(b.getAttribute("data-filtro")) || 0;
+        Array.prototype.forEach.call($("filtroType").querySelectorAll("[data-filtro]"), function (x) {
+          var on = x === b;
+          x.classList.toggle("is-active", on);
+          x.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        if (state.ofertas.type === tipo) return;
+        state.seq.ofertas++;
+        state.ofertas.type = tipo;
+        state.ofertas.offset = 0;
+        limpar($("avisoOfertas"));
+        carregarOfertas(true);
+      });
+    });
+
+    // Abas (setas esquerda/direita alternam, como no padrão de tablist).
+    var abas = Array.prototype.slice.call(document.querySelectorAll("[data-aba]"));
+    abas.forEach(function (t, i) {
+      t.addEventListener("click", function () { mostrarAba(t.getAttribute("data-aba")); });
+      t.addEventListener("keydown", function (e) {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        var n = abas[(i + (e.key === "ArrowRight" ? 1 : abas.length - 1)) % abas.length];
+        mostrarAba(n.getAttribute("data-aba"));
+        n.focus();
+      });
+    });
+
+    $("btnNovaOferta").addEventListener("click", abrirCriar);
+    $("sfsBackdrop").addEventListener("click", fecharDrawerAtual);
+    Array.prototype.forEach.call(document.querySelectorAll("[data-fechar-drawer]"), function (b) { b.addEventListener("click", fecharDrawerAtual); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && drawerAberto && !e.defaultPrevented) fecharDrawerAtual();
+    });
+    $("btnDetalheDuplicar").addEventListener("click", function () {
+      var of = state.detalhe.oferta;
+      if (of) abrirDuplicar(of);
     });
     $("btnOfertasAnterior").addEventListener("click", function () {
       if (state.ofertas.offset <= 0) return;
@@ -2335,7 +2438,7 @@
     $("btnDetalheExcluir").addEventListener("click", function () {
       var of = state.detalhe.oferta;
       if (!of) return;
-      excluirOferta(of, $("btnDetalheExcluir"), $("avisoOfertas"));
+      excluirOferta(of, $("btnDetalheExcluir"), $("avisoDetalhe"));
     });
 
     $("btnItensAnterior").addEventListener("click", function () {
@@ -2371,16 +2474,21 @@
 
     $("btnBuscarHorarios").addEventListener("click", function () { buscarHorarios($("btnBuscarHorarios")); });
 
-    $("btnFecharPrevia").addEventListener("click", function () { state.rec.previaAberta = false; renderPrevia(); });
-    Array.prototype.forEach.call(document.querySelectorAll("[data-previa-filtro]"), function (b) {
-      b.addEventListener("click", function () { state.rec.previaFiltro = b.getAttribute("data-previa-filtro"); renderPrevia(); });
-    });
     $("btnDupFechar").addEventListener("click", fecharDuplicar);
     $("btnDupHorarios").addEventListener("click", function () { buscarHorariosDuplicar($("btnDupHorarios")); });
+  }
 
-    $("cardCriterios").addEventListener("toggle", function () {
-      if ($("cardCriterios").open) carregarCriterios();
+  function mostrarAba(aba) {
+    state.aba = aba;
+    var paineis = { ofertas: "abaOfertas", recorrencia: "abaRecorrencia", criterios: "cardCriterios" };
+    Array.prototype.forEach.call(document.querySelectorAll("[data-aba]"), function (t) {
+      var on = t.getAttribute("data-aba") === aba;
+      t.classList.toggle("is-active", on);
+      t.setAttribute("aria-selected", on ? "true" : "false");
+      t.tabIndex = on ? 0 : -1;
     });
+    Object.keys(paineis).forEach(function (k) { $(paineis[k]).hidden = k !== aba; });
+    if (aba === "criterios") carregarCriterios();
   }
 
   function iniciar() {
