@@ -86,6 +86,16 @@ export const ENTRIES = {
     port: 5186,
     apiRoutes: ["/painel-contas", "/squads", "/auth", "/health"],
   },
+  // Assistente IA — ilha carregada sob demanda pelo shell (não tem link de
+  // navegação próprio; ver Portal/vf-shell.js). O bundle gera
+  // Portal/chat-ia.html, usado pelo loader apenas para descobrir os nomes
+  // hasheados dos assets.
+  "chat-ia": {
+    html: "chat-ia.html",
+    assetsDir: "assets/chat-ia",
+    port: 5187,
+    apiRoutes: ["/chat-ia", "/me", "/auth", "/health"],
+  },
 };
 
 export function resolveEntry(mode) {

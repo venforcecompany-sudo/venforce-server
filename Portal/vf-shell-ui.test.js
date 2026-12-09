@@ -29,6 +29,7 @@ const path = require("path");
 const { URL } = require("url");
 
 const PORTAL_DIR = __dirname;
+const CHAT_IA_BUILD_DIR = process.env.VF_CHAT_IA_BUILD_DIR;
 const CHROME = process.env.VF_CHROME_BIN || (process.platform === "win32"
   ? ["C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(fs.existsSync)
   : "google-chrome");
@@ -97,8 +98,14 @@ let currentFixture = { portfolio: PORTFOLIO_MAIN, contas: CONTAS_MAIN, failPortf
 let serverPort = 0;
 let meContextRequestCount = 0;
 let legadoPortfolioRequestCount = 0;
+let chatStatusRequestCount = 0;
 let perfilNomeFixture = "Pedro Gomes";
 const perfilCalls = [];
+let falharProximoBundleChat = false;
+// Fixture de GET /chat-ia/status: objeto HTTP, "rede" (mata o socket) ou
+// "invalido" (200 sem JSON). O botão do Assistente só aparece em 200 com
+// { ok: true, habilitado: true }.
+let chatStatusFixture = { status: 200, body: { ok: true, habilitado: true } };
 
 function harnessHtml(scope, moduleId) {
   return `<!doctype html>
@@ -195,8 +202,28 @@ function startServer() {
       return;
     }
 
-    const target = path.resolve(PORTAL_DIR, u.pathname.replace(/^\/+/, ""));
-    if (!target.startsWith(path.resolve(PORTAL_DIR) + path.sep)) {
+    if (u.pathname === "/chat-ia/status") {
+      chatStatusRequestCount += 1;
+      if (chatStatusFixture === "rede") { req.socket.destroy(); return; }
+      if (chatStatusFixture === "invalido") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end("isto-nao-e-json");
+        return;
+      }
+      res.writeHead(chatStatusFixture.status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(chatStatusFixture.body));
+      return;
+    }
+
+    const chatAsset = u.pathname === "/chat-ia.html" || u.pathname.startsWith("/assets/chat-ia/");
+    if (falharProximoBundleChat && chatAsset && u.pathname.endsWith(".js")) {
+      falharProximoBundleChat = false;
+      res.writeHead(503).end("falha simulada do bundle");
+      return;
+    }
+    const assetDir = (chatAsset && CHAT_IA_BUILD_DIR) || PORTAL_DIR;
+    const target = path.resolve(assetDir, u.pathname.replace(/^\/+/, ""));
+    if (!target.startsWith(path.resolve(assetDir) + path.sep)) {
       res.writeHead(403).end("forbidden");
       return;
     }
@@ -331,6 +358,7 @@ async function run() {
       for (let tentativa = 1; tentativa <= 3; tentativa++) {
         meContextRequestCount = 0;
         legadoPortfolioRequestCount = 0;
+        chatStatusRequestCount = 0;
         await cdp.send("Page.navigate", { url });
         try {
           await waitFor(cdp, "window.VF && window.VF.shell", "vf-shell não montou");
@@ -660,6 +688,213 @@ async function run() {
       assert.ok(tela.includes("Dados do perfil") && tela.includes("Alterar senha"), tela.slice(0, 300));
       assert.ok(await cdp.evaluate("Boolean(document.getElementById('perfil-form') && document.getElementById('senha-form'))"));
     });
+
+    await check("Assistente IA — botão no rodapé da sidebar dispara vf:chat-ia:toggle", async () => {
+      await waitFor(
+        cdp,
+        "document.querySelector('button[aria-label=\"Abrir assistente de IA\"]')",
+        "botão Abrir assistente de IA ausente no rodapé da sidebar"
+      );
+      // Simula o bundle já carregado para exercitar o caminho de toggle sem
+      // depender do fetch de chat-ia.html neste teste.
+      const recebeu = await cdp.evaluate(`
+        (function(){
+          window.__vfChatIaIniciado = true;
+          window.__vfChatIaRecebeu = 0;
+          document.addEventListener('vf:chat-ia:toggle', function(){ window.__vfChatIaRecebeu += 1; }, { once: true });
+          document.querySelector('button[aria-label="Abrir assistente de IA"]').click();
+          window.__vfChatIaIniciado = false;
+          return window.__vfChatIaRecebeu;
+        })();
+      `);
+      assert.strictEqual(recebeu, 1, "o clique no botão não disparou vf:chat-ia:toggle");
+    });
+
+    await check("Alt+/ com foco DENTRO do drawer do chat dispara o toggle (portal fora de #vf-chat-ia-root)", async () => {
+      // Caminho real: o loader busca chat-ia.html, injeta o bundle e o drawer
+      // monta num portal do Radix direto em <body>.
+      await cdp.evaluate("document.querySelector('button[aria-label=\"Abrir assistente de IA\"]').click()");
+      await waitFor(
+        cdp,
+        "document.querySelector('textarea[aria-label=\"Mensagem para o assistente\"]')",
+        "drawer do assistente não abriu"
+      );
+      assert.ok(
+        await cdp.evaluate("Boolean(document.querySelector('.vf-drawer.is-open'))"),
+        "drawer deveria estar aberto antes do Alt+/"
+      );
+
+      await cdp.evaluate(`
+        (function(){
+          var t = document.querySelector('textarea[aria-label="Mensagem para o assistente"]');
+          t.focus();
+          t.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', altKey: true, bubbles: true }));
+          return true;
+        })();
+      `);
+
+      await waitFor(
+        cdp,
+        "!document.querySelector('textarea[aria-label=\"Mensagem para o assistente\"]')",
+        "Alt+/ com foco na textarea do drawer não fechou o assistente"
+      );
+    });
+
+    await check("Alt+/ com foco em input FORA do drawer NÃO dispara o toggle", async () => {
+      const recebeu = await cdp.evaluate(`
+        (function(){
+          var i = document.createElement('input');
+          i.id = 'vf-teste-fora-drawer';
+          document.body.appendChild(i);
+          window.__vfChatIaToggleFora = 0;
+          document.addEventListener('vf:chat-ia:toggle', function(){ window.__vfChatIaToggleFora += 1; }, { once: true });
+          i.focus();
+          i.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', altKey: true, bubbles: true }));
+          i.remove();
+          return window.__vfChatIaToggleFora;
+        })();
+      `);
+      assert.strictEqual(recebeu, 0, "Alt+/ com foco em input fora do drawer não deveria alternar o chat");
+    });
+
+    /* O botão/atalho do Assistente dependem de GET /chat-ia/status. Cada
+       cenário abaixo recarrega o shell com uma resposta diferente da API. */
+    async function esperarStatusDoChat() {
+      for (let i = 0; i < 120 && chatStatusRequestCount === 0; i++) await sleep(50);
+      await sleep(150); // dá tempo do fetch resolver e do re-render acontecer
+      assert.ok(chatStatusRequestCount > 0, "GET /chat-ia/status não foi chamado pelo shell");
+    }
+    async function cenarioChatOculto(rotulo, fixture) {
+      chatStatusFixture = fixture;
+      await goto("scope=global&module=configuracoes");
+      await esperarStatusDoChat();
+      assert.strictEqual(
+        await cdp.evaluate("Boolean(document.querySelector('button[aria-label=\"Abrir assistente de IA\"]'))"),
+        false,
+        `${rotulo}: o botão deveria ficar oculto`
+      );
+      const alternou = await cdp.evaluate(`
+        (function(){
+          window.__vfChatIaToggleOculto = 0;
+          document.addEventListener('vf:chat-ia:toggle', function(){ window.__vfChatIaToggleOculto += 1; }, { once: true });
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: '/', code: 'Slash', altKey: true, bubbles: true }));
+          return window.__vfChatIaToggleOculto;
+        })();
+      `);
+      assert.strictEqual(alternou, 0, `${rotulo}: Alt+/ não deveria alternar o chat`);
+      assert.notStrictEqual(await cdp.evaluate("window.__vfChatIaHabilitado === true"), true, `${rotulo}: a flag não deveria ligar`);
+    }
+
+    await check("Assistente IA — status habilitado=false oculta botão e atalho", async () => {
+      await cenarioChatOculto("habilitado=false", { status: 200, body: { ok: true, habilitado: false } });
+    });
+    await check("Assistente IA — 404 (API antiga) oculta botão e atalho", async () => {
+      await cenarioChatOculto("404", { status: 404, body: { ok: false, erro: "Rota não encontrada." } });
+    });
+    await check("Assistente IA — 503 (chat desligado) oculta botão e atalho", async () => {
+      await cenarioChatOculto("503", { status: 503, body: { ok: false, code: "CHAT_IA_DESATIVADO" } });
+    });
+    await check("Assistente IA — 403 (fora do rollout) oculta botão e atalho", async () => {
+      await cenarioChatOculto("403", { status: 403, body: { ok: false, code: "ACESSO_RESTRITO" } });
+    });
+    await check("Assistente IA — erro de rede oculta botão e atalho", async () => {
+      await cenarioChatOculto("rede", "rede");
+    });
+    await check("Assistente IA — JSON inválido oculta botão e atalho", async () => {
+      await cenarioChatOculto("json-invalido", "invalido");
+    });
+
+    chatStatusFixture = { status: 200, body: { ok: true, habilitado: true } };
+
+    await check("Sair — avisa a ilha e remove o histórico da aba antes de navegar", async () => {
+      await goto("scope=global&module=configuracoes");
+      await waitFor(cdp, "document.querySelector('button[aria-label=Sair]')", "botão Sair ausente");
+      await cdp.evaluate(`
+        sessionStorage.setItem('vf-chat-ia:v1', 'historico-de-teste');
+        document.addEventListener('vf:chat-ia:logout', () => {
+          sessionStorage.setItem('vf-teste-chat-logout', localStorage.getItem('vf-token'));
+        }, { once: true });
+        document.querySelector('button[aria-label=Sair]').click();
+      `);
+      await waitFor(cdp, "location.pathname === '/index.html'", "logout não navegou para o login");
+      assert.strictEqual(await cdp.evaluate("sessionStorage.getItem('vf-teste-chat-logout')"), "test-token");
+      assert.strictEqual(await cdp.evaluate("sessionStorage.getItem('vf-chat-ia:v1')"), null);
+    });
+
+    if (CHAT_IA_BUILD_DIR) {
+      await check("Assistente IA — o build isolado mantém SSE ao fechar e rascunho ao navegar", async () => {
+        const instalarChatFake = `(() => {
+          const originalFetch = window.fetch.bind(window);
+          const encoder = new TextEncoder();
+          const enviado = { chamadas: [], streams: [] };
+          window.vfChatTeste = enviado;
+          window.fetch = (url, options) => {
+            if (new URL(url, location.href).pathname !== '/chat-ia/mensagens') return originalFetch(url, options);
+            enviado.chamadas.push({ body: JSON.parse(options.body), signal: options.signal });
+            return Promise.resolve({ ok: true, body: new ReadableStream({
+              start(controller) {
+                enviado.streams.push(controller);
+                controller.enqueue(encoder.encode('event: delta\\ndata: {"texto":"Resposta "}\\n\\n'));
+              },
+            }) });
+          };
+        })();`;
+        await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: instalarChatFake });
+
+        const abrir = "document.querySelector('button[aria-label=\"Abrir assistente de IA\"]').click()";
+        const campo = "document.querySelector('textarea[aria-label=\"Mensagem para o assistente\"]')";
+        const responder = "document.querySelector('.chat-ia__msg--assistente')";
+        const consultas = "window.vfChatTeste.chamadas";
+        const tokenFake = `e30.${Buffer.from(JSON.stringify({
+          id: 12, iat: Math.floor(Date.now() / 1000) - 30, exp: Math.floor(Date.now() / 1000) + 3600,
+        })).toString("base64url")}.teste`;
+        const prepararSessao = `localStorage.setItem('vf-token', ${JSON.stringify(tokenFake)})`;
+        function digitar(texto) {
+          return `(() => {
+            const textarea = ${campo};
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(textarea, ${JSON.stringify(texto)});
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
+          })()`;
+        }
+
+        await goto("scope=global&module=ferramentas");
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+        await cdp.evaluate(prepararSessao);
+        falharProximoBundleChat = true;
+        await cdp.evaluate(abrir);
+        await waitFor(cdp, "window.__vfChatIaCarregando === false", "loader do chat não terminou");
+        assert.strictEqual(await cdp.evaluate(campo + " === null"), true, "o bundle deveria falhar na primeira tentativa");
+        await cdp.evaluate(abrir);
+        await waitFor(cdp, campo, "drawer do build isolado não abriu após falha inicial");
+        assert.ok(await cdp.evaluate("document.querySelector('.chat-ia__drawer').scrollWidth <= 390"));
+        await cdp.evaluate(digitar("Consultar margem"));
+        await cdp.evaluate(`
+          Array.from(document.querySelectorAll('.chat-ia__composer button'))
+            .find((button) => button.textContent.trim() === 'Enviar').click()
+        `);
+        await waitFor(cdp, `${responder}?.textContent.includes('Resposta')`, "primeiro delta não chegou");
+        await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+        await waitFor(cdp, `!(${campo})`, "ESC não fechou o drawer");
+        assert.strictEqual(await cdp.evaluate(`${consultas}[0].signal.aborted`), false);
+        await cdp.evaluate(`
+          const encoder = new TextEncoder();
+          const stream = window.vfChatTeste.streams[0];
+          stream.enqueue(encoder.encode('event: delta\\ndata: {"texto":"completa"}\\n\\nevent: fim\\ndata: {}\\n\\n'));
+          stream.close();
+        `);
+        await cdp.evaluate(abrir);
+        await waitFor(cdp, `${responder}?.textContent.includes('Resposta completa')`, "resposta não reapareceu");
+        await cdp.evaluate(digitar("Rascunho entre páginas"));
+
+        await goto("scope=global&module=configuracoes");
+        await cdp.evaluate(prepararSessao);
+        await cdp.evaluate(abrir);
+        await waitFor(cdp, `${campo}?.value === 'Rascunho entre páginas'`, "rascunho não atravessou a navegação");
+        await waitFor(cdp, `${responder}?.textContent.includes('Resposta completa')`, "thread não atravessou a navegação");
+        assert.strictEqual(await cdp.evaluate(`${consultas}.length`), 0, "a navegação não deve reenviar");
+        await cdp.send("Emulation.clearDeviceMetricsOverride");
+      });
+    }
 
     console.log(`\n✓ ${checks} verificações do vf-shell e Minha conta`);
   } finally {

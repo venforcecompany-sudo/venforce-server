@@ -417,6 +417,9 @@ module.exports = {
   produtosDoPeriodo,
   rankings,
   lerReputacaoMl,
+  carregarReputacao,
+  METAS_MERCADO_LIDER,
+  LIMITES_MERCADO_LIDER,
   hojeEmSaoPaulo,
   PERIODOS,
 };
