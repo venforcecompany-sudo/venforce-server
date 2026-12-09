@@ -137,13 +137,16 @@ async function casoFeliz(rotulo, rodar, esperado) {
       },
     });
 
-    await casoFeliz("listarHorarios: janela em segundos", (s) => s.listarHorarios(CONTA_ID, {
+    // HOTFIX 2026-12-08: start_time no segundo corrente fazia a Shopee recusar
+    // com "start_time should be >= now". Chamadas próximas de agora ganham
+    // 30s de margem sobre o relógio do servidor.
+    await casoFeliz("listarHorarios: janela começando agora ganha margem de 30s", (s) => s.listarHorarios(CONTA_ID, {
       startTime: 1800000000, endTime: 1800003600,
     }), {
       requisicao: {
         method: "GET",
         path: PATHS.listarHorarios,
-        params: { start_time: 1800000000, end_time: 1800003600 },
+        params: { start_time: 1800000030, end_time: 1800003600 },
       },
       over: {
         call: async () => ({
@@ -155,6 +158,26 @@ async function casoFeliz(rotulo, rodar, esperado) {
       dados: [{ timeslot_id: 1, start_time: 1800000000, end_time: 1800003600 }],
       shopeeRequestId: "rq-horarios",
       aviso: "aviso fake",
+    });
+
+    await casoFeliz("listarHorarios: start recente (agora-10s) é aceito e também ganha margem", (s) => s.listarHorarios(CONTA_ID, {
+      startTime: 1799999990, endTime: 1800003600,
+    }), {
+      requisicao: {
+        method: "GET",
+        path: PATHS.listarHorarios,
+        params: { start_time: 1800000030, end_time: 1800003600 },
+      },
+    });
+
+    await casoFeliz("listarHorarios: data futura não é deslocada", (s) => s.listarHorarios(CONTA_ID, {
+      startTime: 1800003600, endTime: 1800007200,
+    }), {
+      requisicao: {
+        method: "GET",
+        path: PATHS.listarHorarios,
+        params: { start_time: 1800003600, end_time: 1800007200 },
+      },
     });
 
     await casoFeliz("obterCriteriosItens: GET sem params", (s) => s.obterCriteriosItens(CONTA_ID), {
@@ -274,6 +297,12 @@ async function casoFeliz(rotulo, rodar, esperado) {
     }));
     await casoInvalido("listarHorarios: start >= end", (s) => s.listarHorarios(CONTA_ID, {
       startTime: 1800003600, endTime: 1800003600,
+    }));
+    await casoInvalido("listarHorarios: janela efetiva com margem de 30s >= end", (s) => s.listarHorarios(CONTA_ID, {
+      startTime: 1800000000, endTime: 1800000020,
+    }));
+    await casoInvalido("listarHorarios: start no passado continua recusado com margem", (s) => s.listarHorarios(CONTA_ID, {
+      startTime: 1799999900, endTime: 1800000020,
     }));
 
     await casoInvalido("criarOferta: sem timeslotId", (s) => s.criarOferta(CONTA_ID, {}));
