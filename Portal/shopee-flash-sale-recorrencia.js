@@ -63,6 +63,7 @@
       return {
         itemId: itemId,
         nome: it.item_name || null,
+        imagem: it.image || null,
         limite: inteiroNaoNeg(it.purchase_limit),
         comVariacao: dele.length > 0,
         variacoes: variacoes,
@@ -173,7 +174,7 @@
       if (regra.modo === "fixo" && regra.valor != null) alocarFixo(vars, regra.valor);
       var ok = vars.filter(function (x) { return x.codigo === "ok"; });
       return {
-        itemId: a.itemId, nome: a.nome, limite: a.limite, regra: regra, variacoes: vars,
+        itemId: a.itemId, nome: a.nome, imagem: a.imagem || null, limite: a.limite, regra: regra, variacoes: vars,
         ok: ok.length > 0, variacoesOk: ok.length, qtd: soma(ok, function (x) { return x.qtd; }),
       };
     });

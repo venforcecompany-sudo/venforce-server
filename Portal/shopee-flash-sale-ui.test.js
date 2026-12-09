@@ -7,7 +7,9 @@
  * um stub mínimo que só expõe window.VF.context e emite `vf:context` — exatamente a
  * interface que a tela consome; o Shell em si tem testes próprios.
  *
- * Prova: layout V1 (lista à esquerda, Recorrência diária à direita, empilha no estreito),
+ * Prova: layout em abas no padrão do portal (Ofertas · Recorrência diária · Regras da Shopee),
+ * detalhe em drawer com miniatura do anúncio e um só preço promocional, nenhuma rolagem
+ * horizontal (desktop e estreito),
  * recursos existentes preservados, "Configurar OR base" + "Usar como base", prévia real
  * (% por variação, fixo por anúncio, exceções, revalidar desconto, 20 anúncios), dias com
  * janela integral / dia ocupado, recorrência pelo contrato do backend (GET/PUT da config,
@@ -45,8 +47,8 @@ const OFERTAS_48 = [
 const ITENS_901 = {
   item_info: [
     { item_id: 101, item_name: "Panela 5 peças", purchase_limit: 2 },
-    { item_id: 102, item_name: "Tábua bambu", purchase_limit: 3, item_status: 1, original_price: 59.9, input_promotion_price: 44.9, promotion_price_with_tax: 44.9, stock: 120, campaign_stock: 30 },
-    { item_id: 103, item_name: "Potes herméticos", purchase_limit: 1, item_status: 1, original_price: 69.9, input_promotion_price: 64.9, promotion_price_with_tax: 64.9, stock: 8, campaign_stock: 4 },
+    { item_id: 102, item_name: "Tábua bambu", image: "br-11134207-7r98o-tabua01", purchase_limit: 3, item_status: 1, original_price: 59.9, input_promotion_price: 44.9, promotion_price_with_tax: 44.9, stock: 120, campaign_stock: 30 },
+    { item_id: 103, item_name: "Potes herméticos com tampa de bambu e trava lateral, kit com 10 unidades de tamanhos variados", purchase_limit: 1, item_status: 1, original_price: 69.9, input_promotion_price: 64.9, promotion_price_with_tax: 66.9, stock: 8, campaign_stock: 4 },
   ],
   models: [
     { item_id: 101, model_id: 1, model_name: "Vermelho", status: 1, original_price: 259.9, input_promotion_price: 189.9, stock: 37, campaign_stock: 10 },
@@ -107,6 +109,8 @@ const ITENS_777 = {
   models: [], total_count: 60,
 };
 
+const IMAGENS = [];       // URLs de miniatura pedidas ao CDN da Shopee
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 const ESCRITAS = [];      // todo método != GET que chegou à API
 const CHAMADAS = [];      // todas as URLs da API
 let atrasoOfertas49 = 0;
@@ -228,6 +232,13 @@ function wire(cdp) {
     }
     if (method !== "Fetch.requestPaused") return;
     const url = params.request.url;
+    // Offline: fontes vazias e imagens do CDN da Shopee viram um PNG 1×1.
+    if (/fonts.(googleapis|gstatic).com/.test(url)) { await respond("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "text/css" }], body: "" }); return; }
+    if (url.includes("susercontent.com")) {
+      IMAGENS.push(url);
+      await respond("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: "content-type", value: "image/png" }], body: PNG_1X1 });
+      return;
+    }
     if (!url.includes(PROD_HOST)) { await respond("Fetch.continueRequest", { requestId: params.requestId }); return; }
     const cors = [
       { name: "access-control-allow-origin", value: "*" },
@@ -345,35 +356,72 @@ async function run() {
     await check("escopo CONTA do Shell: sem seletor próprio de loja", async () => {
       assert.strictEqual(await cdp.evaluate("document.body.dataset.vfScope"), "account");
       assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#selConta,#contaSelect,[data-fk=ctx-loja]').length"), 0);
-      assert.match(await $t("#avisoTopo"), /Casa Aurora/);
+      assert.match(await $t("#lojaRotulo"), /Casa Aurora/);
     });
 
-    await check("V1: lista real à esquerda e 'Recorrência diária' à direita no desktop", async () => {
-      const g = await cdp.evaluate(`(function(){
-        var l = document.getElementById('cardOfertas').getBoundingClientRect();
-        var p = document.getElementById('painelRecorrencia').getBoundingClientRect();
-        return { lr: l.right, pl: p.left, lt: l.top, pt: p.top, pw: p.width };
-      })()`);
-      assert.ok(g.pl >= g.lr, "painel deveria ficar à direita da lista");
-      assert.ok(Math.abs(g.pt - g.lt) < 40, "painel e lista começam na mesma altura");
-      assert.match(await $t("#painelRecorrencia h2"), /Recorrência diária/);
+    await check("padrão do portal: cabeçalho V2, abas e lista sem rolagem horizontal", async () => {
+      assert.match(await $t(".vf-page-header__title"), /Ofertas relâmpago/);
+      const abas = await cdp.evaluate("Array.from(document.querySelectorAll('[role=tab]')).map(t=>t.textContent.replace(/\\s+/g,' ').trim())");
+      assert.strictEqual(abas.length, 3);
+      assert.match(abas[0], /^Ofertas/);
+      assert.match(abas[1], /^Recorrência diária/);
+      assert.match(abas[2], /Regras da Shopee/);
+      assert.strictEqual(await cdp.evaluate("document.getElementById('abaRecorrencia').hidden"), true, "recorrência abre só pela aba");
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('style').length"), 0, "estilo vem da folha da página, não de <style> embutido");
+      assert.ok(await cdp.evaluate("document.getElementById('cardOfertas').scrollWidth <= document.getElementById('cardOfertas').clientWidth + 1"), "a lista de ofertas não pode rolar na horizontal");
+      assert.ok(await cdp.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), "a página não pode rolar na horizontal");
+      assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"900\"]').textContent"), /00:00–23:59/);
     });
 
-    await check("recursos existentes preservados (filtro, detalhe, criar, critérios, ações por linha)", async () => {
-      for (const id of ["filtroType", "cardDetalhe", "btnBuscarHorarios", "cardCriterios", "btnOfertasAnterior", "btnOfertasProxima"]) {
+    await check("recursos existentes preservados (filtro, detalhe, criar, critérios, ações)", async () => {
+      for (const id of ["filtroType", "cardDetalhe", "btnBuscarHorarios", "cardCriterios", "btnOfertasAnterior", "btnOfertasProxima", "btnNovaOferta"]) {
         assert.ok(await cdp.evaluate(`Boolean(document.getElementById('${id}'))`), id + " sumiu");
       }
       const acoes = await cdp.evaluate("Array.from(document.querySelectorAll('#corpoOfertas tr[data-fs=\"900\"] button')).map(b=>b.textContent.trim())");
       assert.ok(acoes.includes("Detalhe"), "Detalhe sumiu: " + acoes);
-      assert.ok(acoes.includes("Desabilitar"), "Desabilitar sumiu: " + acoes);
-      assert.ok(acoes.includes("Excluir"), "Excluir sumiu: " + acoes);
       assert.ok(acoes.includes("Duplicar"), "Duplicar ausente: " + acoes);
+      // Habilitar/Desabilitar e Excluir ficam no detalhe (drawer), junto do contexto da oferta.
+      await cdp.evaluate("Array.from(document.querySelectorAll('#corpoOfertas tr[data-fs=\"900\"] button')).find(b=>b.textContent.trim()==='Detalhe').click()");
+      await waitFor(cdp, "document.getElementById('cardDetalhe').classList.contains('is-open') && document.getElementById('btnDetalheStatus').textContent==='Desabilitar'", "drawer de detalhe não abriu");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('btnDetalheExcluir').hidden"), false, "Excluir sumiu do detalhe");
+      await cdp.evaluate("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))");
+      await waitFor(cdp, "document.getElementById('cardDetalhe').hidden", "Esc não fechou o drawer");
+      // Nova oferta: drawer com a busca de horários.
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await waitFor(cdp, "!document.getElementById('cardCriar').hidden", "drawer de nova oferta não abriu");
+      await cdp.evaluate("document.getElementById('sfsBackdrop').click()");
+      await waitFor(cdp, "document.getElementById('cardCriar').hidden", "clique fora não fechou o drawer");
     });
 
-    await check("'Configurar OR base' visível; sem base o painel explica e não escreve nada", async () => {
-      assert.match(await $t("#btnConfigurarBase"), /Configurar OR base/);
+    await check("detalhe: miniatura do anúncio, um só preço promocional e nada rolando na horizontal", async () => {
+      await cdp.evaluate("Array.from(document.querySelectorAll('#corpoOfertas tr[data-fs=\"901\"] button')).find(b=>b.textContent.trim()==='Detalhe').click()");
+      await waitFor(cdp, "/Tábua bambu/.test(document.getElementById('corpoItens').textContent)", "itens da oferta 901 não vieram");
+      const src = await cdp.evaluate("(document.querySelector('#corpoItens .sfs-thumb img')||{}).src||''");
+      assert.strictEqual(src, "https://down-br.img.susercontent.com/file/br-11134207-7r98o-tabua01_tn");
+      await waitFor(cdp, "(document.querySelector('#corpoItens .sfs-thumb img')||{}).naturalWidth === 1", "miniatura não carregou");
+      assert.ok(await cdp.evaluate("document.querySelectorAll('#corpoItens .sfs-thumb.is-vazia').length >= 1"), "item sem imagem deveria mostrar o ícone neutro");
+      const cab = await cdp.evaluate("Array.from(document.querySelectorAll('#cardDetalhe thead th')).map(t=>t.textContent.trim())");
+      assert.ok(!cab.some((t) => /imposto|Imagem/i.test(t)), "colunas c/ e s/ imposto e 'Imagem (id)' não podem voltar: " + cab);
+      const txt = await $t("#corpoItens");
+      assert.match(txt, /com imposto R\$\s?66,90/, "preço com imposto só aparece quando difere");
+      assert.strictEqual((txt.match(/com imposto/g) || []).length, 1);
+      assert.match(txt, /Potes herméticos com tampa de bambu e trava lateral, kit com 10 unidades de tamanhos variados/, "nome inteiro, sem corte");
+      assert.match(txt, /R\$\s?189,90/);
+      assert.ok(await cdp.evaluate("(function(b){return b.scrollWidth <= b.clientWidth + 1;})(document.querySelector('#cardDetalhe .vf-drawer__body'))"), "o detalhe não pode rolar na horizontal");
+      await sleep(450);
+      await foto(cdp, "desktop-detalhe");
+      await cdp.evaluate("document.getElementById('btnDetalheFechar').click()");
+      await waitFor(cdp, "document.getElementById('cardDetalhe').hidden", "detalhe não fechou");
+    });
+
+    await check("aba de recorrência: configuração à vista; sem base o painel explica e não escreve nada", async () => {
+      await cdp.evaluate("document.getElementById('tabRecorrencia').click()");
+      await waitFor(cdp, "!document.getElementById('abaRecorrencia').hidden", "aba de recorrência não abriu");
+      assert.match(await $t("#painelRecorrencia h2"), /Recorrência diária/);
+      assert.ok(await cdp.evaluate("Boolean(document.getElementById('recBaseSelect'))"), "configuração deveria estar sempre à vista");
       assert.match(await $t("#painelRecorrencia"), /Sem oferta-base/i);
       assert.strictEqual(ESCRITAS.length, 0);
+      await cdp.evaluate("document.getElementById('tabOfertas').click()");
       assert.ok(CHAMADAS.includes("GET /shopee/live/flash-sale/contas/48/recorrencia"), "GET da recorrência salva não foi feito");
       await waitFor(cdp, "/Nenhuma recorrência salva/.test(document.getElementById('recServidor').textContent)", "estado 'sem configuração' do servidor não apareceu");
       assert.strictEqual(await cdp.evaluate("document.getElementById('recSwitch').disabled"), true, "sem config salva não há o que ligar");
@@ -391,12 +439,11 @@ async function run() {
       assert.strictEqual((await $t("#recKpiUnidades")).trim(), "84"); // 18 + 6 + 60
       assert.match(await $t("#recMotivos"), /Revalidar desconto · 1/);
       assert.match(await $t("#recMotivos"), /Saldo 0 · 1/);
-      assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"901\"]').textContent"), /Base/);
+      assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"901\"]').textContent"), /Oferta-base/);
     });
 
     await check("fixo é teto total por anúncio e exceção 'Excluir' tira o anúncio", async () => {
-      await cdp.evaluate("document.getElementById('btnConfigurarBase').click()");
-      await waitFor(cdp, "!document.getElementById('recConfig').hidden", "configuração não abriu");
+      await waitFor(cdp, "!document.getElementById('abaRecorrencia').hidden", "'Usar como base' deveria levar à aba de recorrência");
       await cdp.evaluate("document.querySelector('[data-acao=regra-fixo]').click()");
       await cdp.evaluate("(function(i){ i.value='40'; i.dispatchEvent(new Event('input',{bubbles:true})); })(document.getElementById('recRegraValor'))");
       await waitFor(cdp, "(document.getElementById('recKpiUnidades')||{}).textContent.trim()==='80'", "fixo 40 deveria dar 40 + 40");
@@ -415,13 +462,18 @@ async function run() {
       assert.ok(!dias.includes("proxima"), "sem API de recorrência nada pode parecer agendado de verdade");
     });
 
-    await check("prévia completa com elegíveis e ignorados, sem alterar a base", async () => {
-      await cdp.evaluate("document.getElementById('btnVerPrevia').click()");
-      await waitFor(cdp, "!document.getElementById('cardPrevia').hidden", "prévia não abriu");
-      const txt = await $t("#cardPrevia");
+    await check("anúncios da base: nomes inteiros, miniatura, elegíveis e ignorados, sem alterar a base", async () => {
+      const txt = await $t("#recAnuncios");
       assert.match(txt, /Panela 5 peças/);
-      assert.match(txt, /Potes herméticos/);
+      assert.match(txt, /Potes herméticos com tampa de bambu e trava lateral, kit com 10 unidades de tamanhos variados/);
       assert.match(txt, /189,90/);
+      const cortado = await cdp.evaluate("Array.from(document.querySelectorAll('#recAnuncios .sfs-produto__nome')).some(n => n.scrollWidth > n.clientWidth + 1 || getComputedStyle(n).textOverflow === 'ellipsis')");
+      assert.strictEqual(cortado, false, "nome de produto não pode ser cortado");
+      assert.ok(await cdp.evaluate("Boolean(document.querySelector('#recAnuncios .sfs-thumb img[src*=\"tabua01\"]'))"), "miniatura no anúncio da base");
+      await cdp.evaluate("document.querySelector('[data-previa-filtro=ign]').click()");
+      await waitFor(cdp, "!/Tábua bambu/.test(document.getElementById('recAnuncios').textContent) || /Excluído/.test(document.getElementById('recAnuncios').textContent)", "filtro de ignoradas não aplicou");
+      await cdp.evaluate("document.querySelector('[data-previa-filtro=todos]').click()");
+      assert.ok(await cdp.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), "a aba de recorrência não pode rolar na horizontal");
     });
 
     await foto(cdp, "desktop-previa");
@@ -551,28 +603,33 @@ async function run() {
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${porta}/shopee-flash-sale.html` });
       await waitFor(cdp, "document.querySelectorAll('#corpoOfertas tr[data-fs]').length === 3", "recarga não listou ofertas");
       await waitFor(cdp, "(document.querySelector('#corpoOfertas tr[data-fs=\"901\"]')||{}).className === 'is-base' && !document.getElementById('recSwitch').disabled", "base salva (901) não foi restaurada do servidor");
-      await cdp.evaluate("document.getElementById('btnConfigurarBase').click()");
       await waitFor(cdp, "document.getElementById('recRegraValor') && document.getElementById('recRegraValor').value === '40'", "regra salva não voltou");
       assert.strictEqual(await cdp.evaluate("document.querySelector('[data-acao=regra-fixo]').getAttribute('aria-pressed')"), "true");
       await waitFor(cdp, "(document.querySelector('[data-excecao=\"102\"]')||{}).value === 'excluir'", "exceção salva não voltou");
       assert.doesNotMatch(await $t("#recServidor"), /não salv/i, "config recém-carregada não é rascunho");
     });
 
-    await check("responsivo: no estreito o painel empilha abaixo da lista", async () => {
+    await check("responsivo: no estreito nada rola na horizontal (lista, recorrência, detalhe)", async () => {
       await cdp.evaluate("window.__setCtx(48)");
       await waitFor(cdp, "document.querySelectorAll('#corpoOfertas tr[data-fs]').length === 3", "conta 48 não voltou");
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: 820, height: 1000, deviceScaleFactor: 1, mobile: false });
       await sleep(150);
-      const g = await cdp.evaluate(`(function(){
-        var l = document.getElementById('cardOfertas').getBoundingClientRect();
-        var p = document.getElementById('painelRecorrencia').getBoundingClientRect();
-        return { lb: l.bottom, pt: p.top, sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
-      })()`);
-      assert.ok(g.pt >= g.lb - 1, "painel deveria ir para baixo da lista");
-      assert.ok(g.sw <= g.cw + 1, "página não pode rolar na horizontal (" + g.sw + " > " + g.cw + ")");
+      const semRolagem = "document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1 && document.getElementById('cardOfertas').scrollWidth <= document.getElementById('cardOfertas').clientWidth + 1";
+      await cdp.evaluate("document.getElementById('tabOfertas').click()");
+      assert.ok(await cdp.evaluate(semRolagem), "lista rola na horizontal no estreito");
+      await foto(cdp, "estreito");
+      await cdp.evaluate("document.getElementById('tabRecorrencia').click()");
+      await sleep(100);
+      assert.ok(await cdp.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), "recorrência rola na horizontal no estreito");
+      await foto(cdp, "estreito-recorrencia");
+      await cdp.evaluate("document.getElementById('tabOfertas').click()");
+      await cdp.evaluate("Array.from(document.querySelectorAll('#corpoOfertas tr[data-fs=\"901\"] button')).find(b=>b.textContent.trim()==='Detalhe').click()");
+      await waitFor(cdp, "/Tábua bambu/.test(document.getElementById('corpoItens').textContent)", "detalhe não abriu no estreito");
+      assert.ok(await cdp.evaluate("(function(b){return b.scrollWidth <= b.clientWidth + 1;})(document.querySelector('#cardDetalhe .vf-drawer__body'))"), "detalhe rola na horizontal no estreito");
+      await sleep(450);
+      await foto(cdp, "estreito-detalhe");
     });
 
-    await foto(cdp, "estreito");
     assert.deepStrictEqual(excecoes, [], "exceções no navegador: " + excecoes.join(" | "));
     console.log(`\n${checks} verificações ok — shopee-flash-sale-ui`);
   } finally {
