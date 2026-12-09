@@ -1,6 +1,6 @@
 // Recorrência Shopee — núcleo puro (sem banco, sem rede).
-// Prova as regras aprovadas do protótipo V1: % por saldo com floor, fixo total
-// por anúncio, exceções, limite de 20 anúncios, desconto nunca aumentado,
+// Prova as regras aprovadas do protótipo V1: % por saldo com floor, fixo por
+// variação, exceções, limite de 20 anúncios, desconto nunca aumentado,
 // janela integral 00:00–23:59 no fuso America/Sao_Paulo e plano de dias
 // (ocupado, pausado, hoje livre, sem período).
 const test = require("node:test");
@@ -118,20 +118,26 @@ test("pct usa saldo da variação com floor; saldo 0 e floor 0 não entram", () 
   assert.equal(s2.variacoesOk, 0);
 });
 
-test("fixo é teto total do anúncio, distribuído sem passar do saldo; insuficiente pula tudo", () => {
+test("fixo vale por variação (nunca distribui); saldo menor entra com todo o saldo", () => {
   const base = normalizarBase(baseExemplo());
+  const sim0 = simular(base, { regra: { modo: "fixo", valor: 4 } });
+  const a0 = sim0.anuncios.find((x) => x.itemId === 101);
+  assert.equal(a0.variacoes.find((x) => x.modelId === 1001).qtd, 4);
+  assert.equal(a0.variacoes.find((x) => x.modelId === 1002).qtd, 4);
+  assert.equal(a0.qtd, 8);
+
   const sim = simular(base, { regra: { modo: "fixo", valor: 6 } });
   const a = sim.anuncios.find((x) => x.itemId === 101);
   assert.equal(a.variacoes.find((x) => x.modelId === 1001).qtd, 6);
-  assert.equal(a.variacoes.find((x) => x.modelId === 1002).qtd, 0);
-  assert.equal(a.variacoes.find((x) => x.modelId === 1002).codigo, "limite");
-  assert.equal(a.qtd, 6);
+  assert.equal(a.variacoes.find((x) => x.modelId === 1002).qtd, 5); // saldo 5 < 6 → todo o saldo
+  assert.equal(a.variacoes.find((x) => x.modelId === 1002).codigo, "ok");
+  assert.equal(a.qtd, 11);
 
   const sim2 = simular(base, { regra: { modo: "fixo", valor: 21 } });
   const a2 = sim2.anuncios.find((x) => x.itemId === 101);
-  assert.equal(a2.variacoesOk, 0);
-  assert.equal(a2.variacoes[0].codigo, "fixo_maior");
-  assert.equal(a2.qtd, 0);
+  assert.equal(a2.variacoesOk, 2);
+  assert.equal(a2.qtd, 14); // 9 + 5, sem passar do saldo
+  assert.equal(a2.variacoes.find((x) => x.modelId === 1003).codigo, "saldo0");
 });
 
 test("exceções por anúncio sobrepõem a regra geral ou excluem", () => {
@@ -147,7 +153,7 @@ test("exceções por anúncio sobrepõem a regra geral ou excluem", () => {
   const a = sim.anuncios.find((x) => x.itemId === 101);
   assert.equal(a.regra.modo, "fixo");
   assert.equal(a.regra.herdada, false);
-  assert.equal(a.qtd, 3);
+  assert.equal(a.qtd, 6); // 3 em Azul + 3 em Verde
   const b = sim.anuncios.find((x) => x.itemId === 202);
   assert.equal(b.regra.modo, "excluir");
   assert.equal(b.ok, false);

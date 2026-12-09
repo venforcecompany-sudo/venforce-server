@@ -1458,7 +1458,7 @@
   var MOTIVO = {
     saldo0: ["Saldo 0", "t-danger"],
     arred0: ["Arredondou para 0", "t-warning"],
-    fixo_maior: ["Fixo maior que o saldo do anúncio", "t-warning"],
+    fixo_maior: ["Fixo maior que o saldo da variação", "t-warning"],
     limite: ["Limite do anúncio atingido", "t-neutral"],
     revalidar: ["Revalidar desconto", "t-warning"],
     excluido: ["Excluído pela operação", "t-neutral"],
@@ -1862,7 +1862,7 @@
   function regraTexto(regra) {
     if (!regra || regra.modo === "excluir") return "excluído";
     if (regra.valor == null) return "regra inválida";
-    return (regra.modo === "pct" ? regra.valor + "% do saldo por variação" : "fixo " + regra.valor + " un. por anúncio") + (regra.herdada ? "" : " (exceção)");
+    return (regra.modo === "pct" ? regra.valor + "% do saldo por variação" : "fixo " + regra.valor + " un. por variação") + (regra.herdada ? "" : " (exceção)");
   }
 
   // Redesenha preservando o foco e o cursor do campo em edição (chave estável data-k).
@@ -1981,7 +1981,7 @@
     inp.className = "vf-input vf-input--sm";
     inp.setAttribute("data-k", "regra-valor");
     inp.value = cfg.regra.valor;
-    inp.setAttribute("aria-label", cfg.regra.modo === "pct" ? "Percentual do saldo por variação" : "Quantidade fixa por anúncio");
+    inp.setAttribute("aria-label", cfg.regra.modo === "pct" ? "Percentual do saldo por variação" : "Quantidade fixa por variação");
     var vr = R.validarRegra(cfg.regra);
     inp.setAttribute("aria-invalid", vr.ok ? "false" : "true");
     inp.addEventListener("input", function () {
@@ -1990,12 +1990,12 @@
       renderRecorrencia();
     });
     linha.appendChild(inp);
-    linha.appendChild(el("span", cfg.regra.modo === "pct" ? "% por variação" : "un. por anúncio", "sfs-hint"));
+    linha.appendChild(el("span", cfg.regra.modo === "pct" ? "% por variação" : "un. por variação", "sfs-hint"));
     fr.appendChild(linha);
     if (!vr.ok) { var er = el("span", vr.erro, "vf-field__error"); er.setAttribute("role", "alert"); fr.appendChild(er); }
     fr.appendChild(el("span", cfg.regra.modo === "pct"
       ? "Sobre o saldo de cada variação, arredondado para baixo; saldo 0 nunca entra."
-      : "Teto total do anúncio, distribuído entre as variações sem passar do saldo; se o saldo for menor, o anúncio é pulado.", "vf-field__hint"));
+      : "A mesma quantidade em cada variação; se o saldo da variação for menor, entra todo o saldo dela.", "vf-field__hint"));
     grid.appendChild(fr);
     c.body.appendChild(grid);
 
@@ -2110,7 +2110,7 @@
       iv.className = "vf-input vf-input--sm";
       iv.setAttribute("data-k", "excv-" + a.itemId);
       iv.value = e.valor;
-      iv.setAttribute("aria-label", e.modo === "pct" ? "Percentual próprio" : "Fixo próprio por anúncio");
+      iv.setAttribute("aria-label", e.modo === "pct" ? "Percentual próprio" : "Fixo próprio por variação");
       iv.setAttribute("aria-invalid", R.validarRegra(e).ok ? "false" : "true");
       iv.addEventListener("input", function () {
         e.valor = iv.value.trim();

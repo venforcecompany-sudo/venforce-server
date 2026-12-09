@@ -680,7 +680,7 @@ test("execução pausada não cria; base alterada e sem itens elegíveis pulam s
   assert.equal(execucoesDo(alterado.repo)[0].status, "pulada");
   assert.equal(execucoesDo(alterado.repo)[0].erro_codigo, "BASE_ALTERADA");
 
-  const semItens = simularCenarioFeliz({ config: { regra_modo: "fixo", regra_valor: 9999 } });
+  const semItens = simularCenarioFeliz({ config: { regra_modo: "pct", regra_valor: 1 } }); // 1% de saldos pequenos arredonda para 0
   await semItens.service.executarRecorrencias({ agoraMs: AGORA });
   assert.equal(semItens.shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 0);
   assert.equal(execucoesDo(semItens.repo)[0].status, "pulada");
@@ -719,7 +719,10 @@ test("execução fixo/múltiplas variações/exceções vai no payload exato", a
   await service.executarRecorrencias({ agoraMs: AGORA });
   const add = shopee.chamadas.find((c) => c.metodo === "adicionarItens");
   assert.deepEqual(add.args[2], [
-    { item_id: 101, purchase_limit: 0, models: [{ model_id: 1001, input_promo_price: 50, stock: 6 }] },
+    { item_id: 101, purchase_limit: 0, models: [
+      { model_id: 1001, input_promo_price: 50, stock: 6 },
+      { model_id: 1002, input_promo_price: 40, stock: 5 }, // saldo 5 < fixo 6 → todo o saldo
+    ] },
   ]);
   assert.equal(execucoesDo(repo)[0].status, "criada");
 });
