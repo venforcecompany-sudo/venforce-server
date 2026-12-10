@@ -164,7 +164,8 @@ function detalheSeguro(err) {
 function sanitizarDetalheSalvo(detalhe) {
   if (!detalhe || typeof detalhe !== "object") return null;
   const out = {};
-  for (const chave of ["causa", "shopeeError", "shopeeRequestId", "gatewayCode", "diagnostico"]) {
+  for (const chave of ["causa", "shopeeError", "shopeeRequestId", "gatewayCode", "diagnostico",
+    "liberadoEm", "motivo", "statusAnterior"]) {
     if (detalhe[chave] !== undefined && detalhe[chave] !== null) out[chave] = detalhe[chave];
   }
   return Object.keys(out).length ? out : null;
