@@ -222,6 +222,30 @@
 .vf-page-shopee-flash-sale .sfs-vazio-bloco { padding: var(--vf-sp-6) var(--vf-sp-4); text-align: center; border: 1px dashed var(--vf-border-strong); border-radius: var(--vf-radius); color: var(--vf-text-secondary); font-size: var(--vf-fs-sm); }
 .vf-page-shopee-flash-sale .sfs-vazio-bloco b { display: block; margin-bottom: 4px; color: var(--vf-text); }
 
+/* ---------- agenda da Nova oferta (7 dias, America/Sao_Paulo) ---------- */
+.vf-page-shopee-flash-sale .sfs-agenda { display: flex; flex-direction: column; gap: var(--vf-sp-3); min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__topo { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--vf-sp-3); }
+.vf-page-shopee-flash-sale .sfs-agenda__topo > div { min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__topo .sfs-card-titulo { margin-bottom: 2px; }
+.vf-page-shopee-flash-sale .sfs-agenda__dias { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__dia { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--vf-sp-2) var(--vf-sp-3); width: 100%; padding: var(--vf-sp-2) var(--vf-sp-3); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface); font: inherit; color: var(--vf-text); text-align: left; cursor: pointer; min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__dia:hover { border-color: var(--vf-border-hover); }
+.vf-page-shopee-flash-sale .sfs-agenda__dia[aria-pressed="true"] { border-color: var(--vf-primary); background: var(--vf-primary-soft); }
+.vf-page-shopee-flash-sale .sfs-agenda__dia-data { display: inline-flex; align-items: baseline; gap: var(--vf-sp-2); min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__dia-data b { font-family: var(--vf-font-display); font-size: var(--vf-fs-sm); color: var(--vf-text); }
+.vf-page-shopee-flash-sale .sfs-agenda__dia-data span { font-size: var(--vf-fs-xs); color: var(--vf-text-secondary); overflow-wrap: anywhere; }
+.vf-page-shopee-flash-sale .sfs-agenda__detalhe { display: flex; flex-direction: column; gap: var(--vf-sp-2); padding: var(--vf-sp-3); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface-2); min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__detalhe-topo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--vf-sp-2); }
+.vf-page-shopee-flash-sale .sfs-agenda__detalhe-topo h4 { margin: 0; font-family: var(--vf-font-display); font-size: var(--vf-fs-sm); font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+.vf-page-shopee-flash-sale .sfs-agenda__subtitulo { margin: var(--vf-sp-2) 0 0; font-size: var(--vf-fs-xs); font-weight: var(--vf-fw-semibold); letter-spacing: var(--vf-ls-caps); text-transform: uppercase; color: var(--vf-text-muted); }
+.vf-page-shopee-flash-sale .sfs-agenda__oferta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--vf-sp-2) var(--vf-sp-3); padding: var(--vf-sp-2); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface); min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__oferta-info { min-width: 0; }
+.vf-page-shopee-flash-sale .sfs-agenda__oferta-periodo { font-weight: var(--vf-fw-semibold); color: var(--vf-text); overflow-wrap: anywhere; }
+.vf-page-shopee-flash-sale .sfs-periodo { border-top: 1px solid var(--vf-border); padding-top: var(--vf-sp-3); }
+.vf-page-shopee-flash-sale .sfs-periodo > summary { cursor: pointer; color: var(--vf-text-secondary); font-size: var(--vf-fs-xs); font-weight: var(--vf-fw-semibold); }
+.vf-page-shopee-flash-sale .sfs-periodo[open] > summary { margin-bottom: var(--vf-sp-3); }
+.vf-page-shopee-flash-sale .sfs-periodo .sfs-hint { margin-top: var(--vf-sp-2); }
+
 @media (max-width: 1180px) {
   .vf-page-shopee-flash-sale .sfs-rec__corpo { grid-template-columns: minmax(0, 1fr); }
 }

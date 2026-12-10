@@ -18,14 +18,15 @@
   var state = {
     contaGen: 0,
     aba: "ofertas",
-    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, criterios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
+    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
     contas: [],
     contaId: null,
     ofertas: { lista: [], total: 0, offset: 0, limit: 20, type: 0 },
     detalhe: { aberto: false, flashSaleId: null, oferta: null, itens: [], modelos: [], total: 0, offset: 0, limit: 50, selecionados: {} },
     horarios: [],
     buscouHorarios: false,
-    criteriosCarregados: false,
+    agenda: null,
+    criandoOferta: null,
     // Recorrência (V1). porConta = rascunho por conta (o que está nos campos); servidor =
     // configuração salva, prévia e histórico da API de recorrência (RECORRENCIA-CONTRATO.md).
     rec: {
@@ -42,21 +43,6 @@
   var TIPO_OFERTA = { 1: "Próxima", 2: "Em andamento", 3: "Encerrada" };
   var STATUS_ITEM = { 0: "Desabilitado", 1: "Habilitado", 2: "Excluído", 4: "Rejeitado pelo sistema", 5: "Rejeitado manualmente" };
   var TEXTO_PRECO_ESTOQUE = "Para mudar preço/estoque, desabilite e salve; depois reabilite com o novo valor.";
-  var CRITERIOS_ROTULOS = {
-    min_product_rating: "Avaliação mínima do produto",
-    min_likes: "Curtidas mínimas",
-    must_not_pre_order: "Não pode ser pré-venda",
-    min_order_total: "Pedidos mínimos nos últimos 30 dias",
-    max_days_to_ship: "Máximo de dias para envio",
-    min_repetition_day: "Repetição: não repetir nos últimos N dias",
-    min_promo_stock: "Estoque promocional mínimo",
-    max_promo_stock: "Estoque promocional máximo",
-    min_discount: "Desconto mínimo (%)",
-    max_discount: "Desconto máximo (%)",
-    min_discount_price: "Preço mínimo com desconto",
-    max_discount_price: "Preço máximo com desconto",
-    need_lowest_price: "Preço precisa ser o menor dos últimos 7 dias",
-  };
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -418,9 +404,6 @@
     limpar($("listaHorarios"));
     limpar($("avisoHorarios"));
     limpar($("avisoOfertas"));
-    state.criteriosCarregados = false;
-    limpar($("corpoCriterios"));
-    limpar($("avisoCriterios"));
     state.ofertas.offset = 0;
     fecharDuplicar();
     reiniciarRecorrencia();
@@ -429,7 +412,6 @@
       state.ofertas.total = 0;
       renderOfertas();
       carregarOfertas(true);
-      if (state.aba === "criterios") carregarCriterios();
       carregarJanela();
       var cfg = configDaConta();
       if (cfg.baseId) carregarBase(cfg.baseId);
@@ -1306,56 +1288,448 @@
     }
   }
 
-  // ---------- Criar oferta (rotas 4 e 6) ----------
-  async function buscarHorarios(btn) {
-    if (!state.contaId) return;
-    limpar($("avisoHorarios"));
-    var agora = Math.floor(Date.now() / 1000);
-    var ini = inputParaSegundos($("novoInicio").value);
-    if (ini == null || ini < agora) {
-      $("novoInicio").value = paraInputLocal(new Date());
-      ini = agora;
+  // ---------- Agenda da Nova oferta (7 dias, America/Sao_Paulo) ----------
+  // A conta e o grant vêm do Shell (VF.context); nenhuma leitura nova acontece
+  // por clique em dia: a abertura/atualização já traz ofertas e horários.
+  var TZ_AGENDA = "America/Sao_Paulo";
+  var DIAS_AGENDA = 7;
+  var WD_AGENDA = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+  var agendaFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: TZ_AGENDA, hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  function agendaPartes(ms) {
+    var p = {};
+    agendaFmt.formatToParts(new Date(ms)).forEach(function (x) {
+      if (x.type !== "literal") p[x.type] = Number(x.value);
+    });
+    return { ano: p.year, mes: p.month, dia: p.day, hora: p.hour, minuto: p.minute, segundo: p.second };
+  }
+  function agendaOffset(ms) {
+    var p = agendaPartes(ms);
+    return Date.UTC(p.ano, p.mes - 1, p.dia, p.hora, p.minuto, p.segundo) - Math.floor(ms / 1000) * 1000;
+  }
+  function agendaInstante(ano, mes, dia, hora, minuto, segundo) {
+    var palpite = Date.UTC(ano, mes - 1, dia, hora, minuto, segundo);
+    var primeiro = palpite - agendaOffset(palpite);
+    return palpite - agendaOffset(primeiro);
+  }
+  function agendaInicioDia(ms) {
+    var p = agendaPartes(ms);
+    return agendaInstante(p.ano, p.mes, p.dia, 0, 0, 0);
+  }
+  function agendaAdicionarDias(ms, n) {
+    var p = agendaPartes(ms);
+    var d = new Date(Date.UTC(p.ano, p.mes - 1, p.dia + n));
+    return agendaInstante(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), 0, 0, 0);
+  }
+  function agendaFimDia(ms) { return agendaAdicionarDias(ms, 1) - 1000; }
+  function agendaDiaSemana(ms) {
+    var p = agendaPartes(ms);
+    return new Date(Date.UTC(p.ano, p.mes - 1, p.dia)).getUTCDay();
+  }
+  function agendaRotulo(ms) {
+    var p = agendaPartes(ms);
+    return WD_AGENDA[agendaDiaSemana(ms)] + " " + pad2(p.dia) + "/" + pad2(p.mes);
+  }
+  function agendaRotuloCompleto(ms) {
+    var p = agendaPartes(ms);
+    return WD_AGENDA[agendaDiaSemana(ms)] + ", " + pad2(p.dia) + "/" + pad2(p.mes) + "/" + p.ano;
+  }
+  function agendaHora(seg) {
+    var p = agendaPartes(Number(seg) * 1000);
+    return pad2(p.hora) + ":" + pad2(p.minuto);
+  }
+  function agendaPeriodo(inicioSeg, fimSeg) {
+    var a = agendaPartes(Number(inicioSeg) * 1000);
+    var b = agendaPartes(Number(fimSeg) * 1000);
+    if (a.ano === b.ano && a.mes === b.mes && a.dia === b.dia) {
+      return agendaHora(inicioSeg) + "–" + agendaHora(fimSeg);
     }
-    var fim = inputParaSegundos($("novoFim").value);
+    return pad2(a.dia) + "/" + pad2(a.mes) + " " + agendaHora(inicioSeg)
+      + " → " + pad2(b.dia) + "/" + pad2(b.mes) + " " + agendaHora(fimSeg);
+  }
+  function agendaInputData(ms) {
+    var p = agendaPartes(ms);
+    return p.ano + "-" + pad2(p.mes) + "-" + pad2(p.dia);
+  }
+  function agendaValorParaMs(valor) {
+    var v = String(valor || "").trim();
+    var data = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+    if (data) return agendaInstante(Number(data[1]), Number(data[2]), Number(data[3]), 0, 0, 0);
+    var hora = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(v);
+    if (hora) return agendaInstante(Number(hora[1]), Number(hora[2]), Number(hora[3]), Number(hora[4]), Number(hora[5]), 0);
+    return null;
+  }
+  function agendaIntegral(h) {
+    var ini = Number(h && h.start_time), fim = Number(h && h.end_time);
+    if (!isFinite(ini) || !isFinite(fim) || fim <= ini) return false;
+    var p = agendaPartes(ini * 1000);
+    return p.hora === 0 && p.minuto === 0 && fim * 1000 >= agendaFimDia(ini * 1000);
+  }
+
+  var AGENDA_ESTADOS = {
+    carregando: ["Carregando…", "t-neutral", "…"],
+    em_andamento: ["Em andamento", "t-info", "▶"],
+    agendada: ["Agendada", "t-primary", "●"],
+    disponivel: ["Disponível", "t-success", "◆"],
+    encerrada: ["Encerrada", "t-neutral", "■"],
+    sem_horarios: ["Sem horários liberados", "t-warning", "–"],
+    indisponivel: ["Indisponível para consultar", "t-danger", "✕"],
+  };
+  function agendaEstado(s) { return AGENDA_ESTADOS[s] || [s || "—", "t-neutral", "?"]; }
+  function tomStatusOfertaAgenda(status) {
+    var n = Number(status);
+    return n === 1 ? "t-success" : n === 2 ? "t-warning" : n === 3 ? "t-danger" : "t-neutral";
+  }
+  function novaAgenda() {
+    return {
+      carregando: false, completo: false, erro: null, dias: [], janela: null, custom: false,
+      diaSel: null, carga: null, conta: null, slotsConcluidos: {},
+    };
+  }
+  function invalidarAgenda() {
+    state.seq.horarios++;
+    state.agenda = novaAgenda();
+    state.horarios = [];
+    state.buscouHorarios = false;
+    limpar($("listaHorarios"));
+    limpar($("agendaDetalhe"));
+    limpar($("avisoHorarios"));
+  }
+  function janelaAgendaPadrao(agoraMs) {
+    var inicioDiaMs = agendaInicioDia(agoraMs);
+    var fimDiaMs = agendaAdicionarDias(inicioDiaMs, DIAS_AGENDA - 1);
+    return {
+      inicioMs: agoraMs, fimMs: agendaFimDia(fimDiaMs),
+      inicioDiaMs: inicioDiaMs, fimDiaMs: fimDiaMs, dias: DIAS_AGENDA, custom: false,
+    };
+  }
+  function janelaAgendaCustom(inicioMs, fimMs) {
+    var inicioDiaMs = agendaInicioDia(inicioMs);
+    var fimDiaMs = agendaInicioDia(fimMs);
+    var dias = Math.round((fimDiaMs - inicioDiaMs) / 86400000) + 1;
+    return {
+      inicioMs: inicioMs, fimMs: agendaFimDia(fimDiaMs),
+      inicioDiaMs: inicioDiaMs, fimDiaMs: fimDiaMs, dias: dias, custom: true,
+    };
+  }
+  function esqueletoDiasAgenda(janela) {
+    var out = [];
+    for (var off = 0; off < janela.dias; off++) {
+      out.push({ off: off, dataMs: agendaAdicionarDias(janela.inicioDiaMs, off), status: "carregando", ofertas: [], slotsLivres: [] });
+    }
+    return out;
+  }
+  function faseOfertaAgenda(o, agoraMs) {
+    var ini = Number(o.start_time) * 1000;
+    var fim = Number(o.end_time) * 1000;
+    var ativa = Number(o.status) === 1;
+    if (fim <= agoraMs) return ["Encerrada", "t-neutral", "■"];
+    if (ini <= agoraMs) return ativa ? ["Em andamento", "t-info", "▶"] : ["Janela atual", "t-neutral", "·"];
+    return ativa ? ["Agendada", "t-primary", "●"] : ["Ainda não começou", "t-neutral", "◇"];
+  }
+  function montarDiasAgenda(janela, ofertas, horarios, agoraMs, completo) {
+    var validas = (ofertas || []).filter(function (o) {
+      var ini = Number(o && o.start_time), fim = Number(o && o.end_time);
+      return isFinite(ini) && isFinite(fim) && fim > ini && Number(o.status) !== 0;
+    });
+    var slots = (horarios || []).filter(function (h) {
+      var ini = Number(h && h.start_time), fim = Number(h && h.end_time);
+      return isFinite(ini) && isFinite(fim) && fim > ini;
+    });
+    var out = [];
+    for (var off = 0; off < janela.dias; off++) {
+      var diaIniMs = agendaAdicionarDias(janela.inicioDiaMs, off);
+      var diaFimMs = agendaAdicionarDias(janela.inicioDiaMs, off + 1);
+      var diaIniSeg = Math.floor(diaIniMs / 1000);
+      var diaFimSeg = Math.floor(diaFimMs / 1000);
+      var doDia = validas.filter(function (o) {
+        return Number(o.start_time) < diaFimSeg && Number(o.end_time) > diaIniSeg;
+      }).sort(function (a, b) { return Number(a.start_time) - Number(b.start_time); });
+      var livres = [];
+      if (completo) {
+        slots.forEach(function (h) {
+          var hIni = Number(h.start_time) * 1000;
+          if (hIni < diaIniMs || hIni >= diaFimMs || hIni <= agoraMs) return;
+          var colide = validas.some(function (o) {
+            return Number(o.start_time) * 1000 < Number(h.end_time) * 1000
+              && Number(o.end_time) * 1000 > hIni;
+          });
+          if (!colide) livres.push(h);
+        });
+        livres.sort(function (a, b) { return Number(a.start_time) - Number(b.start_time); });
+      }
+      var status;
+      if (!completo) status = "indisponivel";
+      else if (doDia.some(function (o) {
+        return Number(o.status) === 1 && Number(o.start_time) * 1000 <= agoraMs && Number(o.end_time) * 1000 > agoraMs;
+      })) status = "em_andamento";
+      else if (doDia.some(function (o) {
+        return Number(o.status) === 1 && Number(o.start_time) * 1000 > agoraMs;
+      })) status = "agendada";
+      else if (livres.length) status = "disponivel";
+      else if (doDia.some(function (o) { return Number(o.end_time) * 1000 <= agoraMs; })) status = "encerrada";
+      else status = "sem_horarios";
+      out.push({ off: off, dataMs: diaIniMs, status: status, ofertas: doDia, slotsLivres: livres });
+    }
+    return out;
+  }
+  function escolherDiaAgenda(dias, anterior) {
+    if (anterior != null && dias[anterior]) return anterior;
+    for (var i = 0; i < dias.length; i++) if (dias[i].status === "disponivel") return i;
+    for (var j = 0; j < dias.length; j++) if (dias[j].status === "agendada" || dias[j].status === "em_andamento") return j;
+    return 0;
+  }
+
+  async function lerOfertasAgenda(conta, tipo, inicioSeg, fimSeg, g) {
+    var lista = [];
+    var total = null;
+    var offset = 0;
+    for (var pagina = 0; pagina < 5; pagina++) {
+      var qs = "?type=" + tipo + "&offset=" + offset + "&limit=100";
+      if (inicioSeg != null) qs += "&startTime=" + inicioSeg + "&endTime=" + fimSeg;
+      var r = await api(FS_BASE + "/contas/" + conta + "/ofertas" + qs);
+      if (!vigente(g)) return { cancelado: true };
+      if (!r.ok) return { erro: erroTexto(r) };
+      var d = r.dados || {};
+      var lote = Array.isArray(d.flash_sale_list) ? d.flash_sale_list : null;
+      if (!lote) return { incompleto: true };
+      lote.forEach(function (o) { if (o && o.flash_sale_id != null) lista.push(o); });
+      var t = Number(d.total_count);
+      if (isFinite(t)) total = t;
+      if (!lote.length) break;
+      if (total != null && lista.length >= total) break;
+      offset += 100;
+      if (offset > 400) return { incompleto: true };
+    }
+    if (total == null || lista.length < total) return { incompleto: true };
+    return { ok: true, lista: lista };
+  }
+
+  async function carregarAgendaCriar(opcoes) {
+    opcoes = opcoes || {};
+    if (!state.contaId || !$("cardCriar") || $("cardCriar").hidden) return;
+    var conta = state.contaId;
+    var agoraMs = Date.now();
+    var janela = opcoes.custom
+      ? janelaAgendaCustom(opcoes.inicioMs, opcoes.fimMs)
+      : janelaAgendaPadrao(agoraMs);
+    var g = novaCarga("horarios");
+    var anterior = state.agenda && state.agenda.diaSel;
+    state.agenda = {
+      carregando: true, completo: false, erro: null, dias: esqueletoDiasAgenda(janela),
+      janela: janela, custom: !!janela.custom, diaSel: anterior, carga: g, conta: conta, agoraMs: agoraMs,
+      slotsConcluidos: {},
+    };
+    state.horarios = [];
+    state.buscouHorarios = false;
+    limpar($("avisoHorarios"));
+    renderAgendaCriar();
+
+    var erro = null;
+    var incompleto = false;
+    var ofertas = [];
+    var horarios = [];
+
+    var inicioOfertas = Math.floor(janela.inicioDiaMs / 1000);
+    var fimOfertas = Math.floor(agendaAdicionarDias(janela.fimDiaMs, 1) / 1000) - 1;
+    var inicioSlots = Math.floor(Math.max(janela.inicioMs, agoraMs - 30000) / 1000);
+
+    var base = await lerOfertasAgenda(conta, 0, inicioOfertas, fimOfertas, g);
+    if (base.cancelado) return;
+    if (base.erro || base.incompleto) erro = base.erro || null;
+    incompleto = incompleto || !!base.incompleto;
+    if (base.ok) ofertas = ofertas.concat(base.lista);
+
+    if (!erro && !incompleto) {
+      // type=2 sem janela complementa ofertas que começaram antes e atravessam o dia.
+      var andamento = await lerOfertasAgenda(conta, 2, null, null, g);
+      if (andamento.cancelado) return;
+      if (andamento.erro || andamento.incompleto) erro = andamento.erro || null;
+      incompleto = incompleto || !!andamento.incompleto;
+      if (andamento.ok) ofertas = ofertas.concat(andamento.lista);
+    }
+
+    if (!erro && !incompleto) {
+      var r = await api(FS_BASE + "/contas/" + conta + "/horarios?startTime=" + inicioSlots + "&endTime=" + fimOfertas);
+      if (!vigente(g)) return;
+      if (!r.ok) erro = erroTexto(r);
+      else if (!Array.isArray(r.dados)) incompleto = true;
+      else horarios = r.dados;
+    }
+
+    if (!vigente(g)) return;
+    var mapa = {};
+    ofertas.forEach(function (o) { if (o && o.flash_sale_id != null) mapa[String(o.flash_sale_id)] = o; });
+    var finais = Object.keys(mapa).map(function (k) { return mapa[k]; });
+    var completo = !erro && !incompleto;
+    state.agenda.carregando = false;
+    state.agenda.completo = completo;
+    state.agenda.agoraMs = agoraMs;
+    state.agenda.erro = erro || (incompleto ? "A leitura da agenda ficou incompleta; a criação está desabilitada até a próxima atualização." : null);
+    state.agenda.dias = montarDiasAgenda(janela, finais, horarios, agoraMs, completo);
+    state.agenda.diaSel = escolherDiaAgenda(state.agenda.dias, anterior);
+    state.agenda.carga = g;
+    if (completo) {
+      state.horarios = [];
+      state.agenda.dias.forEach(function (d) { state.horarios = state.horarios.concat(d.slotsLivres); });
+      state.buscouHorarios = true;
+    }
+    renderAgendaCriar();
+    if (!completo) {
+      $("avisoHorarios").appendChild(msg(state.agenda.erro, "err"));
+      var tentar = btn("Tentar novamente", "secondary");
+      tentar.addEventListener("click", atualizarAgendaCriar);
+      $("avisoHorarios").appendChild(tentar);
+    }
+  }
+
+  function renderAgendaCriar() {
+    var a = state.agenda;
+    if (!a) return;
+    if ($("btnAtualizarAgenda")) $("btnAtualizarAgenda").disabled = !!a.carregando;
+    if ($("agendaInfo")) {
+      if (a.carregando) $("agendaInfo").textContent = "Carregando agenda da loja…";
+      else if (!a.completo) $("agendaInfo").textContent = "Consulta incompleta: a criação fica desabilitada até a leitura ser concluída.";
+      else $("agendaInfo").textContent = "Agenda completa (" + TZ_AGENDA + "). Clique num dia para ver ofertas e horários liberados.";
+    }
+    var box = $("listaHorarios");
+    limpar(box);
+    (a.dias || []).forEach(function (d) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "sfs-agenda__dia";
+      b.setAttribute("data-agenda-dia", String(d.off));
+      b.setAttribute("data-dia", String(d.off));
+      b.setAttribute("data-status", d.status);
+      b.setAttribute("aria-pressed", a.diaSel === d.off ? "true" : "false");
+      var data = el("span", null, "sfs-agenda__dia-data");
+      data.appendChild(el("b", agendaRotulo(d.dataMs)));
+      data.appendChild(el("span", "Dia " + (d.off + 1)));
+      b.appendChild(data);
+      var est = agendaEstado(d.status);
+      b.appendChild(badge(est[1], est[2], est[0]));
+      b.addEventListener("click", function () {
+        state.agenda.diaSel = d.off;
+        renderAgendaCriar();
+      });
+      box.appendChild(b);
+    });
+    renderAgendaDetalhe();
+  }
+
+  function renderAgendaDetalhe() {
+    var box = $("agendaDetalhe");
+    if (!box) return;
+    limpar(box);
+    var a = state.agenda;
+    var d = a && a.dias ? a.dias[a.diaSel] : null;
+    if (!d) {
+      box.appendChild(el("p", "Selecione um dia para ver a agenda.", "sfs-hint"));
+      return;
+    }
+    var topo = el("div", null, "sfs-agenda__detalhe-topo");
+    topo.appendChild(el("h4", agendaRotuloCompleto(d.dataMs)));
+    var est = agendaEstado(d.status);
+    topo.appendChild(badge(est[1], est[2], est[0]));
+    box.appendChild(topo);
+    if (a.carregando) {
+      box.appendChild(el("p", "Lendo a agenda da loja…", "sfs-hint"));
+      return;
+    }
+    if (!a.completo) {
+      box.appendChild(el("p", "Não foi possível confirmar os horários deste dia. A criação fica desabilitada até a leitura ser concluída.", "sfs-hint"));
+      return;
+    }
+    if (d.ofertas.length) {
+      box.appendChild(el("h5", "Ofertas neste dia", "sfs-agenda__subtitulo"));
+      d.ofertas.forEach(function (o) { box.appendChild(linhaOfertaAgenda(o, Date.now())); });
+    }
+    if (d.slotsLivres.length) {
+      box.appendChild(el("h5", "Horários liberados para criar", "sfs-agenda__subtitulo"));
+      var cargaBotao = a.carga;
+      d.slotsLivres.forEach(function (h) {
+        var concluido = !!(a.slotsConcluidos && a.slotsConcluidos[String(h.timeslot_id)]);
+        var b = btn(concluido ? "Atualizar agenda" : "Criar oferta", concluido ? "secondary" : "primary");
+        b.setAttribute("data-criar-timeslot", String(h.timeslot_id));
+        b.setAttribute("data-slot-concluido", concluido ? "true" : "false");
+        b.addEventListener("click", function () { criarOferta(h, b, cargaBotao); });
+        var tags = concluido ? [badge("t-success", "✓", "Oferta criada agora")] : [];
+        box.appendChild(linhaHorarioAgenda(h, b, tags));
+      });
+    }
+    if (!d.ofertas.length && !d.slotsLivres.length) {
+      box.appendChild(el("p", "Nenhuma oferta e nenhum horário futuro liberado neste dia.", "sfs-hint"));
+    }
+  }
+
+  function linhaOfertaAgenda(o, agoraMs) {
+    var linha = el("div", null, "sfs-agenda__oferta");
+    var info = el("div", null, "sfs-agenda__oferta-info");
+    info.appendChild(el("div", agendaPeriodo(o.start_time, o.end_time), "sfs-agenda__oferta-periodo"));
+    var sub = el("div", null, "sfs-sub");
+    sub.appendChild(document.createTextNode("Oferta "));
+    sub.appendChild(el("span", String(o.flash_sale_id), "vf-mono"));
+    info.appendChild(sub);
+    linha.appendChild(info);
+    var tags = el("div", null, "sfs-chips");
+    var fase = faseOfertaAgenda(o, agoraMs);
+    tags.appendChild(badge(fase[1], fase[2], fase[0]));
+    tags.appendChild(badge(tomStatusOfertaAgenda(o.status), null, textoStatusOferta(Number(o.status))));
+    linha.appendChild(tags);
+    return linha;
+  }
+
+  function linhaHorarioAgenda(h, botao, tags) {
+    var linha = el("div", null, "sfs-horario");
+    var t = el("div", null, "sfs-horario__texto");
+    t.appendChild(el("div", agendaPeriodo(h.start_time, h.end_time), "sfs-horario__periodo"));
+    var sub = el("span", null, "sfs-sub");
+    sub.appendChild(document.createTextNode("Horário "));
+    sub.appendChild(el("span", h.timeslot_id, "vf-mono"));
+    t.appendChild(sub);
+    linha.appendChild(t);
+    if (agendaIntegral(h)) linha.appendChild(el("span", "Dia inteiro", "sfs-tag is-info"));
+    (tags || []).forEach(function (x) { linha.appendChild(x); });
+    linha.appendChild(botao);
+    return linha;
+  }
+
+  function buscarHorarios() {
+    if (!state.contaId) return;
+    var ini = agendaValorParaMs($("novoInicio").value);
+    var fim = agendaValorParaMs($("novoFim").value);
+    limpar($("avisoHorarios"));
     if (ini == null || fim == null) {
       $("avisoHorarios").appendChild(msg("Informe o início e o fim do intervalo.", "err"));
       return;
     }
-    if (!(ini < fim)) {
-      $("avisoHorarios").appendChild(msg("O início deve ser anterior ao fim.", "err"));
+    var hojeDia = agendaInicioDia(Date.now());
+    if (agendaInicioDia(ini) < hojeDia || agendaInicioDia(fim) < hojeDia) {
+      $("avisoHorarios").appendChild(msg("O período não pode começar no passado.", "err"));
       return;
     }
-    var g = novaCarga("horarios");
-    var conta = state.contaId;
-    btn.disabled = true;
-    var r = await api(FS_BASE + "/contas/" + conta + "/horarios?startTime=" + ini + "&endTime=" + fim);
-    btn.disabled = false;
-    if (!vigente(g)) return;
-    if (!r.ok) {
-      state.horarios = [];
-      state.buscouHorarios = false;
-      renderHorarios();
-      $("avisoHorarios").appendChild(msg(erroTexto(r), "err"));
+    if (!(ini <= fim)) {
+      $("avisoHorarios").appendChild(msg("O início deve ser anterior ou igual ao fim.", "err"));
       return;
     }
-    if (r.aviso) $("avisoHorarios").appendChild(msg("Aviso da Shopee: " + r.aviso, "warn"));
-    state.horarios = Array.isArray(r.dados) ? r.dados : [];
-    state.buscouHorarios = true;
-    renderHorarios();
+    var dias = Math.round((agendaInicioDia(fim) - agendaInicioDia(ini)) / 86400000) + 1;
+    if (dias > DIAS_AGENDA) {
+      $("avisoHorarios").appendChild(msg("O período pode abranger no máximo 7 dias.", "err"));
+      return;
+    }
+    carregarAgendaCriar({ custom: true, inicioMs: agendaInicioDia(ini), fimMs: agendaFimDia(fim) });
   }
 
-  function renderHorarios() {
-    var box = $("listaHorarios");
-    limpar(box);
-    if (!state.horarios.length) {
-      if (state.buscouHorarios) box.appendChild(el("p", "Nenhum horário disponível no intervalo.", "sfs-hint"));
-      return;
+  function atualizarAgendaCriar() {
+    if (!state.contaId || (state.agenda && state.agenda.carregando)) return;
+    if (state.agenda && state.agenda.custom && state.agenda.janela) {
+      carregarAgendaCriar({ custom: true, inicioMs: state.agenda.janela.inicioMs, fimMs: state.agenda.janela.fimMs });
+    } else {
+      carregarAgendaCriar();
     }
-    state.horarios.forEach(function (h) {
-      var b = btn("Criar oferta", "primary");
-      b.addEventListener("click", function () { criarOferta(h, b); });
-      box.appendChild(linhaHorario(h, b, []));
-    });
   }
 
   // Um horário liberado pela Shopee: período em destaque, timeslot como identificador.
@@ -1376,98 +1750,111 @@
 
   function abrirCriar() {
     if (!state.contaId) return;
+    invalidarAgenda();
+    var agoraMs = Date.now();
+    $("novoInicio").value = agendaInputData(agoraMs);
+    $("novoFim").value = agendaInputData(agendaAdicionarDias(agoraMs, DIAS_AGENDA - 1));
     abrirDrawer("cardCriar");
+    carregarAgendaCriar();
   }
   function fecharCriar() {
-    state.seq.horarios++;
+    invalidarAgenda();
     esconderDrawer("cardCriar");
   }
 
-  async function criarOferta(h, btn) {
+  async function criarOferta(h, botao, carga) {
     if (!state.contaId) return;
     var timeslotId = idNumero(h.timeslot_id);
     if (!timeslotId) {
       $("avisoHorarios").appendChild(msg("timeslot_id inválido para este horário.", "err"));
       return;
     }
-    var g = state.contaGen;
-    var conta = state.contaId;
-    var rotulo = "Conta: " + rotuloConta(conta) + ". ";
-    btn.disabled = true;
-    limpar($("avisoHorarios"));
-    var r = await api(FS_BASE + "/contas/" + conta + "/ofertas", {
-      method: "POST",
-      body: { timeslotId: timeslotId },
+    var agendaAtual = state.agenda;
+    if (!agendaAtual || !agendaAtual.completo || !carga
+      || carga !== agendaAtual.carga || carga.n !== state.seq.horarios || carga.c !== state.contaGen
+      || drawerAberto !== "cardCriar") {
+      $("avisoHorarios").appendChild(msg("A agenda mudou; atualize antes de criar.", "err"));
+      return;
+    }
+    if (agendaAtual.slotsConcluidos && agendaAtual.slotsConcluidos[String(timeslotId)]) {
+      // Oferta criada por um POST que terminou depois de fechar/reabrir: não
+      // repete a escrita; relê a agenda atual (mesmo período e mesma conta).
+      atualizarAgendaCriar();
+      return;
+    }
+    if (state.criandoOferta) {
+      $("avisoHorarios").appendChild(msg("Já existe uma criação em andamento; aguarde a resposta antes de tentar de novo.", "err"));
+      return;
+    }
+    var atual = null;
+    (agendaAtual.dias || []).forEach(function (d) {
+      d.slotsLivres.forEach(function (s) {
+        if (String(s.timeslot_id) === String(timeslotId)) atual = s;
+      });
     });
-    btn.disabled = false;
-    if (g !== state.contaGen) return;
+    if (!atual) {
+      $("avisoHorarios").appendChild(msg("Este horário não está mais disponível na busca atual.", "err"));
+      return;
+    }
+    // O drawer pode ficar aberto até o slot começar: revalida no clique.
+    if (!(Number(atual.start_time) * 1000 > Date.now())) {
+      agendaAtual.dias.forEach(function (d) {
+        d.slotsLivres = d.slotsLivres.filter(function (x) { return String(x.timeslot_id) !== String(timeslotId); });
+      });
+      renderAgendaCriar();
+      $("avisoHorarios").appendChild(msg("Este horário já começou; atualize a agenda antes de criar.", "err"));
+      return;
+    }
+    var token = {
+      n: carga.n, c: carga.c, conta: state.contaId,
+      timeslotId: timeslotId, agenda: agendaAtual, drawer: "cardCriar",
+    };
+    state.criandoOferta = token;
+    var conta = token.conta;
+    var rotulo = "Conta: " + rotuloConta(conta) + ". ";
+    botao.disabled = true;
+    limpar($("avisoHorarios"));
+    var r;
+    try {
+      r = await api(FS_BASE + "/contas/" + conta + "/ofertas", {
+        method: "POST",
+        body: { timeslotId: timeslotId },
+      });
+    } finally {
+      if (state.criandoOferta === token) state.criandoOferta = null;
+      if (botao && botao.isConnected) botao.disabled = false;
+    }
+    // Fechar/reabrir, trocar de conta ou atualizar a agenda invalida o retorno.
+    var corrente = state.contaGen === token.c
+      && state.seq.horarios === token.n
+      && state.agenda === token.agenda
+      && drawerAberto === token.drawer
+      && state.contaId === token.conta;
+    if (!corrente) {
+      // Sem ressuscitar feedback/detalhe antigo. Se a MESMA conta está com o
+      // drawer aberto, o slot criado fica inválido na busca atual; o clique
+      // nele apenas relê a agenda, nunca dispara outro POST.
+      if (r && r.ok && state.contaId === token.conta && state.contaGen === token.c
+        && drawerAberto === "cardCriar" && state.agenda) {
+        if (!state.agenda.slotsConcluidos) state.agenda.slotsConcluidos = {};
+        state.agenda.slotsConcluidos[String(token.timeslotId)] = true;
+        if (!state.agenda.carregando) renderAgendaCriar();
+      }
+      return;
+    }
     renderResultado($("avisoHorarios"), r, rotulo);
     if (!r.ok) return;
     var novoId = r.dados && idNumero(r.dados.flash_sale_id);
-    state.horarios = state.horarios.filter(function (x) { return String(x.timeslot_id) !== String(timeslotId); });
-    renderHorarios();
+    agendaAtual.dias.forEach(function (d) {
+      d.slotsLivres = d.slotsLivres.filter(function (x) { return String(x.timeslot_id) !== String(timeslotId); });
+    });
+    renderAgendaCriar();
     carregarJanela();
     await carregarOfertas(false);
-    if (novoId && state.contaId === conta) abrirDetalhe(novoId);
-  }
-
-  // ---------- Critérios (rota 5) ----------
-  async function carregarCriterios() {
-    if (!state.contaId || state.criteriosCarregados) return;
-    var g = novaCarga("criterios");
-    var conta = state.contaId;
-    limpar($("avisoCriterios"));
-    $("corpoCriterios").textContent = "Carregando…";
-    var r = await api(FS_BASE + "/contas/" + conta + "/criterios");
-    if (!vigente(g)) return;
-    if (!r.ok) {
-      limpar($("corpoCriterios"));
-      $("avisoCriterios").appendChild(msg(erroTexto(r), "err"));
-      return;
-    }
-    state.criteriosCarregados = true;
-    if (r.aviso) $("avisoCriterios").appendChild(msg("Aviso da Shopee: " + r.aviso, "warn"));
-    renderCriterios(r.dados || {});
-  }
-
-  function valorCriterio(campo, v) {
-    if (v === -1) return "sem limite";
-    if (v === -1.0) return "sem limite";
-    if (typeof v === "boolean") return v ? "Sim" : "Não";
-    if (campo === "min_discount_price" || campo === "max_discount_price") {
-      var n = Number(v);
-      return isFinite(n) ? (n / 100000).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(v);
-    }
-    if (typeof v === "number") return String(v);
-    return v == null || v === "" ? "—" : String(v);
-  }
-
-  function renderCriterios(dados) {
-    var corpo = $("corpoCriterios");
-    limpar(corpo);
-    var criterios = Array.isArray(dados.criteria) ? dados.criteria : [];
-    var pares = Array.isArray(dados.pair_ids) ? dados.pair_ids : [];
-    if (!criterios.length) { corpo.appendChild(el("p", "A Shopee não retornou critérios para esta loja.", "sfs-hint")); return; }
-    var grade = el("div", null, "sfs-criterios");
-    criterios.forEach(function (c) {
-      var box = el("div", null, "sfs-criterio");
-      var par = pares.filter(function (p) { return Number(p.criteria_id) === Number(c.criteria_id); })[0];
-      var cats = par && Array.isArray(par.category_list) ? par.category_list.map(function (cat) {
-        return Number(cat.category_id) === 0 ? "Todas as categorias" : (cat.name || "Categoria " + cat.category_id);
-      }) : [];
-      box.appendChild(el("h3", cats.length ? cats.join(", ") : "Critério " + (c.criteria_id == null ? "—" : c.criteria_id)));
-      var dl = el("dl", null, "sfs-dl");
-      Object.keys(CRITERIOS_ROTULOS).forEach(function (k) {
-        if (!(k in c)) return;
-        dl.appendChild(el("dt", CRITERIOS_ROTULOS[k]));
-        dl.appendChild(el("dd", valorCriterio(k, c[k]), "num"));
-      });
-      box.appendChild(dl);
-      corpo.appendChild(grade);
-      grade.appendChild(box);
-    });
-    if (Array.isArray(dados.overlap_block_category_ids) && dados.overlap_block_category_ids.length) {
-      corpo.appendChild(el("p", "Categorias bloqueadas por regulação: " + dados.overlap_block_category_ids.join(", "), "sfs-hint"));
+    if (novoId && state.contaId === conta && state.contaGen === token.c
+      && state.seq.horarios === token.n && state.agenda === token.agenda
+      && drawerAberto === token.drawer) {
+      abrirDetalhe(novoId);
     }
   }
 
@@ -1532,6 +1919,24 @@
   function marcarSujo() { configDaConta().sujo = true; }
   function versaoSnap(rec) { var v = rec && rec.base ? rec.base.snapshotVersao : null; return v == null ? "snapshot (versão não informada)" : "snapshot v" + v; }
   function dataIso(iso) { var d = iso ? new Date(iso) : null; return d && !isNaN(d.getTime()) ? fmtCurto(Math.floor(d.getTime() / 1000)) : "—"; }
+  // Previsão de agendamento é do servidor: formata no fuso configurado, nunca
+  // no fuso do navegador de quem está olhando.
+  function dataIsoNoFuso(iso, timeZone) {
+    var d = iso ? new Date(iso) : null;
+    if (!d || isNaN(d.getTime())) return null;
+    try {
+      var partes = new Intl.DateTimeFormat("pt-BR", {
+        timeZone: timeZone || "America/Sao_Paulo",
+        day: "2-digit", month: "2-digit", year: "numeric",
+        hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      }).formatToParts(d);
+      var p = {};
+      partes.forEach(function (x) { p[x.type] = x.value; });
+      return p.day + "/" + p.month + "/" + p.year + " " + p.hour + ":" + p.minute;
+    } catch (_) {
+      return null;
+    }
+  }
   function diaBr(s) { var m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(String(s || "")); return m ? m[3] + "/" + m[2] + "/" + m[1] : (s || "—"); }
 
   function configDaConta() {
@@ -1784,7 +2189,17 @@
     var t, tom;
     if (!rec.ativa) { t = "Recorrência salva (" + versaoSnap(rec) + ") e pausada: nenhuma oferta nova é criada. Ofertas já criadas continuam valendo."; tom = "info"; }
     else if (!w.habilitado) { t = "Recorrência ligada, mas a execução automática está desligada no servidor: nenhuma oferta é criada até ela ser habilitada."; tom = "warn"; }
-    else { t = "Recorrência ligada. Próxima execução: " + dataIso(w.proximaExecucaoEm) + " (" + (w.timezone || "") + ")."; tom = "ok"; }
+    else if (w.aguardandoTentativaHoje) { t = "Recorrência ligada. Aguardando tentativa de agendamento hoje, para um dia futuro."; tom = "ok"; }
+    else {
+      var prox = dataIsoNoFuso(w.proximaExecucaoEm, w.timezone);
+      if (prox) {
+        t = "Recorrência ligada. Próxima janela de agendamento: " + prox + " (" + (w.timezone || "") + ").";
+        tom = "ok";
+      } else {
+        t = "Recorrência ligada. Não foi possível exibir a próxima janela de agendamento no fuso configurado; confira o fuso do servidor.";
+        tom = "warn";
+      }
+    }
     if (cfg.sujo) { t += " Há alterações não salvas: a execução usa a configuração salva."; tom = "warn"; }
     return [t, tom];
   }
@@ -2174,15 +2589,15 @@
     var c = cartao("Resumo por dia", null, "recResumo");
     var dl = el("dl", null, "sfs-dl");
     var par = function (t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v)); };
+    var rec = sv.rec, w = rec && rec.worker || {};
     par("Oferta-base", cfg.baseId ? "ID " + cfg.baseId + (sim ? " · " + sim.anunciosTotal + " anúncios" : "") : "nenhuma");
-    par("Período", "1 oferta por dia, das 00:00 às 23:59");
+    par("Agendamento", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
+      : w.habilitado ? "a partir das " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "desligado no servidor");
+    par("Vigência da oferta", "1 oferta por dia, das 00:00 às 23:59");
     var vg = R.validarRegra(cfg.regra);
     var nExc = Object.keys(cfg.excecoes).length;
     par("Estoque", (vg.ok ? regraTexto({ modo: cfg.regra.modo, valor: vg.valor, herdada: true }) : "regra inválida") + (nExc ? " · " + nExc + " exceção(ões)" : ""));
-    var rec = sv.rec, w = rec && rec.worker || {};
     if (rec) par("Salva", versaoSnap(rec) + " da base " + rec.base.flashSaleId + " · " + dataIso(rec.base.snapshotCriadoEm));
-    par("Execução", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
-      : w.habilitado ? "automática às " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "automática desligada no servidor");
     if (rec && rec.ultimaExecucao) par("Última execução", diaBr(rec.ultimaExecucao.dia) + " · " + (rec.ultimaExecucao.statusLabel || rec.ultimaExecucao.status));
     c.body.appendChild(dl);
     if (sim && !sim.bloqueio) {
@@ -2517,6 +2932,7 @@
     $("btnCancelarAdd").addEventListener("click", fecharFormAdd);
 
     $("btnBuscarHorarios").addEventListener("click", function () { buscarHorarios($("btnBuscarHorarios")); });
+    $("btnAtualizarAgenda").addEventListener("click", atualizarAgendaCriar);
 
     $("btnDupFechar").addEventListener("click", fecharDuplicar);
     $("btnDupHorarios").addEventListener("click", function () { buscarHorariosDuplicar($("btnDupHorarios")); });
@@ -2524,7 +2940,7 @@
 
   function mostrarAba(aba) {
     state.aba = aba;
-    var paineis = { ofertas: "abaOfertas", recorrencia: "abaRecorrencia", criterios: "cardCriterios" };
+    var paineis = { ofertas: "abaOfertas", recorrencia: "abaRecorrencia" };
     Array.prototype.forEach.call(document.querySelectorAll("[data-aba]"), function (t) {
       var on = t.getAttribute("data-aba") === aba;
       t.classList.toggle("is-active", on);
@@ -2532,14 +2948,13 @@
       t.tabIndex = on ? 0 : -1;
     });
     Object.keys(paineis).forEach(function (k) { $(paineis[k]).hidden = k !== aba; });
-    if (aba === "criterios") carregarCriterios();
   }
 
   function iniciar() {
     var agora = new Date();
     var depois = new Date(agora.getTime() + 7 * 24 * 60 * 60 * 1000);
-    $("novoInicio").value = paraInputLocal(agora);
-    $("novoFim").value = paraInputLocal(depois);
+    $("novoInicio").value = agendaInputData(Date.now());
+    $("novoFim").value = agendaInputData(agendaAdicionarDias(Date.now(), DIAS_AGENDA - 1));
     $("dupInicio").value = paraInputLocal(agora);
     $("dupFim").value = paraInputLocal(depois);
     ligarEventos();
