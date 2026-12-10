@@ -7,7 +7,7 @@
  * um stub mínimo que só expõe window.VF.context e emite `vf:context` — exatamente a
  * interface que a tela consome; o Shell em si tem testes próprios.
  *
- * Prova: layout em abas no padrão do portal (Ofertas · Recorrência diária · Regras da Shopee),
+ * Prova: layout em abas no padrão do portal (Ofertas · Recorrência diária),
  * detalhe em drawer com miniatura do anúncio e um só preço promocional, nenhuma rolagem
  * horizontal (desktop e estreito),
  * recursos existentes preservados, "Configurar OR base" + "Usar como base", prévia real
@@ -485,20 +485,33 @@ async function run() {
 
     await check("padrão do portal: cabeçalho V2, abas e lista sem rolagem horizontal", async () => {
       assert.match(await $t(".vf-page-header__title"), /Ofertas relâmpago/);
-      const abas = await cdp.evaluate("Array.from(document.querySelectorAll('[role=tab]')).map(t=>t.textContent.replace(/\\s+/g,' ').trim())");
-      assert.strictEqual(abas.length, 3);
-      assert.match(abas[0], /^Ofertas/);
-      assert.match(abas[1], /^Recorrência diária/);
-      assert.match(abas[2], /Regras da Shopee/);
+      const abas = await cdp.evaluate("Array.from(document.querySelectorAll('[role=tab]')).map(t=>({texto:t.textContent.replace(/\\s+/g,' ').trim(), id:t.id, controls:t.getAttribute('aria-controls')}))");
+      assert.strictEqual(abas.length, 2);
+      assert.match(abas[0].texto, /^Ofertas/);
+      assert.match(abas[1].texto, /^Recorrência diária/);
+      assert.deepStrictEqual(abas.map((a) => a.id), ["tabOfertas", "tabRecorrencia"]);
+      for (const aba of abas) {
+        assert.ok(await cdp.evaluate(`Boolean(document.getElementById(${JSON.stringify(aba.controls)}))`), aba.id + " aponta para painel inexistente");
+      }
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#tabCriterios,#cardCriterios,#corpoCriterios,#avisoCriterios,[data-aba=criterios]').length"), 0, "aba/painel de Regras da Shopee não pode existir");
       assert.strictEqual(await cdp.evaluate("document.getElementById('abaRecorrencia').hidden"), true, "recorrência abre só pela aba");
+      await cdp.evaluate("document.getElementById('tabRecorrencia').focus(); document.getElementById('tabRecorrencia').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}))");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('tabOfertas').getAttribute('aria-selected')"), "true", "seta direita não voltou para Ofertas");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('abaOfertas').hidden"), false);
+      assert.strictEqual(await cdp.evaluate("document.activeElement === document.getElementById('tabOfertas')"), true, "foco não acompanhou a seta");
+      await cdp.evaluate("document.getElementById('tabOfertas').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}))");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('tabRecorrencia').getAttribute('aria-selected')"), "true", "seta esquerda não alternou para Recorrência");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('abaRecorrencia').hidden"), false);
+      assert.strictEqual(await cdp.evaluate("document.getElementById('abaOfertas').hidden"), true);
+      await cdp.evaluate("document.getElementById('tabOfertas').click()");
       assert.strictEqual(await cdp.evaluate("document.querySelectorAll('style').length"), 0, "estilo vem da folha da página, não de <style> embutido");
       assert.ok(await cdp.evaluate("document.getElementById('cardOfertas').scrollWidth <= document.getElementById('cardOfertas').clientWidth + 1"), "a lista de ofertas não pode rolar na horizontal");
       assert.ok(await cdp.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1"), "a página não pode rolar na horizontal");
       assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"900\"]').textContent"), /00:00–23:59/);
     });
 
-    await check("recursos existentes preservados (filtro, detalhe, criar, critérios, ações)", async () => {
-      for (const id of ["filtroType", "cardDetalhe", "btnBuscarHorarios", "cardCriterios", "btnOfertasAnterior", "btnOfertasProxima", "btnNovaOferta"]) {
+    await check("recursos existentes preservados (filtro, detalhe, criar, agenda, ações)", async () => {
+      for (const id of ["filtroType", "cardDetalhe", "btnBuscarHorarios", "btnAtualizarAgenda", "btnOfertasAnterior", "btnOfertasProxima", "btnNovaOferta"]) {
         assert.ok(await cdp.evaluate(`Boolean(document.getElementById('${id}'))`), id + " sumiu");
       }
       const acoes = await cdp.evaluate("Array.from(document.querySelectorAll('#corpoOfertas tr[data-fs=\"900\"] button')).map(b=>b.textContent.trim())");
@@ -564,6 +577,7 @@ async function run() {
       assert.match(await $t("#recMotivos"), /Revalidar desconto · 1/);
       assert.match(await $t("#recMotivos"), /Saldo 0 · 1/);
       assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"901\"]').textContent"), /Oferta-base/);
+      assert.ok(CHAMADAS.includes("GET /shopee/live/flash-sale/contas/48/criterios"), "consulta de critérios usada pela recorrência sumiu");
     });
 
     await check("status real da janela: aguarda tentativa hoje e mostra a próxima abertura no fuso do servidor", async () => {

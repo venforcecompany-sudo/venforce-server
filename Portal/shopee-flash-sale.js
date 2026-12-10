@@ -18,7 +18,7 @@
   var state = {
     contaGen: 0,
     aba: "ofertas",
-    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, criterios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
+    seq: { contas: 0, ofertas: 0, detalhe: 0, itens: 0, horarios: 0, janela: 0, base: 0, dup: 0, dupHorarios: 0, recServ: 0, recAcao: 0, recPrevia: 0, recHist: 0 },
     contas: [],
     contaId: null,
     ofertas: { lista: [], total: 0, offset: 0, limit: 20, type: 0 },
@@ -27,7 +27,6 @@
     buscouHorarios: false,
     agenda: null,
     criandoOferta: null,
-    criteriosCarregados: false,
     // Recorrência (V1). porConta = rascunho por conta (o que está nos campos); servidor =
     // configuração salva, prévia e histórico da API de recorrência (RECORRENCIA-CONTRATO.md).
     rec: {
@@ -44,21 +43,6 @@
   var TIPO_OFERTA = { 1: "Próxima", 2: "Em andamento", 3: "Encerrada" };
   var STATUS_ITEM = { 0: "Desabilitado", 1: "Habilitado", 2: "Excluído", 4: "Rejeitado pelo sistema", 5: "Rejeitado manualmente" };
   var TEXTO_PRECO_ESTOQUE = "Para mudar preço/estoque, desabilite e salve; depois reabilite com o novo valor.";
-  var CRITERIOS_ROTULOS = {
-    min_product_rating: "Avaliação mínima do produto",
-    min_likes: "Curtidas mínimas",
-    must_not_pre_order: "Não pode ser pré-venda",
-    min_order_total: "Pedidos mínimos nos últimos 30 dias",
-    max_days_to_ship: "Máximo de dias para envio",
-    min_repetition_day: "Repetição: não repetir nos últimos N dias",
-    min_promo_stock: "Estoque promocional mínimo",
-    max_promo_stock: "Estoque promocional máximo",
-    min_discount: "Desconto mínimo (%)",
-    max_discount: "Desconto máximo (%)",
-    min_discount_price: "Preço mínimo com desconto",
-    max_discount_price: "Preço máximo com desconto",
-    need_lowest_price: "Preço precisa ser o menor dos últimos 7 dias",
-  };
 
   function el(tag, text, cls) {
     var e = document.createElement(tag);
@@ -420,9 +404,6 @@
     limpar($("listaHorarios"));
     limpar($("avisoHorarios"));
     limpar($("avisoOfertas"));
-    state.criteriosCarregados = false;
-    limpar($("corpoCriterios"));
-    limpar($("avisoCriterios"));
     state.ofertas.offset = 0;
     fecharDuplicar();
     reiniciarRecorrencia();
@@ -431,7 +412,6 @@
       state.ofertas.total = 0;
       renderOfertas();
       carregarOfertas(true);
-      if (state.aba === "criterios") carregarCriterios();
       carregarJanela();
       var cfg = configDaConta();
       if (cfg.baseId) carregarBase(cfg.baseId);
@@ -1878,66 +1858,6 @@
     }
   }
 
-  // ---------- Critérios (rota 5) ----------
-  async function carregarCriterios() {
-    if (!state.contaId || state.criteriosCarregados) return;
-    var g = novaCarga("criterios");
-    var conta = state.contaId;
-    limpar($("avisoCriterios"));
-    $("corpoCriterios").textContent = "Carregando…";
-    var r = await api(FS_BASE + "/contas/" + conta + "/criterios");
-    if (!vigente(g)) return;
-    if (!r.ok) {
-      limpar($("corpoCriterios"));
-      $("avisoCriterios").appendChild(msg(erroTexto(r), "err"));
-      return;
-    }
-    state.criteriosCarregados = true;
-    if (r.aviso) $("avisoCriterios").appendChild(msg("Aviso da Shopee: " + r.aviso, "warn"));
-    renderCriterios(r.dados || {});
-  }
-
-  function valorCriterio(campo, v) {
-    if (v === -1) return "sem limite";
-    if (v === -1.0) return "sem limite";
-    if (typeof v === "boolean") return v ? "Sim" : "Não";
-    if (campo === "min_discount_price" || campo === "max_discount_price") {
-      var n = Number(v);
-      return isFinite(n) ? (n / 100000).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : String(v);
-    }
-    if (typeof v === "number") return String(v);
-    return v == null || v === "" ? "—" : String(v);
-  }
-
-  function renderCriterios(dados) {
-    var corpo = $("corpoCriterios");
-    limpar(corpo);
-    var criterios = Array.isArray(dados.criteria) ? dados.criteria : [];
-    var pares = Array.isArray(dados.pair_ids) ? dados.pair_ids : [];
-    if (!criterios.length) { corpo.appendChild(el("p", "A Shopee não retornou critérios para esta loja.", "sfs-hint")); return; }
-    var grade = el("div", null, "sfs-criterios");
-    criterios.forEach(function (c) {
-      var box = el("div", null, "sfs-criterio");
-      var par = pares.filter(function (p) { return Number(p.criteria_id) === Number(c.criteria_id); })[0];
-      var cats = par && Array.isArray(par.category_list) ? par.category_list.map(function (cat) {
-        return Number(cat.category_id) === 0 ? "Todas as categorias" : (cat.name || "Categoria " + cat.category_id);
-      }) : [];
-      box.appendChild(el("h3", cats.length ? cats.join(", ") : "Critério " + (c.criteria_id == null ? "—" : c.criteria_id)));
-      var dl = el("dl", null, "sfs-dl");
-      Object.keys(CRITERIOS_ROTULOS).forEach(function (k) {
-        if (!(k in c)) return;
-        dl.appendChild(el("dt", CRITERIOS_ROTULOS[k]));
-        dl.appendChild(el("dd", valorCriterio(k, c[k]), "num"));
-      });
-      box.appendChild(dl);
-      corpo.appendChild(grade);
-      grade.appendChild(box);
-    });
-    if (Array.isArray(dados.overlap_block_category_ids) && dados.overlap_block_category_ids.length) {
-      corpo.appendChild(el("p", "Categorias bloqueadas por regulação: " + dados.overlap_block_category_ids.join(", "), "sfs-hint"));
-    }
-  }
-
   // ---------- Recorrência diária (V1 · painel integrado) ----------
   // A prévia local lê oferta-base, saldo, preços, critérios e janelas nas rotas existentes
   // (3, 1, 4, 5). Salvar, ligar/pausar, a prévia do servidor e o histórico usam a API de
@@ -3020,7 +2940,7 @@
 
   function mostrarAba(aba) {
     state.aba = aba;
-    var paineis = { ofertas: "abaOfertas", recorrencia: "abaRecorrencia", criterios: "cardCriterios" };
+    var paineis = { ofertas: "abaOfertas", recorrencia: "abaRecorrencia" };
     Array.prototype.forEach.call(document.querySelectorAll("[data-aba]"), function (t) {
       var on = t.getAttribute("data-aba") === aba;
       t.classList.toggle("is-active", on);
@@ -3028,7 +2948,6 @@
       t.tabIndex = on ? 0 : -1;
     });
     Object.keys(paineis).forEach(function (k) { $(paineis[k]).hidden = k !== aba; });
-    if (aba === "criterios") carregarCriterios();
   }
 
   function iniciar() {
