@@ -403,6 +403,23 @@ async function ensureShopeeFlashSaleRecorrenciaSchema(db = pool) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
+// Shopee LIVE — autorização unificada (link único por Conta que orquestra os
+// grants individuais). Duas tabelas novas, sem token Shopee. Garantida na
+// primeira utilização (não entra no boot).
+const SHOPEE_AUTORIZACAO_JORNADAS_MIGRATION = "20261210_shopee_autorizacao_jornadas.sql";
+const SHOPEE_AUTORIZACAO_JORNADAS_LOCK_KEY = "vf:schema:shopee_autorizacao_jornadas";
+const shopeeAutorizacaoJornadasEmCurso = new WeakMap();
+
+function shopeeAutorizacaoJornadasDdl() {
+  return fs.readFileSync(path.join(migrationsDir, SHOPEE_AUTORIZACAO_JORNADAS_MIGRATION), "utf8");
+}
+
+async function ensureShopeeAutorizacaoJornadasSchema(db = pool) {
+  return singleFlight(shopeeAutorizacaoJornadasEmCurso, db, (chave) =>
+    aplicarMigrationSerializada(chave, shopeeAutorizacaoJornadasDdl(), SHOPEE_AUTORIZACAO_JORNADAS_LOCK_KEY));
+}
+
+// ───────────────────────────────────────────────────────────────────────────
 // BLOCO 18 — GOVERNANÇA DE MIGRATIONS (inventário legível por máquina)
 // ───────────────────────────────────────────────────────────────────────────
 // `auto: true`  → aplicada por um `ensure*` no boot (idempotente, aditiva).
@@ -668,6 +685,24 @@ const MIGRATIONS_INVENTARIO = [
       "shopee_flash_sale_recorrencia_snapshots, shopee_flash_sale_recorrencias " +
       "(nenhuma tabela existente é alterada)",
   },
+  {
+    arquivo: SHOPEE_AUTORIZACAO_JORNADAS_MIGRATION,
+    descricao:
+      "cria shopee_autorizacao_jornadas e shopee_autorizacao_jornada_states — link único " +
+      "de autorização Shopee por Conta (só hash do token/state, sem token Shopee), uma " +
+      "jornada ativa por Conta e um state em aberto por jornada+app",
+    tipo: "estrutural-aditiva",
+    auto: true,
+    runner: "schemaEnsure.ensureShopeeAutorizacaoJornadasSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito:
+      "nenhum (FK para cliente_contas guardada por to_regclass). Aplicada na primeira " +
+      "utilização da autorização unificada, serializada por pg_advisory_xact_lock",
+    rollback:
+      "DROP TABLE shopee_autorizacao_jornada_states, shopee_autorizacao_jornadas " +
+      "(nenhuma tabela existente é alterada; grants intocados)",
+  },
 ];
 
 // Arquivos que QUALQUER runner automático tem permissão de aplicar. Usado por
@@ -698,6 +733,9 @@ module.exports = {
   FINANCEIRO_ADS_CACHE_LOCK_KEY,
   ensureShopeeGrantsSchema,
   shopeeGrantsDdl,
+  ensureShopeeAutorizacaoJornadasSchema,
+  shopeeAutorizacaoJornadasDdl,
+  SHOPEE_AUTORIZACAO_JORNADAS_MIGRATION,
   SHOPEE_GRANTS_MIGRATION,
   SHOPEE_GRANTS_REFRESH_MIGRATION,
   SHOPEE_GRANTS_LOCK_KEY,

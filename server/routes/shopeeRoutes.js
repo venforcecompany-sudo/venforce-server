@@ -10,6 +10,7 @@ const {
   contasLiveController,
   refreshLiveController,
 } = require("../controllers/shopeeController");
+const jornada = require("../controllers/shopeeJornadaController");
 
 const router = express.Router();
 
@@ -25,5 +26,16 @@ router.get("/live/status", authMiddleware, requireAdmin, statusLiveController);
 router.get("/live/contas", authMiddleware, requireAdmin, contasLiveController);
 router.post("/live/links", authMiddleware, requireAdmin, gerarLinksLiveController);
 router.post("/live/refresh", authMiddleware, requireAdmin, refreshLiveController);
+// Autorização unificada (link único por Conta para marketing + erp + produto).
+// Admin: gerar/consultar/revogar. O link só aparece na resposta da geração.
+router.get("/live/jornadas", authMiddleware, requireAdmin, jornada.resumoAdminController);
+router.get("/live/jornada", authMiddleware, requireAdmin, jornada.statusAdminController);
+router.post("/live/jornada", authMiddleware, requireAdmin, jornada.gerarAdminController);
+router.post("/live/jornada/revogar", authMiddleware, requireAdmin, jornada.revogarAdminController);
+// Público (lojista, sem login): token no #fragmento do link; rate limit e
+// headers de segurança no controller.
+router.get("/conectar", jornada.paginaPublicaController);
+router.post("/conectar/estado", jornada.estadoPublicoController);
+router.post("/conectar/continuar", jornada.continuarPublicoController);
 
 module.exports = router;
