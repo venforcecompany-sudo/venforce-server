@@ -5674,3 +5674,581 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   [data-theme="dark"] .am-reb-abrir:not(:disabled) { color: var(--vf-bg); }
   [data-theme="dark"] .am-reb-abrir:not(:disabled) .am-reb-abrir__sub { color: inherit; }
 }
+
+/* ============================================================
+ * TABELA NO ESTILO DO LUCRATTO 360 (10/12/2026)
+ *
+ * A lista de anúncios passa a ler como uma tabela de verdade, no molde
+ * da página de Anúncios do Lucratto: UM card com título + contagem,
+ * busca e ordenação no topo; as ações numa faixa de botões contornados
+ * logo abaixo; a tabela com cabeçalho cinza, divisórias entre as colunas
+ * e linhas de altura parecida; o rodapé "Mostrando 1–N de T anúncios".
+ * Cores, raios e fontes continuam os tokens da Fundação V2 (roxo do
+ * VenForce, modo escuro incluído) — muda o desenho, não a paleta.
+ *
+ * Fica no FIM do arquivo de propósito: sobrescreve por ordem as regras
+ * antigas da barra (botões de 56px), do cabeçalho em caixa alta e do
+ * medidor semicircular, sem precisar subir especificidade.
+ * ============================================================ */
+
+/* ---------- Card ---------- */
+.vf-page-anuncios-meli .am-tabela-card {
+  gap: 0;
+  background: var(--vf-surface);
+  border: 1px solid var(--vf-border);
+  border-radius: var(--vf-radius-lg);
+  box-shadow: var(--vf-shadow-xs);
+}
+
+/* Topo do card: título à esquerda, busca + ordenação à direita; a faixa
+   de ações ocupa a linha de baixo inteira, separada por um filete. */
+.vf-page-anuncios-meli .am-tabela-card > .am-filtros {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+}
+
+.vf-page-anuncios-meli .am-tabela-card__titulo {
+  display: flex;
+  align-items: center;
+  gap: var(--vf-sp-2);
+  margin: 0;
+  padding: var(--vf-sp-4) var(--vf-sp-5);
+  font-family: var(--vf-font-display);
+  font-size: var(--vf-fs-lg);
+  font-weight: var(--vf-fw-semibold);
+  line-height: var(--vf-lh-tight);
+  color: var(--vf-text);
+  white-space: nowrap;
+}
+
+.vf-page-anuncios-meli .am-tabela-card__contagem {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  font-family: var(--vf-font-mono);
+  font-size: var(--vf-fs-2xs);
+  font-weight: var(--vf-fw-medium);
+  color: var(--vf-text-secondary);
+  background: var(--vf-surface-2);
+  border: 1px solid var(--vf-border);
+  border-radius: var(--vf-radius-sm);
+}
+
+.vf-page-anuncios-meli .am-tabela-card__contagem[hidden] {
+  display: none;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__filters {
+  justify-self: end;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--vf-sp-2);
+  padding: var(--vf-sp-3) var(--vf-sp-5);
+}
+
+/* Busca sem rótulo visível (o placeholder diz o que buscar); o <label>
+   continua para o leitor de tela. */
+.vf-page-anuncios-meli .am-tabela-card .am-filtro-busca {
+  flex: 0 1 320px;
+  width: 320px;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtro-busca .vf-field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* "Ordenar por" na mesma linha do combo, como um rótulo de botão. */
+.vf-page-anuncios-meli .am-tabela-card .am-filtro-ordenacao {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--vf-sp-2);
+  min-width: 0;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtro-ordenacao .vf-field__label {
+  margin: 0;
+  font-size: var(--vf-fs-xs);
+  font-weight: var(--vf-fw-medium);
+  color: var(--vf-text-muted);
+  white-space: nowrap;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-ordenacao-combo {
+  min-width: 200px;
+}
+
+/* ---------- Faixa de ações: botões contornados, colados em grupo ---------- */
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0;
+  padding: var(--vf-sp-3) var(--vf-sp-5);
+  border-top: 1px solid var(--vf-border);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions > #am-filtros-ativos {
+  margin-right: auto;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions > .am-custos-acoes-slot,
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions > .am-reb-abrir {
+  align-self: auto;
+  flex: none;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .am-custos-acoes {
+  flex: none;
+}
+
+/* Os três botões (Editar custos + seta, Radar, Transferir) viram um grupo:
+   mesma altura de controle, filete de 1px entre eles, só as pontas do
+   grupo arredondadas. Cada um mantém a cor no ÍCONE (roxo, verde, azul)
+   para continuar reconhecível. */
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split {
+  flex: none;
+  min-height: 0;
+  height: var(--vf-control-h);
+  background: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main,
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vf-sp-2);
+  min-height: 0;
+  height: var(--vf-control-h);
+  padding: 0 14px;
+  margin-left: -1px;
+  font-family: var(--vf-font-body);
+  font-size: var(--vf-fs-sm);
+  font-weight: var(--vf-fw-medium);
+  color: var(--vf-text);
+  white-space: nowrap;
+  background: var(--vf-surface);
+  border: 1px solid var(--vf-border);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main {
+  margin-left: 0;
+  border-radius: var(--vf-radius-sm) 0 0 var(--vf-radius-sm);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta {
+  width: auto;
+  padding: 0 10px;
+  color: var(--vf-text-muted);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions > .am-reb-abrir:last-child {
+  border-radius: 0 var(--vf-radius-sm) var(--vf-radius-sm) 0;
+}
+
+/* Sem o split (conta sem Base ou modo de edição), o Radar abre o grupo. */
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions > .am-custos-acoes-slot:empty + .am-reb-abrir {
+  margin-left: 0;
+  border-radius: var(--vf-radius-sm) 0 0 var(--vf-radius-sm);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main:hover:not(:disabled),
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta:hover:not(:disabled),
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta[aria-expanded="true"],
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir:hover:not(:disabled) {
+  position: relative;
+  z-index: 1;
+  color: var(--vf-text);
+  background: var(--vf-surface-hover);
+  border-color: var(--vf-border-hover);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main:focus-visible,
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta:focus-visible,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir:focus-visible {
+  position: relative;
+  z-index: 2;
+}
+
+/* Ícone sem o círculo de fundo, na cor de cada ação. */
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__ico,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__ico,
+.vf-page-anuncios-meli .am-tabela-card .am-transf-abrir .am-reb-abrir__ico {
+  width: auto;
+  height: auto;
+  background: none;
+  border-radius: 0;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__ico { color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__ico { color: var(--vf-success); }
+.vf-page-anuncios-meli .am-tabela-card .am-transf-abrir .am-reb-abrir__ico { color: var(--vf-info); }
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__ico svg,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__ico svg {
+  width: 16px;
+  height: 16px;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__txt,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__txt {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--vf-sp-2);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__titulo,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__titulo,
+.vf-page-anuncios-meli .am-tabela-card .am-transf-abrir .am-reb-abrir__titulo {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: 1;
+}
+
+/* Subtítulos e setas "→" eram do botão grande; no grupo compacto saem. */
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__sub,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir__seta {
+  display: none;
+}
+
+/* "N sem custo nesta página" → contador ao lado de "Editar custos". */
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__sub {
+  display: inline-flex;
+  color: inherit;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__contador {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: var(--vf-fs-2xs);
+  font-weight: var(--vf-fw-semibold);
+  font-variant-numeric: tabular-nums;
+  color: var(--vf-warning-strong);
+  background: var(--vf-warning-bg);
+  border-radius: var(--vf-radius-pill);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main:disabled,
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__seta:disabled,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir:disabled {
+  color: var(--vf-text-disabled);
+  background: var(--vf-surface);
+  cursor: not-allowed;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-custos-split__main:disabled .am-custos-split__ico,
+.vf-page-anuncios-meli .am-tabela-card .am-reb-abrir:disabled .am-reb-abrir__ico {
+  color: inherit;
+}
+
+/* O modo escuro pinta o texto dos botões cheios de tinta escura (ver o
+   bloco "Semantic button fills" acima); contornados, voltam ao texto. */
+.vf-page-anuncios-meli .am-tabela-card .am-filtros .am-reb-abrir:not(:disabled) {
+  color: var(--vf-text);
+}
+
+/* Menu "Importar base de custo": ancorado no botão, mas com largura de
+   menu (o botão compacto ficou estreito demais para as descrições). */
+.vf-page-anuncios-meli .am-tabela-card .am-custos-menu {
+  right: auto;
+  width: max(100%, 320px);
+}
+
+/* ---------- Avisos entre a faixa de ações e a tabela ---------- */
+.vf-page-anuncios-meli .am-tabela-card > #am-ordenacao-aviso,
+.vf-page-anuncios-meli .am-tabela-card > .am-custos-barra {
+  margin: var(--vf-sp-3) var(--vf-sp-3) 0;
+}
+
+/* A tabela ocupa a largura inteira do card (sem recuo lateral: cada pixel
+   conta para as 11 colunas caberem em 1440px), separada da faixa de ações
+   por um respiro; o rodapé da paginação fecha o card. */
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container {
+  padding: var(--vf-sp-3) 0 0;
+}
+
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-empty,
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-loading-state,
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-alert {
+  margin-inline: var(--vf-sp-3);
+}
+
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-empty,
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-loading-state,
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container > .vf-alert {
+  margin-bottom: var(--vf-sp-3);
+}
+
+/* ---------- Tabela ---------- */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem {
+  --am-pad-x: var(--vf-sp-3);
+  /* 16px entre colunas: a divisória passa no meio (8px de cada lado).
+     As larguras mínimas foram reapertadas para a soma (--am-min-w) não
+     passar da tabela antiga: em 1440px a lista continua cabendo inteira,
+     sem rolagem horizontal. */
+  --am-gap: 16px;
+  --am-c-thumb: 40px;
+  --am-c-anuncio: 120px;
+  --am-c-status: 72px; /* etiqueta contornada: "Pausado" sem quebrar */
+  --am-c-preco: 112px;
+  --am-c-margem: 120px;
+  --am-c-metricas: 124px; /* visitas · vendas · conversão numa linha */
+  --am-c-score: 56px; /* barra de 28px + número */
+  --am-score-respiro: 0px;
+  --am-anuncio-respiro: 0px;
+  --am-c-acao: 28px;
+  --am-divisoria: var(--vf-border);
+  border-right: 0;
+  border-left: 0;
+  border-radius: 0;
+}
+
+/* Sobra de largura repartida com mais peso para Anúncio e Métricas: são
+   as duas colunas que quebram linha quando apertam (título cortado,
+   métricas em duas linhas); Preço e Faturamento já cabiam com folga. */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem > * {
+  --am-cols:
+    var(--am-c-thumb)
+    minmax(var(--am-c-anuncio), 3fr)
+    minmax(var(--am-c-status), 0.6fr)
+    minmax(var(--am-c-preco), 0.8fr)
+    minmax(var(--am-c-estoque), 0.5fr)
+    minmax(var(--am-c-vendidos), 0.5fr)
+    minmax(var(--am-c-fat), 0.9fr)
+    minmax(var(--am-c-metricas), 1.3fr)
+    minmax(var(--am-c-margem), 0.9fr)
+    minmax(var(--am-c-score), 0.5fr)
+    var(--am-c-acao);
+}
+
+/* Divisórias verticais: uma por coluna a partir de Status (a miniatura e
+   o título formam UMA célula "Anúncio", como no Lucratto). Desenhadas com
+   border-image na borda esquerda da célula, deslocadas para o meio do
+   vão e esticadas além da altura da célula; o overflow: clip da linha
+   corta o excesso, então o filete sempre vai de ponta a ponta da linha,
+   qualquer que seja a altura do conteúdo. As células dessas colunas são
+   alinhadas ao INÍCIO da coluna (nunca centro/fim): é isso que põe a
+   borda esquerda delas exatamente no começo da coluna. */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head,
+.vf-page-anuncios-meli .am-tabela-card .am-row,
+.vf-page-anuncios-meli .am-tabela-card .am-mlb {
+  overflow: clip;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head > :nth-child(n+3),
+.vf-page-anuncios-meli .am-tabela-card .am-row > :nth-child(n+3),
+.vf-page-anuncios-meli .am-tabela-card .am-mlb > :nth-child(n+3) {
+  border-image: linear-gradient(var(--am-divisoria), var(--am-divisoria))
+    0 0 0 1 / 0 0 0 1px / 400px 0 400px calc(var(--am-gap) / 2);
+}
+
+/* Cabeçalho: fundo cinza, rótulos em caixa normal, peso médio. */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head {
+  padding-top: var(--vf-sp-3);
+  padding-bottom: var(--vf-sp-3);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head span,
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head .am-listagem__head-rotulo {
+  font-size: var(--vf-fs-xs);
+  font-weight: var(--vf-fw-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--vf-text-secondary);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head .am-listagem__head-periodo {
+  font-weight: var(--vf-fw-regular);
+  color: var(--vf-text-muted);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-listagem__head > span:nth-child(10),
+.vf-page-anuncios-meli .am-tabela-card .am-listagem .am-gauge {
+  justify-self: start;
+  margin-left: 0;
+}
+
+/* Linhas: respiro vertical uniforme, filete entre elas. */
+.vf-page-anuncios-meli .am-tabela-card .am-row {
+  padding-top: var(--vf-sp-3);
+  padding-bottom: var(--vf-sp-3);
+  min-height: 68px;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-mlb {
+  padding-top: var(--vf-sp-2);
+  padding-bottom: var(--vf-sp-2);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-row__thumb {
+  border-radius: var(--vf-radius-sm);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-row__titulo {
+  font-family: var(--vf-font-body);
+  font-size: var(--vf-fs-sm);
+  font-weight: var(--vf-fw-medium);
+}
+
+/* Status como etiqueta contornada (bolinha colorida + texto), à esquerda
+   da coluna. */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem .vf-status {
+  justify-self: start;
+  height: 22px;
+  padding: 0 8px;
+  font-size: var(--vf-fs-2xs);
+  color: var(--vf-text);
+  background: var(--vf-surface);
+  border-image: none;
+  border: 1px solid var(--vf-border);
+  border-radius: var(--vf-radius-sm);
+}
+
+/* A etiqueta tem borda própria, então a divisória dela não pode vir do
+   border-image (ele substitui a borda): vem do ::after (o ::before é a
+   bolinha), no mesmo lugar e esticado do mesmo jeito. */
+.vf-page-anuncios-meli .am-tabela-card .am-row > .vf-status:nth-child(3),
+.vf-page-anuncios-meli .am-tabela-card .am-mlb > .vf-status:nth-child(3) {
+  position: relative;
+  overflow: visible;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-row > .vf-status:nth-child(3)::after,
+.vf-page-anuncios-meli .am-tabela-card .am-mlb > .vf-status:nth-child(3)::after {
+  content: "";
+  position: absolute;
+  top: -400px;
+  bottom: -400px;
+  left: calc(var(--am-gap) / -2 - 1px);
+  width: 1px;
+  background: var(--am-divisoria);
+  pointer-events: none;
+}
+
+/* Métricas dos últimos 7 dias numa linha: visitas · vendas · conversão
+   (só descem para a segunda linha se um número grande não couber). */
+.vf-page-anuncios-meli .am-tabela-card .am-metricas7d-trigger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  width: auto;
+  padding: 4px 0;
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-metricas7d-trigger .am-metricas7d__linha {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Score: trilho fino + número, alinhado à esquerda da coluna. */
+.vf-page-anuncios-meli .am-tabela-card .am-gauge {
+  flex-direction: row;
+  align-items: center;
+}
+
+.vf-page-anuncios-meli .am-gauge__wrap:has(.am-gauge__trilho),
+.vf-page-anuncios-meli .am-gauge__wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: auto;
+}
+
+.vf-page-anuncios-meli .am-gauge__trilho {
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 4px;
+  overflow: hidden;
+  background: var(--vf-bg-2);
+  border-radius: var(--vf-radius-pill);
+}
+
+.vf-page-anuncios-meli .am-gauge__barra {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--vf-neutral);
+}
+
+.vf-page-anuncios-meli .am-gauge__barra.is-success { background: var(--vf-success); }
+.vf-page-anuncios-meli .am-gauge__barra.is-warning { background: var(--vf-warning); }
+.vf-page-anuncios-meli .am-gauge__barra.is-danger  { background: var(--vf-danger); }
+
+.vf-page-anuncios-meli .am-gauge__value {
+  position: static;
+  font-family: var(--vf-font-body);
+  font-size: var(--vf-fs-xs);
+  font-weight: var(--vf-fw-semibold);
+  text-align: left;
+  color: var(--vf-text-muted);
+}
+
+/* ---------- Rodapé: "Mostrando 1–24 de 80 anúncios" + páginas ---------- */
+.vf-page-anuncios-meli .am-tabela-card .am-paginacao {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vf-sp-3);
+  margin: 0;
+  padding: var(--vf-sp-3) var(--vf-sp-5);
+}
+
+.vf-page-anuncios-meli .am-tabela-card .am-paginacao .vf-pagination__info {
+  font-size: var(--vf-fs-xs);
+  color: var(--vf-text-secondary);
+}
+
+/* Telas estreitas: topo do card empilha (título, busca, ordenação). */
+@media (max-width: 900px) {
+  .vf-page-anuncios-meli .am-tabela-card > .am-filtros {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .vf-page-anuncios-meli .am-tabela-card .am-tabela-card__titulo {
+    padding-bottom: 0;
+  }
+
+  .vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__filters {
+    justify-self: stretch;
+    flex-wrap: wrap;
+  }
+
+  .vf-page-anuncios-meli .am-tabela-card .am-filtro-busca {
+    flex: 1 1 100%;
+    width: auto;
+  }
+
+  .vf-page-anuncios-meli .am-tabela-card .am-filtros .vf-toolbar__actions {
+    justify-content: flex-start;
+  }
+}

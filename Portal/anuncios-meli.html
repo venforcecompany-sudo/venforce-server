@@ -18,7 +18,7 @@
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="css/vf-tokens-v2.css" />
   <link rel="stylesheet" href="css/vf-components-v2.css" />
-  <link rel="stylesheet" href="css/pages/anuncios-meli-v2.css?v=20261130-1" />
+  <link rel="stylesheet" href="css/pages/anuncios-meli-v2.css?v=20261210-1" />
   <link rel="stylesheet" href="css/vf-shell.css">
 </head>
 <body class="vf-page vf-page-anuncios-meli" data-vf-scope="account" data-vf-module="anuncios">
@@ -46,20 +46,19 @@
             <div class="am-hud-top" id="am-hud-top" aria-live="polite"></div>
             <div class="vf-metric-row am-resumo" id="am-resumo" aria-label="Resumo dos anúncios"></div>
 
-            <section class="vf-section am-catalogo-section" aria-labelledby="am-catalogo-titulo">
-              <div class="vf-section__header">
-                <div>
-                  <h2 class="vf-section__title" id="am-catalogo-titulo">Catálogo de anúncios</h2>
-                  <p class="vf-section__description">Busque por título, MLB ou SKU. Clique num indicador acima para filtrar por status ou qualidade.</p>
-                </div>
-              </div>
-
+            <!-- Tabela no estilo do Lucratto 360: UM card com título + contagem,
+                 busca e ordenação no topo, as ações numa faixa logo abaixo,
+                 a tabela e o rodapé com a paginação. -->
+            <section class="vf-section am-catalogo-section am-tabela-card" aria-labelledby="am-catalogo-titulo">
               <div class="vf-toolbar am-filtros">
+                <h2 class="am-tabela-card__titulo" id="am-catalogo-titulo"
+                    title="Busque por título, MLB ou SKU. Clique num indicador acima para filtrar por status ou qualidade.">Anúncios
+                  <span class="am-tabela-card__contagem" id="am-catalogo-contagem" hidden></span></h2>
                 <div class="vf-toolbar__filters">
                   <div class="vf-field am-filtro-busca">
                     <label class="vf-field__label" for="am-busca">Buscar anúncios</label>
                     <input type="search" id="am-busca" class="vf-input vf-search"
-                           placeholder="Título, MLB ou SKU" autocomplete="off" />
+                           placeholder="Buscar anúncio, MLB ou SKU" autocomplete="off" />
                   </div>
                   <div class="vf-field am-filtro-ordenacao">
                     <label class="vf-field__label" id="am-ordenacao-label">Ordenar por</label>
@@ -111,7 +110,7 @@
                           <span class="am-custos-split__ico" aria-hidden="true">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
                           </span>
-                          <span class="am-custos-split__txt"><span class="am-custos-split__titulo">Editar custos</span><span class="am-custos-split__sub">Custo do produto na Base</span></span>
+                          <span class="am-custos-split__txt"><span class="am-custos-split__titulo">Editar custos</span></span>
                         </button>
                         <button type="button" class="am-custos-split__seta" data-custos-acao="menu" aria-label="Mais opções de custo" disabled aria-haspopup="menu" aria-expanded="false" aria-controls="am-custos-menu">
                           <svg width="14" height="14" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -176,6 +175,6 @@
   <div class="vf-toast-stack" id="am-toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="vf-shell.js"></script>
-  <script src="anuncios-meli.js?v=20261130-1"></script>
+  <script src="anuncios-meli.js?v=20261210-1"></script>
 </body>
 </html>

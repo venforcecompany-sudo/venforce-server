@@ -481,18 +481,21 @@ async function run() {
       await waitFor(cdp, q('[data-custos-acao="entrar"]'), "botão Editar custos ausente");
       assert.match(await cdp.evaluate(texto(".am-custos-acoes")), /1 sem custo nesta página/);
     });
-    await check("C2b — split: corpo = Editar custos, seta abre/fecha o menu com Importar; altura da barra", async () => {
+    await check("C2b — split: corpo = Editar custos, seta abre/fecha o menu com Importar; mesma altura do grupo de ações", async () => {
       const menuAberto = `!document.getElementById("am-custos-menu").hidden`;
       assert.strictEqual(await cdp.evaluate(menuAberto), false, "menu começa fechado");
+      // Tabela no estilo Lucratto: o split é um botão compacto do grupo de
+      // ações (mesma altura do Radar ao lado), não mais um bloco da altura da barra.
       assert.ok(await cdp.evaluate(`(() => { const b = document.querySelector(".am-custos-split").getBoundingClientRect();
-        const t = document.querySelector(".am-filtros").getBoundingClientRect(); return b.height >= t.height - 34; })()`), "split não cobre a altura da barra");
+        const r = document.querySelector("#am-reb-abrir").getBoundingClientRect();
+        return b.height >= 32 && Math.abs(b.height - r.height) <= 1 && Math.abs(b.top - r.top) <= 1; })()`), "split fora do grupo de ações");
       await cdp.evaluate(`${q('[data-custos-acao="menu"]')}.click()`);
       assert.strictEqual(await cdp.evaluate(menuAberto), true, "seta não abriu o menu");
       assert.strictEqual(await cdp.evaluate(`${q('[data-custos-acao="menu"]')}.getAttribute("aria-expanded")`), "true");
       assert.ok(await cdp.evaluate(`!!document.querySelector('#am-custos-menu [data-custos-acao="importar"]')`), "Importar fica no menu");
       assert.ok(await cdp.evaluate(`(() => { const m = document.getElementById("am-custos-menu").getBoundingClientRect();
         const b = document.querySelector(".am-custos-split").getBoundingClientRect();
-        return Math.abs(m.left - b.left) <= 1 && Math.abs(m.width - b.width) <= 1; })()`), "menu não tem a largura do botão");
+        return Math.abs(m.left - b.left) <= 1 && m.width >= b.width - 1 && m.right <= innerWidth; })()`), "menu não está ancorado no botão");
       await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
       assert.strictEqual(await cdp.evaluate(menuAberto), false, "Esc não fechou o menu");
       await cdp.evaluate(`${q('[data-custos-acao="menu"]')}.click()`);

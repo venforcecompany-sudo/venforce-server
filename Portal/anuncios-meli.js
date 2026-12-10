@@ -296,29 +296,28 @@
     return "Score baixo";
   }
 
-  // Medidor semicircular do Score VenForce (estilo Mercado Livre): arco de
-  // fundo cinza + arco colorido proporcional ao score, número central e
-  // legenda curta abaixo. Path fixo (raio 28, viewBox 64x34) — só o
-  // stroke-dasharray do arco de progresso muda por item.
-  var AM_GAUGE_ARC_LEN = 87.96; // comprimento do semicírculo (pi * raio 28)
+  // Score VenForce na lista: trilho cinza com barra colorida proporcional ao
+  // score e o número ao lado; a legenda fica no title e no leitor de tela.
   function scoreGaugeHtml(score) {
     var s = score === null || score === undefined ? 0 : Number(score);
     if (isNaN(s)) s = 0;
     var pct = Math.max(0, Math.min(100, s));
     var classe = scoreClasse(s);
-    var dash = (pct / 100 * AM_GAUGE_ARC_LEN).toFixed(1);
     var scoreTxt = score === null || score === undefined ? "—" : s;
     // Selo compacto: a legenda ("Score muito bom") sai da vista e fica no
     // title + leitor de tela — com tudo em 90 ela não separava anúncio nenhum
     // e era o que mais alargava a coluna.
+    // Barra horizontal + número na mesma linha (tabela no estilo Lucratto):
+    // o arco de 30px de altura era o que mais esticava a linha. A classe
+    // .am-gauge continua no contêiner — os testes e a grade leem por ela.
+    var trilho = scoreTxt === "—" ? "" :
+      '<span class="am-gauge__trilho" aria-hidden="true">' +
+        '<span class="am-gauge__barra ' + classe + '" style="width:' + pct + '%"></span>' +
+      "</span>";
     return '<div class="am-gauge" title="' + escapeAttr(scoreTxt === "—" ? "Sem Score VenForce" : scoreLegenda(s) + " (" + scoreTxt + ")") + '">' +
       '<div class="am-gauge__wrap">' +
-        '<svg viewBox="0 0 64 34" width="64" height="34" aria-hidden="true">' +
-          '<path d="M4 32 A28 28 0 0 1 60 32" fill="none" stroke-width="6" stroke-linecap="round" class="am-gauge__track"/>' +
-          '<path d="M4 32 A28 28 0 0 1 60 32" fill="none" stroke-width="6" stroke-linecap="round" ' +
-            'class="am-gauge__arc ' + classe + '" stroke-dasharray="' + dash + ' 200"/>' +
-        "</svg>" +
-        '<span class="am-gauge__value ' + classe + '">' + scoreTxt + "</span>" +
+        trilho +
+        '<span class="am-gauge__value ' + (scoreTxt === "—" ? "" : classe) + '">' + scoreTxt + "</span>" +
       "</div>" +
       '<span class="am-gauge__legenda vf-visually-hidden">' + scoreLegenda(s) + "</span>" +
     "</div>";
@@ -887,6 +886,14 @@
 
   function renderCatalogo() {
     var box = el("am-catalogo-container");
+    // Contagem ao lado do título do card ("Anúncios 11"): linhas da lista,
+    // a mesma conta da paginação (agrupador conta uma vez).
+    var contagem = el("am-catalogo-contagem");
+    if (contagem) {
+      var total = (AM.paginacao && AM.paginacao.total) || AM.anuncios.length;
+      contagem.textContent = String(total);
+      contagem.hidden = !AM.anuncios.length;
+    }
     if (!AM.anuncios.length) {
       var temFiltro = AM.filtros.q || AM.filtros.status || AM.filtros.filtro;
       box.innerHTML = estadoHtml("empty",
@@ -917,9 +924,12 @@
             p: AM.state.faturamentoPeriodoDias ? "últ. " + AM.state.faturamentoPeriodoDias + " dias" : "no período",
             t: "Participação no faturamento e valor faturado na janela de vendas do Motor de Margem" },
           { r: "Métricas", p: "últ. 7 dias", t: "Visualizações e vendas dos últimos 7 dias" },
-          "Margem", "Score VenForce", "",
+          // "Score" (não "Score VenForce"): a coluna é estreita, de barra +
+          // número; o nome completo fica no title do rótulo.
+          "Margem", { r: "Score", t: "Score VenForce" }, "",
         ].map(function (c) {
           if (typeof c === "string") return '<span aria-hidden="true">' + c + "</span>";
+          if (!c.p) return '<span aria-hidden="true" title="' + escapeAttr(c.t) + '">' + c.r + "</span>";
           // Continua UM span por coluna (os testes de alinhamento leem
           // ".am-listagem__head > span" por posição): rótulo em <b>, período
           // em <small>, os dois dentro do mesmo span.
@@ -3794,12 +3804,20 @@
     var p = pag || { page: 1, totalPaginas: 1, total: 0 };
     var nome = rotulo || "anúncio";
     var aria = 'aria-label="Paginação de ' + nome + 's"';
+    // Rodapé da tabela: "Mostrando 1–24 de 80 anúncios". A faixa sai de
+    // page/limit; sem limit (resposta antiga) cai para "N anúncios".
+    var limite = Number(p.limit) || 0;
+    var inicio = limite ? (p.page - 1) * limite + 1 : 0;
+    var fim = limite ? Math.min(p.total, p.page * limite) : 0;
+    var info = limite && p.total
+      ? "Mostrando " + inicio + "–" + fim + " de " + plural(p.total, nome, nome + "s")
+      : plural(p.total, nome, nome + "s");
     if (p.totalPaginas <= 1) {
       return '<nav class="vf-pagination am-paginacao" ' + aria + '><span class="vf-pagination__info">' +
-        p.total + " " + nome + "(s)</span></nav>";
+        info + "</span></nav>";
     }
     return '<nav class="vf-pagination am-paginacao" ' + aria + ">" +
-      '<span class="vf-pagination__info">Página ' + p.page + " de " + p.totalPaginas + " · " + p.total + " " + nome + "s</span>" +
+      '<span class="vf-pagination__info">' + info + " · página " + p.page + " de " + p.totalPaginas + "</span>" +
       '<div class="vf-pagination__actions">' +
       '<button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" id="' + prefixo + '-prev"' + (p.page <= 1 ? " disabled" : "") + ">← Anterior</button>" +
       '<button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" id="' + prefixo + '-next"' + (p.page >= p.totalPaginas ? " disabled" : "") + ">Próxima →</button></div>" +
@@ -4543,18 +4561,20 @@
       // Na linha da busca quando há o slot; senão, na barra própria.
       var alvo = slot || box;
       if (slot && CUSTOS.base !== null) box.innerHTML = "";
-      // Split (modelo B aprovado): o corpo entra em "Editar custos", a seta
-      // abre o menu com "Importar base de custo". O aviso "N sem custo nesta
-      // página" vira a segunda linha do botão. Altura inteira da barra, ao
-      // lado do Radar de subsídios.
+      // Split: o corpo entra em "Editar custos", a seta abre o menu com
+      // "Importar base de custo". Botão compacto da faixa de ações da tabela;
+      // "N sem custo nesta página" vira um contador ao lado do título (o
+      // texto inteiro continua para o leitor de tela e no title).
       alvo.innerHTML = '<div class="am-custos-acoes">' +
         '<div class="am-custos-split">' +
-          '<button type="button" class="am-custos-split__main" data-custos-acao="entrar"' + (indisponivel ? ' disabled' : '') + '>' +
+          '<button type="button" class="am-custos-split__main" data-custos-acao="entrar"' + (indisponivel ? ' disabled' : '') +
+            ' title="' + (semCusto ? semCusto + " sem custo nesta página" : "Custo do produto na Base") + '">' +
             '<span class="am-custos-split__ico" aria-hidden="true">' + icLapis(16) + "</span>" +
             '<span class="am-custos-split__txt"><span class="am-custos-split__titulo">Editar custos</span>' +
-              (semCusto ? '<span class="am-custos-split__sub am-custos-acoes__aviso" title="Anúncios desta página sem custo na Base">' +
-                semCusto + " sem custo nesta página</span>"
-                : '<span class="am-custos-split__sub">Custo do produto na Base</span>') +
+              (semCusto ? '<span class="am-custos-split__sub am-custos-acoes__aviso">' +
+                '<span class="am-custos-split__contador">' + semCusto + "</span>" +
+                '<span class="vf-visually-hidden"> sem custo nesta página</span></span>'
+                : "") +
             "</span></button>" +
           '<button type="button" class="am-custos-split__seta" data-custos-acao="menu" aria-label="Mais opções de custo"' +
             (indisponivel ? ' disabled' : '') + ' aria-haspopup="menu" aria-expanded="' + (CUSTOS.menuAberto ? "true" : "false") + '" aria-controls="am-custos-menu">' +

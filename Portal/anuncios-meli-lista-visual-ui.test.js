@@ -366,10 +366,12 @@ async function run() {
         return { width: p.width, height: p.height, lateral: p.right < r.left || p.left > r.right,
           fonte: parseFloat(getComputedStyle(b.querySelector('.am-metricas-delta')).fontSize),
           principal: parseFloat(getComputedStyle(b.querySelector('.am-metricas7d__linha')).fontSize),
-          respiro: parseFloat(getComputedStyle(b).paddingRight) };
+          };
       })()`);
       assert.ok(compacto.width <= 320 && compacto.height < 210 && compacto.lateral, JSON.stringify(compacto));
-      assert.ok(compacto.fonte < compacto.principal && compacto.respiro >= 12);
+      // O respiro até a Margem agora é a divisória da coluna (tabela no estilo
+      // Lucratto), não um padding à direita do botão.
+      assert.ok(compacto.fonte < compacto.principal);
       await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
       assert.strictEqual(await cdp.evaluate(`document.getElementById('am-metricas-popup').hidden`), true);
       await cdp.evaluate(`document.querySelector('[data-metricas-item="MLB-SEMUP"] button').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
