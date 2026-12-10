@@ -44,6 +44,10 @@
 //   POST   /anuncios-meli/promocoes-transferir/promocoes             (Transferir promoção: cria a campanha de destino)
 //   GET    /anuncios-meli/promocoes-transferir/itens                 (Transferir promoção: anúncios da origem)
 //   POST   /anuncios-meli/promocoes-transferir/executar              (Transferir promoção: escrita real, lote)
+//   POST   /anuncios-meli/promocoes-envio/previa                     (Enviar para promoção: prévia na margem alvo)
+//   POST   /anuncios-meli/promocoes-envio/envios                     (Enviar para promoção: confere os preços, job)
+//   GET    /anuncios-meli/promocoes-envio/envios/:envioId            (Enviar para promoção: progresso/resultado)
+//   POST   /anuncios-meli/promocoes-envio/envios/:envioId/enviar     (Enviar para promoção: escrita real, confirmada)
 //   PATCH  /anuncios-meli/:itemId/variacoes-legado/:variationId/estoque (escrita real)
 //   POST   /anuncios-meli/:itemId/imagens       (adiciona uma imagem, anúncio sem variação)
 //   GET    /anuncios-meli/:itemId/fotos/variacoes (editor de fotos: leitura ao vivo)
@@ -212,6 +216,13 @@ router.get("/promocoes-transferir/promocoes", ctrl.promocoesTransferirReferencia
 router.post("/promocoes-transferir/promocoes", ctrl.promocoesTransferirCriar);
 router.get("/promocoes-transferir/itens", ctrl.promocoesTransferirItens);
 router.post("/promocoes-transferir/executar", ctrl.promocoesTransferirExecutar);
+// "Enviar para promoção" (meliPromocoesEnvioService): prévia, conferência dos
+// preços (job, só leitura) e envio dos confirmados (job, escrita real). Também
+// antes de "/:itemId".
+router.post("/promocoes-envio/previa", ctrl.promocoesEnvioPrevia);
+router.post("/promocoes-envio/envios", ctrl.promocoesEnvioIniciar);
+router.get("/promocoes-envio/envios/:envioId", ctrl.promocoesEnvioLer);
+router.post("/promocoes-envio/envios/:envioId/enviar", ctrl.promocoesEnvioEnviar);
 
 // Criação de anúncios (escrita no Mercado Livre via POST /items).
 router.get("/criacao/status", ctrl.criacaoStatus);

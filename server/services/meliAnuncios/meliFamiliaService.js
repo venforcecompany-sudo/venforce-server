@@ -205,6 +205,10 @@ function predicadoFiltroItem(filtro) {
     case "score_medio":      return `(COALESCE(b.score_venforce, 0) >= 60 AND COALESCE(b.score_venforce, 0) < 80)`;
     case "mercado_full":     return `b.is_full = true`;
     case "sem_agrupamento":  return `b.family_id IS NULL`;
+    case "agrupado":         return `b.family_id IS NOT NULL`;
+    case "catalogo":         return `b.catalog_listing = true`;
+    case "tradicional":      return `COALESCE(b.catalog_listing, false) = false`;
+    case "em_promocao":      return `(b.preco_original IS NOT NULL AND b.preco_original > b.preco)`;
     default:                 return "";
   }
 }
@@ -218,10 +222,16 @@ function predicadoFiltroItem(filtro) {
 //   · eixos diferentes combinam por E (ativos E sem custo E sem SKU).
 // Tudo casa no MESMO item (o grupo entra se um item dele casar com tudo).
 // Valor desconhecido é ignorado, como sempre foi no filtro único.
+// Eixos com valores exclusivos entre si (combinam por OU dentro do eixo):
+// faixas de score, tipo de anúncio (catálogo/tradicional) e agrupamento.
 const GRUPO_SCORE = new Set(["score_baixo", "score_medio", "score_muito_bom"]);
+const GRUPO_CATALOGO = new Set(["catalogo", "tradicional"]);
+const GRUPO_AGRUPAMENTO = new Set(["agrupado", "sem_agrupamento"]);
+const EIXOS_OU = [GRUPO_SCORE, GRUPO_CATALOGO, GRUPO_AGRUPAMENTO];
 const FILTROS_CONHECIDOS = new Set([
   "sem_fotos", "score_baixo", "sem_sku", "ficha_incompleta", "pausados",
   "score_muito_bom", "score_medio", "mercado_full", "sem_agrupamento", "sem_custo",
+  "agrupado", "catalogo", "tradicional", "em_promocao",
 ]);
 
 function listaDeValores(valor) {
@@ -248,7 +258,7 @@ function predicadoSemCusto(baseCustoIdx) {
 
 function predicadosDosFiltros(filtros, { baseCustoIdx = null } = {}) {
   const partes = [];
-  const scores = [];
+  const porEixo = EIXOS_OU.map(() => []);
   for (const f of filtros) {
     if (f === "sem_custo") {
       if (baseCustoIdx != null) partes.push(predicadoSemCusto(baseCustoIdx));
@@ -256,11 +266,14 @@ function predicadosDosFiltros(filtros, { baseCustoIdx = null } = {}) {
     }
     const pred = predicadoFiltroItem(f);
     if (!pred) continue;
-    if (GRUPO_SCORE.has(f)) scores.push(pred);
+    const eixo = EIXOS_OU.findIndex((g) => g.has(f));
+    if (eixo >= 0) porEixo[eixo].push(pred);
     else partes.push(pred);
   }
-  if (scores.length === 1) partes.push(scores[0]);
-  else if (scores.length > 1) partes.push(`(${scores.join(" OR ")})`);
+  for (const preds of porEixo) {
+    if (preds.length === 1) partes.push(preds[0]);
+    else if (preds.length > 1) partes.push(`(${preds.join(" OR ")})`);
+  }
   return partes;
 }
 
@@ -313,6 +326,14 @@ function construirFiltroBase({ clienteId, clienteContaId = null, includeLegacy =
 // (query 2) e capa de família (query 3). Não decide QUAIS grupos entram —
 // só enche o que já foi decidido por quem chamou (paginação SQL comum ou
 // ranking do Motor, ver listarAgrupadoOrdenadoPorMotor).
+// Data de criação no ML (TIMESTAMPTZ) como ISO; null quando ausente/inválida
+// (linha ainda não ressincronizada depois da coluna existir).
+function paraIso(valor) {
+  if (valor == null || valor === "") return null;
+  const d = valor instanceof Date ? valor : new Date(valor);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 async function montarAnunciosDeRows(rows, { clienteId, clienteContaId = null, includeLegacy = true, termo = "" } = {}) {
   const familyIds = rows.filter((r) => r.family_id != null).map((r) => r.family_id);
   const itemIds = rows.filter((r) => r.family_id == null).map((r) => r.item_id);
@@ -333,7 +354,7 @@ async function montarAnunciosDeRows(rows, { clienteId, clienteContaId = null, in
               a.thumbnail, a.pictures_count, a.logistic_type, a.is_full,
               a.health, a.score_venforce, a.score_motivo, a.revisado,
               a.last_synced_at, a.catalog_listing, a.family_name,
-              a.user_product_id, a.variations_count
+              a.user_product_id, a.variations_count, a.ml_date_created
          FROM meli_anuncios a
         WHERE a.cliente_id = $1${conta2.sql}
           AND a.item_id = ANY($${j}::text[]);`,
@@ -417,6 +438,10 @@ async function montarAnunciosDeRows(rows, { clienteId, clienteContaId = null, in
           pausados: r.total_pausados,
           encerrados: r.total_encerrados,
         },
+        // Quantos filhos são de catálogo (Tradicional = 0, Catálogo = todos,
+        // Misto = entre os dois) e a criação MAIS ANTIGA entre os filhos.
+        total_catalogo: r.total_catalogo != null ? r.total_catalogo : 0,
+        criado_em: paraIso(r.criado_min),
         cover: capaPorFamilia.get(r.family_id) || { thumbnail: null, user_product_id: null },
       };
     }
@@ -432,6 +457,7 @@ async function montarAnunciosDeRows(rows, { clienteId, clienteContaId = null, in
       vendidos_total: r.vendidos_total,
       cover: { thumbnail: item.thumbnail == null ? null : item.thumbnail, user_product_id: item.user_product_id || null },
       variations_count: item.variations_count || 0,
+      criado_em: paraIso(item.ml_date_created),
     });
   });
 }
@@ -496,7 +522,7 @@ async function listarAgrupado({
       SELECT a.item_id, a.user_product_id, a.titulo, a.sku, a.status,
              a.preco, a.preco_original, a.moeda, a.estoque, a.vendidos, a.score_venforce,
              a.score_motivo, a.pictures_count, a.is_full, a.revisado,
-             a.updated_at,
+             a.updated_at, a.catalog_listing, a.ml_date_created,
              up.family_id,
              up.family_name AS up_family_name,
              CASE WHEN up.family_id IS NOT NULL
@@ -543,6 +569,8 @@ async function listarAgrupado({
              COUNT(*) FILTER (WHERE b.status = 'active')::int AS total_ativos,
              COUNT(*) FILTER (WHERE b.status = 'paused')::int AS total_pausados,
              COUNT(*) FILTER (WHERE b.status = 'closed')::int AS total_encerrados,
+             COUNT(*) FILTER (WHERE b.catalog_listing = true)::int AS total_catalogo,
+             MIN(b.ml_date_created)                          AS criado_min,
              MIN(CASE WHEN b.revisado THEN 1 ELSE 0 END)     AS ord_revisado,
              MIN(COALESCE(b.score_venforce, -1))             AS ord_score,
              MAX(b.updated_at)                               AS ord_updated
@@ -553,6 +581,7 @@ async function listarAgrupado({
            g.total_itens, g.total_user_products, g.vendidos_total,
            g.preco_min, g.preco_max, g.preco_min_original, g.preco_max_original, g.moeda, g.score_min,
            g.total_ativos, g.total_pausados, g.total_encerrados,
+           g.total_catalogo, g.criado_min,
            e.estoque_total,
            COUNT(*) OVER()::int AS total_grupos
       FROM grupos g
@@ -602,6 +631,7 @@ async function obterFamiliaDetalhe({ clienteId, familyId, clienteContaId = null,
             a.estoque, a.vendidos, a.score_venforce, a.sku, a.thumbnail,
             a.permalink, a.listing_type_id,
             a.pictures_count, a.is_full, a.revisado, a.catalog_listing,
+            a.ml_date_created,
             up.site_id, up.domain_id, up.family_name
        FROM meli_anuncios a
        JOIN meli_user_products up
@@ -662,6 +692,7 @@ async function obterFamiliaDetalhe({ clienteId, familyId, clienteContaId = null,
       is_full: r.is_full,
       revisado: r.revisado,
       catalog_listing: r.catalog_listing,
+      criado_em: paraIso(r.ml_date_created),
     });
   }
 
@@ -785,6 +816,7 @@ async function resolverItensDeFamilias({ clienteId, clienteContaId = null, famil
 // específica vêm depois, só para a página final, via listarAgrupadoPorChaves.
 async function listarChavesFiltradas({ clienteId, clienteContaId = null, includeLegacy = true, q = "", status = "", filtro = "", baseCustoId = null }) {
   await ensureSchema();
+  await require("./meliAnunciosService").ensureSchema();
 
   const { params, conta, matchSql } = construirFiltroBase({
     clienteId, clienteContaId, includeLegacy, q, status, filtro, baseCustoId,
@@ -794,6 +826,10 @@ async function listarChavesFiltradas({ clienteId, clienteContaId = null, include
     -- LISTAR_CHAVES_FILTRADAS
     WITH base AS (
       SELECT a.item_id, a.user_product_id, a.titulo, a.sku, a.status,
+             -- Colunas que os predicados de filtro (predicadoFiltroItem) e as
+             -- ordenações por preço/criação leem.
+             a.preco, a.preco_original, a.pictures_count, a.score_venforce,
+             a.score_motivo, a.is_full, a.catalog_listing, a.ml_date_created,
              up.family_id, up.family_name AS up_family_name,
              CASE WHEN up.family_id IS NOT NULL
                   THEN 'fam:' || up.family_id
@@ -808,7 +844,8 @@ async function listarChavesFiltradas({ clienteId, clienteContaId = null, include
     selecionados AS (
       SELECT DISTINCT b.grupo_key FROM base b WHERE ${matchSql}
     )
-    SELECT b.grupo_key, MIN(b.family_id) AS family_id, MIN(b.item_id) AS item_id
+    SELECT b.grupo_key, MIN(b.family_id) AS family_id, MIN(b.item_id) AS item_id,
+           MIN(b.preco) AS preco_min, MIN(b.ml_date_created) AS criado_min
       FROM base b
       JOIN selecionados s ON s.grupo_key = b.grupo_key
      GROUP BY b.grupo_key;
@@ -860,6 +897,7 @@ async function listarAgrupadoPorChaves({ clienteId, clienteContaId = null, inclu
     WITH base AS (
       SELECT a.item_id, a.user_product_id, a.titulo, a.sku, a.status,
              a.preco, a.preco_original, a.moeda, a.estoque, a.vendidos, a.score_venforce,
+             a.catalog_listing, a.ml_date_created,
              up.family_id,
              up.family_name AS up_family_name,
              CASE WHEN up.family_id IS NOT NULL
@@ -903,7 +941,9 @@ async function listarAgrupadoPorChaves({ clienteId, clienteContaId = null, inclu
              MIN(b.score_venforce)                           AS score_min,
              COUNT(*) FILTER (WHERE b.status = 'active')::int AS total_ativos,
              COUNT(*) FILTER (WHERE b.status = 'paused')::int AS total_pausados,
-             COUNT(*) FILTER (WHERE b.status = 'closed')::int AS total_encerrados
+             COUNT(*) FILTER (WHERE b.status = 'closed')::int AS total_encerrados,
+             COUNT(*) FILTER (WHERE b.catalog_listing = true)::int AS total_catalogo,
+             MIN(b.ml_date_created)                          AS criado_min
         FROM base b
        WHERE b.grupo_key = ANY($${chavesIdx}::text[])
        GROUP BY b.grupo_key
@@ -912,6 +952,7 @@ async function listarAgrupadoPorChaves({ clienteId, clienteContaId = null, inclu
            g.total_itens, g.total_user_products, g.vendidos_total,
            g.preco_min, g.preco_max, g.preco_min_original, g.preco_max_original, g.moeda, g.score_min,
            g.total_ativos, g.total_pausados, g.total_encerrados,
+           g.total_catalogo, g.criado_min,
            e.estoque_total
       FROM grupos g
       LEFT JOIN estoque_grupo e ON e.grupo_key = g.grupo_key;
@@ -936,4 +977,5 @@ module.exports = {
   listarChavesFiltradas,
   contarSemCusto,
   listarAgrupadoPorChaves,
+  paraIso,
 };

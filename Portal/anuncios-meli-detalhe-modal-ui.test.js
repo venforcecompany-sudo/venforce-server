@@ -629,6 +629,20 @@ async function esperarLista(cdp) {
   await waitFor(cdp, "document.querySelector('.am-row')", "a lista não renderizou nenhuma linha");
 }
 
+// A lista nova pede o período (faturamento/lucro/ABC) e o detalhe das famílias
+// visíveis logo depois de aparecer: espera essas leituras pararem antes de
+// zerar os contadores, para contar só o que o modal pede.
+async function esperarListaQuieta(cdp) {
+  await esperarLista(cdp);
+  let ultimo = -1;
+  for (let i = 0; i < 40; i++) {
+    const n = chamadasPerformance.length + pedidos.length;
+    if (n === ultimo) return;
+    ultimo = n;
+    await sleep(250);
+  }
+}
+
 async function abrirPrimeiroAnuncio(cdp) {
   await esperarLista(cdp);
   await clicar(cdp, ".am-row");
@@ -1222,7 +1236,8 @@ async function run() {
 
     await check("7a — catalog_listing=true: tag Catálogo aparece (lista e detalhe) e título fica travado", async () => {
       await abrirComModo("catalog_listing");
-      const tagLista = await cdp.evaluate("(document.querySelector('.am-row .vf-tag') || {}).textContent || ''");
+      // A tag de catálogo virou o chip da coluna Canal (Catálogo/Tradicional/Misto).
+      const tagLista = await cdp.evaluate("((document.querySelector('.am-row .am-c--canal') || {}).textContent || '').trim()");
       assert.ok(/Catálogo/.test(tagLista), `catalog_listing=true deveria mostrar a tag na lista: "${tagLista}"`);
 
       await abrirPrimeiroAnuncio(cdp);
@@ -1246,8 +1261,9 @@ async function run() {
 
     await check("7b — family_name sem catalog_listing: NÃO mostra tag Catálogo, mas título continua protegido", async () => {
       await abrirComModo("family_name");
-      const semTagLista = await cdp.evaluate("document.querySelector('.am-row .vf-tag.is-primary')");
-      assert.strictEqual(semTagLista, null, "family_name sozinho não deveria acender a tag na lista (não é catalog_listing)");
+      const canalLista = await cdp.evaluate("((document.querySelector('.am-row .am-c--canal') || {}).textContent || '').trim()");
+      assert.ok(!/Catálogo|Misto/.test(canalLista), `family_name sozinho não deveria marcar Catálogo na lista (não é catalog_listing): "${canalLista}"`);
+      assert.match(canalLista, /Tradicional/);
 
       await abrirPrimeiroAnuncio(cdp);
       const tituloInfo = await cdp.evaluate("document.getElementById('am-det-titulo').readOnly");
@@ -2449,7 +2465,7 @@ async function run() {
       // Página nova: os checks anteriores já abriram MLB-A1 e aqueceram o cache.
       await fecharModal(cdp);
       await cdp.send("Page.navigate", { url: `http://127.0.0.1:${porta}/anuncios-meli.html?cliente=n97&conta=42` });
-      await esperarLista(cdp);
+      await esperarListaQuieta(cdp);
       pedidos.length = 0;
       chamadasPerformance.length = 0;
       await abrirPrimeiroAnuncio(cdp);

@@ -113,6 +113,14 @@ async function ensureSchema() {
       ADD COLUMN IF NOT EXISTS variations_count INTEGER;
   `);
 
+  // Data de criação do anúncio no ML (`date_created` de /items) — coluna
+  // "Criado em" da lista. Nullable, sem backfill: linha antiga fica NULL até
+  // a próxima ressincronização, mesmo padrão de sempre.
+  await db.query(`
+    ALTER TABLE meli_anuncios
+      ADD COLUMN IF NOT EXISTS ml_date_created TIMESTAMPTZ;
+  `);
+
   await db.query(
     `CREATE INDEX IF NOT EXISTS idx_meli_anuncios_cliente ON meli_anuncios (cliente_id);`
   );
@@ -341,7 +349,8 @@ async function contextoDosItens(clienteId, itemIds) {
 
 // Listagem paginada com filtros. Filtros possíveis em `filtro`:
 //   sem_fotos | score_baixo | sem_sku | ficha_incompleta | pausados |
-//   score_muito_bom | score_medio | mercado_full | sem_agrupamento
+//   score_muito_bom | score_medio | mercado_full | sem_agrupamento |
+//   agrupado | catalogo | tradicional | em_promocao
 // (score_muito_bom/score_medio/mercado_full foram adicionados junto com os
 // cards de KPI clicáveis da listagem — mesmos limiares 60/80 já usados em
 // scoreClasse() no front; sem_agrupamento alimenta a aba da visão agrupada.)
@@ -385,7 +394,7 @@ async function listarAnuncios({
   // O predicado de "sem_agrupamento" correlaciona com meli_user_products, que
   // pertence a meliFamiliaService. Num deploy novo (sync ainda não rodado) a
   // tabela pode não existir — garantir o schema aqui evita um 500 na aba.
-  if (filtro === "sem_agrupamento") await familiaService.ensureSchema();
+  if (filtro === "sem_agrupamento" || filtro === "agrupado") await familiaService.ensureSchema();
 
   switch (filtro) {
     case "sem_fotos":
@@ -427,6 +436,24 @@ async function listarAnuncios({
            AND up.user_product_id = meli_anuncios.user_product_id
            AND up.family_id IS NOT NULL
       ))`);
+      break;
+    // Complemento exato de "sem_agrupamento".
+    case "agrupado":
+      where.push(`(user_product_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM meli_user_products up
+         WHERE up.cliente_id = meli_anuncios.cliente_id
+           AND up.user_product_id = meli_anuncios.user_product_id
+           AND up.family_id IS NOT NULL
+      ))`);
+      break;
+    case "catalogo":
+      where.push(`catalog_listing = true`);
+      break;
+    case "tradicional":
+      where.push(`COALESCE(catalog_listing, false) = false`);
+      break;
+    case "em_promocao":
+      where.push(`(preco_original IS NOT NULL AND preco_original > preco)`);
       break;
     default:
       break;
@@ -722,7 +749,7 @@ async function upsertAnuncios(registros) {
       pictures_json, logistic_type, is_full, attributes_json, health,
       score_venforce, score_motivo, cliente_conta_id, ml_user_id,
       catalog_listing, catalog_product_id, family_name, user_product_id,
-      variations_count,
+      variations_count, ml_date_created,
       last_synced_at, updated_at
     ) VALUES (
       $1, $2, $3, $4, $5, $6, $7,
@@ -731,7 +758,7 @@ async function upsertAnuncios(registros) {
       $20, $21, $22, $23, $24,
       $25, $26, $27, $28,
       $29, $30, $31, $32,
-      $33,
+      $33, $34,
       NOW(), NOW()
     )
     ON CONFLICT (cliente_id, item_id) DO UPDATE SET
@@ -765,6 +792,8 @@ async function upsertAnuncios(registros) {
       family_name     = EXCLUDED.family_name,
       user_product_id = EXCLUDED.user_product_id,
       variations_count = EXCLUDED.variations_count,
+      -- A data de criação não muda no ML: registro sem ela nunca apaga a já gravada.
+      ml_date_created = COALESCE(EXCLUDED.ml_date_created, meli_anuncios.ml_date_created),
       last_synced_at  = NOW(),
       updated_at      = NOW();
   `;
@@ -805,6 +834,7 @@ async function upsertAnuncios(registros) {
       r.family_name ?? null,
       r.user_product_id ?? null,
       r.variations_count ?? null,
+      r.ml_date_created ?? null,
     ]);
     salvos++;
   }

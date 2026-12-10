@@ -1,4 +1,4 @@
-/* Regressao visual A1-A6. Harness e fixtures copiados da listagem unificada. */
+/* Regressao visual A1-A7 da tabela no molde do Lucratto. Harness e fixtures copiados da listagem unificada. */
 "use strict";
 
 const assert = require("assert");
@@ -26,7 +26,7 @@ const ME_CONTEXT = {
 };
 const CAPA_FAM1 = "https://http2.mlstatic.com/capa-fam1.jpg";
 const IMAGEM_DO_PRIMEIRO_ITEM = "https://http2.mlstatic.com/item-a1.jpg";
-const IMAGEM_DO_ITEM_DA_FAM2 = "https://http2.mlstatic.com/item-b9.jpg";
+const IMAGEM_DO_ITEM_DA_FAM2 = "https://http2.mlstatic.com/item-b9.jpg";
 const ESTOQUE_FAM1 = 300;
 const LINHAS_CONTA_42 = [
   {
@@ -46,7 +46,7 @@ const LINHAS_CONTA_42 = [
     preco_min: 39.9, preco_max: 39.9, moeda: "BRL", score_min: 80,
     status_contagem: { ativos: 1, pausados: 0, encerrados: 0 },
     cover: { thumbnail: null, user_product_id: "MLBU-300" },
-  },
+  },
   {
     tipo: "item", key: "item:MLB-SEMUP", item_id: "MLB-SEMUP", family_id: null,
     titulo: "Anúncio legado sem agrupamento", sku: null,
@@ -70,23 +70,23 @@ const LINHAS_CONTA_42 = [
     total_itens: 1, total_user_products: 0, estoque_total: 8, vendidos_total: 0,
     cover: { thumbnail: null, user_product_id: null },
   },
-];
+];
 function item(id, titulo, up, extra) {
   return Object.assign({
     item_id: id, user_product_id: up, family_id: "FAM-1", titulo: titulo,
     status: "active", preco: 89.9, moeda: "BRL", estoque: 100, vendidos: 5, score_venforce: 62, sku: "SKU-" + id,
     thumbnail: null, permalink: "https://produto.mercadolivre.com.br/" + id,
     listing_type_id: "gold_special",
-    pictures_count: 5, is_full: false, revisado: false, catalog_listing: false,
+    pictures_count: 5, is_full: false, revisado: false, catalog_listing: false,
     margemProjetadaPercent: 20, margemProjetadaProfit: 15, margemProjetadaComputable: true,
     margemProjetadaStatus: "HEALTHY", margemProjetadaCalculadaEm: "2026-09-20T10:00:00Z", margemProjetadaOrigemJob: "manual_cli",
   }, extra || {});
-}
+}
 const NOME_FAM1 = "Camiseta Dry Fit Masculina";
 const DETALHE_CONTA_42 = {
   "FAM-1": {
     family_id: "FAM-1", family_name: NOME_FAM1,
-    user_products: [
+    user_products: [
       { user_product_id: "MLBU-100", site_id: "MLB", domain_id: "MLB-T_SHIRTS", total_itens: 2,
         itens: [item("MLB-A1", NOME_FAM1 + " Azul P (12 parcelas)", "MLBU-100",
                   {
@@ -125,7 +125,7 @@ const METRICAS_FIXTURE = {
   "MLB-SEMUP": { views: 249, vendas: 4, conversao: 1.6, anterior: { views: 261, vendas: 6, conversao: 2.3 }, periodos: { atual: { dateFrom: '2026-10-10', dateTo: '2026-10-16' }, anterior: { dateFrom: '2026-10-03', dateTo: '2026-10-09' } } },
   "MLB-A1": { views: null, vendas: 0, conversao: null },
   "MLB-A2": { views: 100, vendas: 0, conversao: 0 },
-};
+};
 const MARGEM_FIXTURE = {
   "MLB-SEMUP": { origem: "projected", margin: 0.25, marginPercent: 25, status: "HEALTHY", statusLabel: "Saudável", statusReasons: [], precoOriginal: 69.9 },
   "MLB-A1": { origem: "projected", margin: -0.05, marginPercent: -5, status: "LOSS", statusLabel: "Prejuízo", statusReasons: ["Margem negativa (-5.00%)."] },
@@ -263,63 +263,45 @@ function wireInterception(cdp) {
 
 // Medicoes do DOM real: nao altera estilos nem substitui o layout por mocks.
 function measure() {
-  const card = document.querySelector(".am-listagem");
-  const rect = card.getBoundingClientRect();
+  const lista = document.querySelector(".am-listagem");
+  const lr = lista.getBoundingClientRect();
   const visible = (e) => e.getClientRects().length && e.getBoundingClientRect().height > 0;
-  const select = (s) => Array.from(card.querySelectorAll(s)).filter(visible);
-  function oneLine(selector, contentHeight = false) {
+  const select = (s) => Array.from(lista.querySelectorAll(s)).filter(visible);
+  function oneLine(selector) {
     const elements = select(selector);
     const bad = elements.filter((e) => {
-      const style = getComputedStyle(e);
-      const lh = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
-      const height = e.getBoundingClientRect().height - (contentHeight
-        ? parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
-          + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth)
-        : 0);
-      // Caixa de altura fixa (.vf-tag: height 22px, line-height 1) não diz
-      // nada sobre quebra: conta as LINHAS do texto pelos retângulos do Range.
+      // Conta as LINHAS do texto pelos retângulos do Range: só conta linha
+      // nova quando o retângulo começa ABAIXO do fundo da linha corrente.
       const range = document.createRange();
       range.selectNodeContents(e);
-      // Fontes mistas (texto + <span class="vf-mono">) desalinham o topo dos
-      // retângulos sem quebrar: só conta linha nova quando o retângulo começa
-      // ABAIXO do fundo da linha corrente.
-      const rects = Array.from(range.getClientRects())
-        .filter((r) => r.width > 0 && r.height > 0)
-        .sort((a, b) => a.top - b.top);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0).sort((a, b) => a.top - b.top);
       let linhas = rects.length ? 1 : 0;
       let fundo = rects.length ? rects[0].bottom : 0;
-      rects.slice(1).forEach((r) => {
-        if (r.top >= fundo - 2) { linhas += 1; fundo = r.bottom; } else { fundo = Math.max(fundo, r.bottom); }
-      });
-      if (contentHeight) return e.getClientRects().length !== 1 || linhas > 1;
-      return e.getClientRects().length !== 1 || height > 1.6 * lh;
-    }).map((e) => ({ class: e.className, text: e.textContent.trim(), rects: e.getClientRects().length, height: e.getBoundingClientRect().height, lineHeight: getComputedStyle(e).lineHeight }));
+      rects.slice(1).forEach((r) => { if (r.top >= fundo - 2) { linhas += 1; fundo = r.bottom; } else { fundo = Math.max(fundo, r.bottom); } });
+      return linhas > 1;
+    }).map((e) => ({ class: e.className, text: e.textContent.trim() }));
     return { count: elements.length, bad };
   }
-  const outside = select(".am-row__acao, .am-gauge").filter((e) => {
-    const r = e.getBoundingClientRect();
-    return r.left < rect.left || r.right > rect.right;
-  }).map((e) => ({ class: e.className, right: e.getBoundingClientRect().right, cardRight: rect.right }));
-  // O card pode ser o scroller ou conter um wrapper comum ao head e ? expansao.
-  const head = card.querySelector(".am-listagem__head");
-  const mlb = card.querySelector(".am-mlb");
-  const candidates = [card, ...card.querySelectorAll("*")].filter((e) => e.contains(head) && e.contains(mlb));
-  const scroller = candidates.find((e) => /^(auto|scroll)$/.test(getComputedStyle(e).overflowX)) || card;
-  scroller.scrollLeft = scroller.scrollWidth;
-  const lastCells = select(".am-row__acao, .am-gauge");
-  const sr = scroller.getBoundingClientRect();
-  const unreachable = lastCells.filter((e) => e.getBoundingClientRect().right > sr.right + 1).map((e) => e.className);
-  const scroll = { width: scroller.clientWidth, content: scroller.scrollWidth, overflowX: getComputedStyle(scroller).overflowX, left: scroller.scrollLeft, unreachable };
-  scroller.scrollLeft = 0;
+  const head = lista.querySelector(".am-listagem__head");
+  const tabela = !!(head && visible(head));
+  const scroll = { width: lista.clientWidth, content: lista.scrollWidth, overflowX: getComputedStyle(lista).overflowX };
+  // Rola até o fim: a última coluna (ações) tem que ser alcançável e o Anúncio continua à vista (preso à esquerda).
+  lista.scrollLeft = lista.scrollWidth;
+  const acoes = select(".am-row .am-c--acoes, .am-mlb .am-c--acoes");
+  scroll.inalcancavel = acoes.filter((e) => e.getBoundingClientRect().right > lr.right + 1).length;
+  const anuncio = select(".am-row .am-c--anuncio")[0];
+  scroll.anuncioVisivel = !!anuncio && anuncio.getBoundingClientRect().left >= lr.left - 1 && anuncio.getBoundingClientRect().left < lr.left + 60;
+  lista.scrollLeft = 0;
+  // Modo cartão: nenhuma célula passa da borda da lista.
+  const celulasFora = select(".am-c").filter((e) => { const r = e.getBoundingClientRect(); return r.right > lr.right + 1 || r.left < lr.left - 1; }).length;
+  const rotulos = select(".am-row .am-c[data-rotulo]").filter((e) => getComputedStyle(e, "::before").content.replace(/"/g, "") === e.getAttribute("data-rotulo")).length;
   const rows = {};
   document.querySelectorAll(".am-resumo .am-kpi").forEach((e) => { rows[e.offsetTop] = (rows[e.offsetTop] || 0) + 1; });
   const grids = select(".am-listagem__head, .am-row--grupo, .am-row[data-item], .am-mlb").map((e) => ({ class: e.className, columns: getComputedStyle(e).gridTemplateColumns }));
   return {
-    cardWidth: rect.width, clientWidth: card.clientWidth, scrollWidth: card.scrollWidth, outside, scroll,
-    tokens: oneLine(".am-row__ids > *, .am-row__badges .vf-tag, .am-mlb .vf-tag, .am-mlb__cond, .vf-status, .am-margem__valor, .am-metricas7d__linha", true),
-    // Colunas com período (Vendidos/Faturamento/Métricas) têm 2 linhas de
-    // propósito: rótulo + período. A regra "uma linha" vale para CADA uma delas.
-    headings: oneLine(".am-listagem__head > span:not(.am-listagem__head-col), .am-listagem__head-col > *"), kpiRows: Object.values(rows), grids,
+    tabela, scroll, celulasFora, rotulos, kpiRows: Object.values(rows), grids,
+    tokens: oneLine(".am-situacao, .am-chip, .am-selo, .am-sem-venda, .am-id, .am-preco, .am-margem__valor, .am-data"),
+    headings: oneLine(".am-listagem__head > .am-c"),
   };
 }
 
@@ -344,77 +326,30 @@ async function run() {
     await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: SEMENTE });
     await cdp.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/anuncios-meli.html?cliente=n97&conta=42` });
     await waitFor(cdp, "document.querySelector('.am-row--grupo[data-familia=\"FAM-1\"]') && document.querySelector('.am-row[data-item]') && document.querySelectorAll('.am-resumo .am-kpi').length === 9", "Lista e nove KPIs nao renderizaram");
-    await cdp.evaluate("document.querySelector('.am-row--grupo[data-familia=\"FAM-1\"] .am-row__acao').click()");
-    await waitFor(cdp, "document.querySelectorAll('.am-mlb').length === 4 && document.querySelector('.am-mlb .am-margem__valor') && document.querySelector('.am-mlb .am-metricas7d__linha')", "FAM-1 ou performance nao renderizou");
+    await cdp.evaluate("document.querySelector('.am-row--grupo[data-familia=\"FAM-1\"] [data-expandir-familia]').click()");
+    await waitFor(cdp, "document.querySelectorAll('.am-mlb').length === 4 && document.querySelector('.am-mlb .am-margem__valor')", "FAM-1 ou performance nao renderizou");
     await cdp.evaluate("document.fonts.ready.then(() => true)");
-    await check('Métricas: foco abre comparação real, percentuais e pontos percentuais', async () => {
-      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 900, deviceScaleFactor: 1, mobile: false });
-      await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-      await cdp.send('Page.bringToFront');
-      await cdp.evaluate(`(() => { const b = document.querySelector('[data-metricas-item="MLB-SEMUP"] button'); b.scrollIntoView({ block: 'center', behavior: 'instant' }); b.focus(); })()`);
-      const resultado = await cdp.evaluate(`(() => {
-        const p = document.getElementById('am-metricas-popup');
-        return { aberto: !p.hidden, texto: p.textContent, dentro: p.getBoundingClientRect().right <= innerWidth };
-      })()`);
-      assert.ok(resultado.aberto && resultado.dentro, JSON.stringify(resultado));
-      assert.ok(resultado.texto.includes('4,6%') && resultado.texto.includes('33,3%') && resultado.texto.includes('0,7 pp'), resultado.texto);
-      assert.ok(resultado.texto.includes('03/10/2026') && resultado.texto.includes('16/10/2026'));
-      const compacto = await cdp.evaluate(`(() => {
-        const b = document.querySelector('[data-metricas-item="MLB-SEMUP"] button');
-        const p = document.getElementById('am-metricas-popup').getBoundingClientRect();
-        const r = b.getBoundingClientRect();
-        return { width: p.width, height: p.height, lateral: p.right < r.left || p.left > r.right,
-          fonte: parseFloat(getComputedStyle(b.querySelector('.am-metricas-delta')).fontSize),
-          principal: parseFloat(getComputedStyle(b.querySelector('.am-metricas7d__linha')).fontSize),
-          };
-      })()`);
-      assert.ok(compacto.width <= 320 && compacto.height < 210 && compacto.lateral, JSON.stringify(compacto));
-      // O respiro até a Margem agora é a divisória da coluna (tabela no estilo
-      // Lucratto), não um padding à direita do botão.
-      assert.ok(compacto.fonte < compacto.principal);
-      await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-      assert.strictEqual(await cdp.evaluate(`document.getElementById('am-metricas-popup').hidden`), true);
-      await cdp.evaluate(`document.querySelector('[data-metricas-item="MLB-SEMUP"] button').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
-      assert.strictEqual(await cdp.evaluate(`document.getElementById('am-metricas-popup').hidden`), false);
-      if (process.env.VF_SHOTS) {
-        await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-        const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-        fs.writeFileSync(path.join(process.env.VF_SHOTS, 'anuncios-metricas.png'), Buffer.from(shot.data, 'base64'));
-      }
-    });
-    await check('Popup fecha ao sair com mouse mesmo após clique, ao perder foco e ao rolar', async () => {
-      await cdp.evaluate(`(() => {
-        const b = document.querySelector('[data-metricas-item="MLB-SEMUP"] button');
-        b.click();
-        b.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
-      })()`);
-      await waitFor(cdp, "document.getElementById('am-metricas-popup').hidden", 'Popup preso após saída do mouse');
-      await cdp.evaluate(`(() => {
-        const b = document.querySelector('[data-metricas-item="MLB-SEMUP"] button');
-        b.click(); b.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
-      })()`);
-      assert.strictEqual(await cdp.evaluate("document.getElementById('am-metricas-popup').hidden"), true);
-      await cdp.evaluate(`document.querySelector('[data-metricas-item="MLB-SEMUP"] button').click(); window.dispatchEvent(new Event('scroll'))`);
-      assert.strictEqual(await cdp.evaluate("document.getElementById('am-metricas-popup').hidden"), true);
-    });
     for (const width of [1920, 1440, 1366, 1280, 1024]) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
       await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
       const m = await cdp.evaluate("(" + measure.toString() + ")()");
-      console.log(`# viewport ${width}px; card ${m.cardWidth}px`);
-      await check(`A1 / ${width}px - colunas dentro do card >=1040px`, async () => {
-        if (m.cardWidth < 1040) return;
-        assert.ok(m.scrollWidth <= m.clientWidth && !m.outside.length, JSON.stringify({ clientWidth: m.clientWidth, scrollWidth: m.scrollWidth, outside: m.outside }));
+      console.log(`# viewport ${width}px; tabela=${m.tabela} lista ${m.scroll.width}/${m.scroll.content}px`);
+      await check(`A1 / ${width}px - em tela larga as colunas cabem sem rolar para o lado`, async () => {
+        if (width < 1920) return;
+        assert.ok(m.tabela && m.scroll.content <= m.scroll.width, JSON.stringify(m.scroll));
       });
-      await check(`A2 / ${width}px - ultima coluna acessivel abaixo de 1040px`, async () => {
-        if (m.cardWidth >= 1040) return;
-        assert.ok((m.scroll.content <= m.scroll.width || /^(auto|scroll)$/.test(m.scroll.overflowX)) && !m.scroll.unreachable.length, JSON.stringify(m.scroll));
+      await check(`A2 / ${width}px - tabela: ultima coluna alcançável rolando, Anúncio preso à esquerda`, async () => {
+        if (!m.tabela) return;
+        assert.ok(m.scroll.content <= m.scroll.width || /^(auto|scroll)$/.test(m.scroll.overflowX), JSON.stringify(m.scroll));
+        assert.strictEqual(m.scroll.inalcancavel, 0, JSON.stringify(m.scroll));
+        assert.ok(m.scroll.anuncioVisivel, "a coluna Anúncio precisa ficar presa à esquerda ao rolar: " + JSON.stringify(m.scroll));
       });
       await check(`A3 / ${width}px - tokens em uma linha`, async () => {
         assert.ok(m.tokens.count > 0);
         assert.deepStrictEqual(m.tokens.bad, [], JSON.stringify(m.tokens.bad));
       });
       await check(`A4 / ${width}px - cabecalhos em uma linha`, async () => {
+        if (!m.tabela) return;
         assert.ok(m.headings.count > 0);
         assert.deepStrictEqual(m.headings.bad, [], JSON.stringify(m.headings.bad));
       });
@@ -423,8 +358,15 @@ async function run() {
         assert.ok(!m.kpiRows.includes(1), JSON.stringify(m.kpiRows));
       });
       await check(`A6 / ${width}px - mesma grade no head, grupo, item e MLB`, async () => {
+        if (!m.tabela) return;
         assert.ok(m.grids.length >= 7);
         assert.ok(m.grids.every((g) => g.columns === m.grids[0].columns), JSON.stringify(m.grids));
+      });
+      await check(`A7 / ${width}px - abaixo de 1280px cada linha vira cartão com o nome de cada número`, async () => {
+        assert.strictEqual(m.tabela, width >= 1280, "cabeçalho só aparece a partir de 1280px");
+        if (m.tabela) return;
+        assert.strictEqual(m.celulasFora, 0, "nenhuma célula passa da borda");
+        assert.ok(m.rotulos >= 8, "rótulos das células: " + m.rotulos);
       });
     }
     console.log(`\n${failures ? "RED" : "GREEN"}: ${checks - failures}/${checks} checks passaram; ${failures} falharam.`);

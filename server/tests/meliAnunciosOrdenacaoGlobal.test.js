@@ -123,6 +123,15 @@ function upFixture(over = {}) {
 //    meliFamiliaService por baixo do controller (mesma técnica de
 //    meliAnunciosFamilias.test.js, resumida ao necessário aqui) ────────────
 
+function minOuNull(atual, valor) {
+  if (valor == null) return atual == null ? null : atual;
+  return atual == null || valor < atual ? valor : atual;
+}
+function minDataOuNull(atual, valor) {
+  if (valor == null) return atual == null ? null : atual;
+  return atual == null || new Date(valor) < new Date(atual) ? valor : atual;
+}
+
 function contaFiltro(a, clienteContaId, includeLegacy) {
   if (clienteContaId == null) return true;
   if (includeLegacy) return a.cliente_conta_id === clienteContaId || a.cliente_conta_id == null;
@@ -187,6 +196,9 @@ class MockDb {
         const g = grupos.get(linha.grupo_key) || { grupo_key: linha.grupo_key, family_id: null, item_id: null, total_grupos: 0 };
         if (g.family_id == null) g.family_id = linha.family_id;
         if (g.item_id == null || String(linha.a.item_id) < g.item_id) g.item_id = String(linha.a.item_id);
+        // MIN(b.preco) / MIN(b.ml_date_created) de LISTAR_CHAVES_FILTRADAS.
+        g.preco_min = minOuNull(g.preco_min, linha.a.preco);
+        g.criado_min = minDataOuNull(g.criado_min, linha.a.ml_date_created);
         grupos.set(linha.grupo_key, g);
       }
       const lista = Array.from(grupos.values());
@@ -206,6 +218,9 @@ class MockDb {
       for (const linha of base) {
         const g = grupos.get(linha.grupo_key) || { grupo_key: linha.grupo_key, family_id: linha.family_id, family_name: null, item_id: null, total_itens: 0, total_user_products: 0, vendidos_total: 0, preco_min: null, preco_max: null, moeda: null, score_min: null, total_ativos: 0, total_pausados: 0, total_encerrados: 0, estoque_total: null };
         g.item_id = g.item_id == null || String(linha.a.item_id) < g.item_id ? String(linha.a.item_id) : g.item_id;
+        g.preco_min = minOuNull(g.preco_min, linha.a.preco);
+        g.criado_min = minDataOuNull(g.criado_min, linha.a.ml_date_created);
+        g.total_catalogo = (g.total_catalogo || 0) + (linha.a.catalog_listing === true ? 1 : 0);
         grupos.set(linha.grupo_key, g);
       }
       return { rows: Array.from(grupos.values()) };
@@ -1624,6 +1639,218 @@ async function run() {
       assert.ok(!fonteSrc.includes(proibido), `anunciosMargemProjetadaFonte NÃO pode referenciar ${proibido}`);
     }
     console.log("  ✓ AC. branch margemProjetada (checagem estática): sem referência a Motor/ML — só o repositório de snapshot");
+  }
+
+  // ── Tabela estilo Lucratto: lucro do período, vendidos, preço, criado ──
+
+  const { cenarioLucroPadrao } = require("./helpers/porMlbRealizadoFixture");
+  const PERIODO_30D = { dateFrom: "2026-09-01", dateTo: "2026-09-30" };
+
+  // AQ. montarFaturamento: lucro realizado do período (mesma conta de
+  //     marginRealizadoKpis), SemCalculo e margem do período.
+  {
+    const porMlb = cenarioLucroPadrao();
+    const fat = ctrl.montarFaturamento(porMlb, ["MLB1", "MLB2", "MLB3", "MLB4"], PERIODO_30D, new Map([
+      ["FAM-CALC", ["MLB1", "MLB2"]],
+      ["FAM-MISTA", ["MLB2", "MLB3"]],
+      ["FAM-SEM", ["MLB3"]],
+      ["FAM-NADA", ["MLB4"]],
+    ]));
+    // Item calculável.
+    assert.strictEqual(fat.porItemLucro.MLB1, 400);
+    assert.strictEqual(fat.porItemMargemPeriodo.MLB1, 40);
+    assert.strictEqual(fat.porItemLucroSemCalculo.MLB1, false);
+    assert.strictEqual(fat.porItemLucro.MLB2, 10);
+    assert.strictEqual(fat.porItemMargemPeriodo.MLB2, 10);
+    // Vendeu sem custo: lucro null + SemCalculo.
+    assert.strictEqual(fat.porItemLucro.MLB3, null);
+    assert.strictEqual(fat.porItemMargemPeriodo.MLB3, null);
+    assert.strictEqual(fat.porItemLucroSemCalculo.MLB3, true);
+    // Não vendeu: tudo null, SemCalculo false.
+    assert.strictEqual(fat.porItemLucro.MLB4, null);
+    assert.strictEqual(fat.porItemLucroSemCalculo.MLB4, false);
+    // Família: soma dos calculáveis; margem sobre a receita deles (410/1100).
+    assert.strictEqual(fat.porFamiliaLucro["FAM-CALC"], 410);
+    assert.strictEqual(fat.porFamiliaMargemPeriodo["FAM-CALC"], 37.3);
+    assert.strictEqual(fat.porFamiliaLucroSemCalculo["FAM-CALC"], false);
+    // Mista: o filho sem custo não zera nem invalida a família.
+    assert.strictEqual(fat.porFamiliaLucro["FAM-MISTA"], 10);
+    assert.strictEqual(fat.porFamiliaMargemPeriodo["FAM-MISTA"], 10);
+    assert.strictEqual(fat.porFamiliaLucroSemCalculo["FAM-MISTA"], false);
+    // Só filho sem custo: null + SemCalculo.
+    assert.strictEqual(fat.porFamiliaLucro["FAM-SEM"], null);
+    assert.strictEqual(fat.porFamiliaLucroSemCalculo["FAM-SEM"], true);
+    // Sem venda.
+    assert.strictEqual(fat.porFamiliaLucro["FAM-NADA"], null);
+    assert.strictEqual(fat.porFamiliaLucroSemCalculo["FAM-NADA"], false);
+    assert.strictEqual(fat.porFamiliaMargemPeriodo["FAM-NADA"], null);
+    // Campos de antes intactos.
+    assert.strictEqual(fat.porItemValor.MLB1, 1000);
+    assert.strictEqual(fat.porItemUnidades.MLB2, 10);
+    // Agregado de fixture antiga (sem unidades): não quebra, lucro null.
+    const antigo = ctrl.montarFaturamento(new Map([["MLBX", { receita: 50 }]]), ["MLBX"], {}, new Map());
+    assert.strictEqual(antigo.porItemLucro.MLBX, null);
+    assert.strictEqual(antigo.porItemLucroSemCalculo.MLBX, false);
+    console.log("  ✓ AQ. montarFaturamento: lucro/margem do período por item e família (calculável, sem cálculo, sem venda)");
+  }
+
+  const QUATRO_ITENS = {
+    ...UMA_CONTA,
+    anuncios: [
+      anuncioFixture({ item_id: "MLB1" }), anuncioFixture({ item_id: "MLB2" }),
+      anuncioFixture({ item_id: "MLB3" }), anuncioFixture({ item_id: "MLB4" }),
+    ],
+  };
+  const listar = async (ordenarPor, extra = {}) => {
+    const res = fakeRes();
+    await ctrl.listarAgrupado({ query: { clienteSlug: "cliente-a", page: "1", limit: "10", ordenarPor, ...extra } }, res);
+    return res;
+  };
+
+  // AR. lucro_desc/asc: ranking pelo lucro do período, NULLS LAST (sem
+  //     cálculo e sem venda no fim nas duas direções); a linha traz as
+  //     células do período + Curva ABC.
+  await withMockDb(QUATRO_ITENS, async () => {
+    motorHandler = () => ({ porMlb: cenarioLucroPadrao(), periodo: PERIODO_30D });
+    const desc = await listar("lucro_desc");
+    assert.strictEqual(desc.corpo.ordenacaoAplicada, true);
+    assert.deepStrictEqual(desc.corpo.anuncios.map((a) => a.item_id), ["MLB1", "MLB2", "MLB3", "MLB4"]);
+    const asc = await listar("lucro_asc");
+    assert.deepStrictEqual(asc.corpo.anuncios.map((a) => a.item_id), ["MLB2", "MLB1", "MLB3", "MLB4"]);
+
+    const [m1, m2, m3, m4] = desc.corpo.anuncios;
+    assert.strictEqual(m1.faturamentoLucro, 400);
+    assert.strictEqual(m1.faturamentoLucroSemCalculo, false);
+    assert.strictEqual(m1.faturamentoMargemPeriodo, 40);
+    assert.strictEqual(m1.faturamentoValor, 1000);
+    assert.strictEqual(m1.faturamentoUnidades, 1);
+    assert.strictEqual(m1.faturamentoPeriodoDias, 30);
+    assert.strictEqual(m1.curvaAbc, "B", "83% da receita: B no Pareto 80/95");
+    assert.ok(m1.faturamentoPercentual > 0);
+    assert.strictEqual(m2.faturamentoLucro, 10);
+    assert.strictEqual(m3.faturamentoLucro, null);
+    assert.strictEqual(m3.faturamentoLucroSemCalculo, true, "MLB3 vendeu sem custo: a tela mostra 'Sem lucro'");
+    assert.strictEqual(m3.faturamentoValor, 100);
+    assert.strictEqual(m4.faturamentoLucro, null);
+    assert.strictEqual(m4.faturamentoLucroSemCalculo, false);
+    assert.strictEqual(m4.faturamentoValor, null);
+    assert.strictEqual(m4.curvaAbc, null);
+
+    // faturamento_desc também passa a trazer o lucro (mesma fonte).
+    const fat = await listar("faturamento_desc");
+    assert.strictEqual(fat.corpo.anuncios[0].item_id, "MLB1");
+    assert.strictEqual(fat.corpo.anuncios[0].faturamentoLucro, 400);
+    assert.strictEqual(fat.corpo.anuncios.find((a) => a.item_id === "MLB3").faturamentoLucroSemCalculo, true);
+    motorHandler = null;
+    console.log("  ✓ AR. lucro_desc/lucro_asc: lucro do período, NULLS LAST, células do período na linha");
+  });
+
+  // AS. vendidos_desc/asc: unidades do período do Motor (não as 7d).
+  await withMockDb(QUATRO_ITENS, async () => {
+    motorHandler = () => ({ porMlb: cenarioLucroPadrao(), periodo: PERIODO_30D });
+    chamadasVendas7d = [];
+    const desc = await listar("vendidos_desc");
+    assert.strictEqual(desc.corpo.ordenacaoAplicada, true);
+    assert.deepStrictEqual(desc.corpo.anuncios.map((a) => a.item_id), ["MLB2", "MLB3", "MLB1", "MLB4"]);
+    assert.deepStrictEqual(desc.corpo.anuncios.map((a) => a.faturamentoUnidades), [10, 2, 1, null]);
+    const asc = await listar("vendidos_asc");
+    assert.deepStrictEqual(asc.corpo.anuncios.map((a) => a.item_id), ["MLB1", "MLB3", "MLB2", "MLB4"]);
+    assert.strictEqual(asc.corpo.anuncios[0].faturamentoLucro, 400);
+    assert.strictEqual(asc.corpo.anuncios[0].curvaAbc, "B");
+    assert.strictEqual(chamadasVendas7d.length, 0, "vendidos_* usa o Motor, nunca a busca de 7d");
+    motorHandler = null;
+    console.log("  ✓ AS. vendidos_desc/vendidos_asc: unidades do período do Motor, NULLS LAST");
+  });
+
+  // AT. Motor indisponível em lucro/vendidos cai no fallback (nunca 500).
+  await withMockDb(QUATRO_ITENS, async () => {
+    motorHandler = () => { throw new Error("ECONNRESET simulado"); };
+    const erroOriginal = console.error;
+    console.error = () => {};
+    try {
+      for (const ordenarPor of ["lucro_desc", "vendidos_asc"]) {
+        const res = await listar(ordenarPor);
+        assert.strictEqual(res.statusCode, 200);
+        assert.strictEqual(res.corpo.ordenacaoAplicada, false, ordenarPor);
+        assert.strictEqual(res.corpo.ordenacaoIndisponivel.codigo, "ERRO_INESPERADO");
+      }
+    } finally {
+      console.error = erroOriginal;
+      motorHandler = null;
+    }
+    console.log("  ✓ AT. lucro_*/vendidos_* com Motor fora: fallback com ordenacaoAplicada:false");
+  });
+
+  // AU. preco_asc/desc: preço atual (família = menor preço dos filhos), sem
+  //     Motor; sem preço → fim nas duas direções.
+  await withMockDb({
+    ...UMA_CONTA,
+    anuncios: [
+      anuncioFixture({ item_id: "MLB-F1", user_product_id: "UP1", preco: 50 }),
+      anuncioFixture({ item_id: "MLB-F2", user_product_id: "UP1", preco: 5 }),
+      anuncioFixture({ item_id: "MLB-B", preco: 20 }),
+      anuncioFixture({ item_id: "MLB-C", preco: null }),
+    ],
+    userProducts: [upFixture({ user_product_id: "UP1", family_id: "FAM1" })],
+  }, async () => {
+    chamadasMontarItens = [];
+    const chave = (a) => (a.tipo === "familia" ? a.family_id : a.item_id);
+    const asc = await listar("preco_asc");
+    assert.strictEqual(asc.corpo.ordenacaoAplicada, true);
+    assert.deepStrictEqual(asc.corpo.anuncios.map(chave), ["FAM1", "MLB-B", "MLB-C"]);
+    const desc = await listar("preco_desc");
+    assert.deepStrictEqual(desc.corpo.anuncios.map(chave), ["MLB-B", "FAM1", "MLB-C"]);
+    assert.strictEqual(chamadasMontarItens.length, 0, "preço não passa pelo Motor");
+    // Página 2 com limit 1 continua a mesma sequência.
+    const p2 = await listar("preco_desc", { page: "2", limit: "1" });
+    assert.deepStrictEqual(p2.corpo.anuncios.map(chave), ["FAM1"]);
+    assert.strictEqual(p2.corpo.paginacao.total, 3);
+    console.log("  ✓ AU. preco_asc/preco_desc: família pelo menor preço, sem preço no fim, sem Motor");
+  });
+
+  // AV. criado_asc/desc + criado_em/total_catalogo na linha: família = a
+  //     criação MAIS ANTIGA dos filhos; sem data → fim nas duas direções.
+  await withMockDb({
+    ...UMA_CONTA,
+    anuncios: [
+      anuncioFixture({ item_id: "MLB-F1", user_product_id: "UP1", ml_date_created: "2025-06-01T12:00:00.000Z", catalog_listing: true }),
+      anuncioFixture({ item_id: "MLB-F2", user_product_id: "UP1", ml_date_created: "2024-01-01T00:00:00.000Z" }),
+      anuncioFixture({ item_id: "MLB-B", ml_date_created: new Date("2023-05-01T10:00:00.000Z") }),
+      anuncioFixture({ item_id: "MLB-C", ml_date_created: null }),
+    ],
+    userProducts: [upFixture({ user_product_id: "UP1", family_id: "FAM1" })],
+  }, async () => {
+    chamadasMontarItens = [];
+    const chave = (a) => (a.tipo === "familia" ? a.family_id : a.item_id);
+    const asc = await listar("criado_asc");
+    assert.strictEqual(asc.corpo.ordenacaoAplicada, true);
+    assert.deepStrictEqual(asc.corpo.anuncios.map(chave), ["MLB-B", "FAM1", "MLB-C"]);
+    const desc = await listar("criado_desc");
+    assert.deepStrictEqual(desc.corpo.anuncios.map(chave), ["FAM1", "MLB-B", "MLB-C"]);
+    assert.strictEqual(chamadasMontarItens.length, 0, "criação não passa pelo Motor");
+
+    const porChave = new Map(desc.corpo.anuncios.map((a) => [chave(a), a]));
+    assert.strictEqual(porChave.get("FAM1").criado_em, "2024-01-01T00:00:00.000Z", "família = filho mais antigo");
+    assert.strictEqual(porChave.get("FAM1").total_catalogo, 1, "1 dos 2 filhos é catálogo (Misto)");
+    assert.strictEqual(porChave.get("MLB-B").criado_em, "2023-05-01T10:00:00.000Z", "Date do pg vira ISO");
+    assert.strictEqual(porChave.get("MLB-C").criado_em, null);
+
+    // Caminho padrão (sem ordenarPor) também traz criado_em no item.
+    const padrao = await listar(undefined);
+    const b = padrao.corpo.anuncios.find((a) => a.item_id === "MLB-B");
+    assert.strictEqual(b.criado_em, "2023-05-01T10:00:00.000Z");
+    console.log("  ✓ AV. criado_asc/criado_desc: família pela criação mais antiga, NULLS LAST; criado_em/total_catalogo na linha");
+  });
+
+  // AW. As chaves novas existem com _asc e _desc; as antigas seguem lá.
+  {
+    const fs = require("fs");
+    const path = require("path");
+    const src = fs.readFileSync(path.join(__dirname, "../controllers/meliAnunciosController.js"), "utf8");
+    for (const base of ["faturamento", "curvaAbc", "unidades", "margem", "vendidos", "lucro", "preco", "criado"]) {
+      for (const dir of ["asc", "desc"]) assert.ok(src.includes(`  ${base}_${dir}: {`), `${base}_${dir} em ORDENACOES_GLOBAIS`);
+    }
+    console.log("  ✓ AW. ORDENACOES_GLOBAIS: vendidos/lucro/preco/criado com _asc e _desc, antigas intactas");
   }
 
   console.log("meliAnunciosOrdenacaoGlobal.test.js passed");

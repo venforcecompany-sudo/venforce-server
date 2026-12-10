@@ -30,6 +30,7 @@ const promocoesService = require("../services/meliAnuncios/meliPromocoesService"
 const promocoesEscritaService = require("../services/meliAnuncios/meliPromocoesEscritaService");
 const promocoesRebateService = require("../services/meliAnuncios/meliPromocoesRebateService");
 const promocoesTransferenciaService = require("../services/meliAnuncios/meliPromocoesTransferenciaService");
+const promocoesEnvioService = require("../services/meliAnuncios/meliPromocoesEnvioService");
 const metricas7dService = require("../services/meliAnuncios/meliMetricas7dService");
 const precoAoVivoService = require("../services/meliAnuncios/meliPrecoAoVivoService");
 const custosLoteService = require("../services/meliAnuncios/meliCustosLoteService");
@@ -38,6 +39,7 @@ const custosPlanilhaService = require("../services/meliAnuncios/meliCustosPlanil
 const { registrarLog, extrairIp, dadosUsuarioDeReq } = require("../services/activityLogService");
 const motorMargemService = require("../services/motorMargem/motorMargemService");
 const cliente360ProdutosEngine = require("../services/cliente360/cliente360ProdutosEngine");
+const { realizadoDoAgregado } = require("../services/motorMargem/marginRealizadoKpis");
 const marginEngine = require("../services/motorMargem/core/marginEngine");
 const margemConfiavel = require("../services/motorMargem/margemConfiavel");
 const { reclassificarStatus } = require("../services/motorMargem/margemAtualRebate");
@@ -296,6 +298,24 @@ const ORDENACOES_GLOBAIS = {
   unidades_desc: { campo: "unidadesVendidas7d", direcao: "desc" },
   margem_asc: { campo: "margemProjetada", direcao: "asc" },
   margem_desc: { campo: "margemProjetada", direcao: "desc" },
+  // Período do Motor (mesma janela de faturamento): unidades vendidas e lucro
+  // realizado — mesmo caminho do Motor que faturamento.
+  vendidos_asc: { campo: "vendidos", direcao: "asc" },
+  vendidos_desc: { campo: "vendidos", direcao: "desc" },
+  lucro_asc: { campo: "lucro", direcao: "asc" },
+  lucro_desc: { campo: "lucro", direcao: "desc" },
+  // Só a tabela (sem Motor): preço atual (família = menor preço dos filhos) e
+  // data de criação no ML (família = a mais antiga dos filhos).
+  preco_asc: { campo: "preco", direcao: "asc" },
+  preco_desc: { campo: "preco", direcao: "desc" },
+  criado_asc: { campo: "criado", direcao: "asc" },
+  criado_desc: { campo: "criado", direcao: "desc" },
+};
+// Critérios cujo ranking sai de montarFaturamento (Motor), e o mapa lido.
+const CAMPOS_FATURAMENTO = {
+  faturamento: { porItem: "porItem", porFamilia: "porFamilia", resposta: "faturamentoPercentual" },
+  vendidos: { porItem: "porItemUnidades", porFamilia: "porFamiliaUnidades", resposta: "faturamentoUnidades" },
+  lucro: { porItem: "porItemLucro", porFamilia: "porFamiliaLucro", resposta: "faturamentoLucro" },
 };
 const CURVA_ABC_ORDEM = { A: 1, B: 2, C: 3 };
 
@@ -574,6 +594,26 @@ async function anexarMargemProjetadaNaPagina(anuncios, { clienteId, clienteConta
   }
 }
 
+// Células de período do Motor numa página já montada. Valores absolutos (R$,
+// unidades, lucro) e o percentual vêm de montarFaturamento; a classe ABC de
+// montarCurvaAbc. Todos null quando a linha não vendeu no período.
+function anexarCamposDoMotor(anuncios, fat, abc) {
+  const ouNull = (mapa, chave) => (mapa && mapa[chave] != null ? mapa[chave] : null);
+  for (const anuncio of anuncios) {
+    const fam = anuncio.tipo === "familia";
+    const k = fam ? anuncio.family_id : anuncio.item_id;
+    anuncio.faturamentoPercentual = ouNull(fam ? fat.porFamilia : fat.porItem, k);
+    anuncio.faturamentoValor = ouNull(fam ? fat.porFamiliaValor : fat.porItemValor, k);
+    anuncio.faturamentoUnidades = ouNull(fam ? fat.porFamiliaUnidades : fat.porItemUnidades, k);
+    anuncio.faturamentoPrecoMedio = ouNull(fam ? fat.porFamiliaPrecoMedio : fat.porItemPrecoMedio, k);
+    anuncio.faturamentoLucro = ouNull(fam ? fat.porFamiliaLucro : fat.porItemLucro, k);
+    anuncio.faturamentoLucroSemCalculo = !!(fam ? fat.porFamiliaLucroSemCalculo : fat.porItemLucroSemCalculo)[k];
+    anuncio.faturamentoMargemPeriodo = ouNull(fam ? fat.porFamiliaMargemPeriodo : fat.porItemMargemPeriodo, k);
+    anuncio.faturamentoPeriodoDias = fat.periodoDias != null ? fat.periodoDias : null;
+    if (abc) anuncio.curvaAbc = ouNull(fam ? abc.porFamilia : abc.porItem, k);
+  }
+}
+
 async function listarAgrupadoOrdenadoPorMotor({ cliente, clienteContaId, includeLegacy, q, status, filtro, baseCustoId, page, limit, config }) {
   const chaves = await familiaService.listarChavesFiltradas({
     clienteId: cliente.id, clienteContaId, includeLegacy, q, status, filtro, baseCustoId,
@@ -595,8 +635,30 @@ async function listarAgrupadoOrdenadoPorMotor({ cliente, clienteContaId, include
 
   let ranking;
   let campoResposta;
+  // Faturamento/Curva ABC do Motor, quando o ranking veio dele — a página
+  // final ganha as células de período (ver anexarCamposDoMotor).
+  let motorFat = null;
+  let motorAbc = null;
 
-  if (config.campo === "unidadesVendidas7d") {
+  if (config.campo === "preco" || config.campo === "criado") {
+    // Sem Motor: o valor já vem por grupo de LISTAR_CHAVES_FILTRADAS
+    // (MIN(preco)/MIN(ml_date_created)). Sem valor → fim (NULLS LAST). A
+    // célula usa `preco`/`preco_min`/`criado_em` da própria linha, então
+    // não há campo de resposta extra.
+    campoResposta = null;
+    ranking = { porItem: {}, porFamilia: {} };
+    for (const c of chaves) {
+      let v;
+      if (config.campo === "preco") {
+        v = c.preco_min != null && Number.isFinite(Number(c.preco_min)) ? Number(c.preco_min) : null;
+      } else {
+        const t = c.criado_min != null ? new Date(c.criado_min).getTime() : NaN;
+        v = Number.isFinite(t) ? t : null;
+      }
+      if (c.family_id != null) ranking.porFamilia[c.family_id] = v;
+      else ranking.porItem[c.item_id] = v;
+    }
+  } else if (config.campo === "unidadesVendidas7d") {
     campoResposta = "unidadesVendidas7d";
 
     let mlUserId = null;
@@ -710,10 +772,30 @@ async function listarAgrupadoOrdenadoPorMotor({ cliente, clienteContaId, include
     }
 
     const { porMlb, periodo } = motorResultado;
-    ranking = config.campo === "faturamento"
-      ? montarFaturamento(porMlb, todosItemIds, periodo, porFamiliaItens)
-      : montarCurvaAbc(porMlb, todosItemIds, periodo, porFamiliaItens);
-    campoResposta = config.campo === "faturamento" ? "faturamentoPercentual" : "curvaAbc";
+    try {
+      motorFat = montarFaturamento(porMlb, todosItemIds, periodo, porFamiliaItens);
+      motorAbc = montarCurvaAbc(porMlb, todosItemIds, periodo, porFamiliaItens);
+    } catch (err) {
+      console.error(
+        "[anuncios-meli] listarAgrupadoOrdenadoPorMotor: erro ao montar o ranking do Motor, caindo para ordem padrão:",
+        err.message
+      );
+      return fallbackOrdenacaoIndisponivel({
+        cliente, clienteContaId, includeLegacy, q, status, filtro, baseCustoId, page, limit,
+        indisponivel: { codigo: "ERRO_INESPERADO", mensagem: "Não foi possível ordenar globalmente no momento." },
+      });
+    }
+    const mapa = CAMPOS_FATURAMENTO[config.campo];
+    if (mapa) {
+      ranking = { ...motorFat, porItem: motorFat[mapa.porItem], porFamilia: motorFat[mapa.porFamilia] };
+      campoResposta = mapa.resposta;
+    } else {
+      // Curva ABC continua como sempre foi: só a classe, sem as células de
+      // faturamento (contrato já existente).
+      ranking = motorAbc;
+      campoResposta = "curvaAbc";
+      motorFat = null;
+    }
   }
 
   const comValor = chaves.map((c) => {
@@ -761,26 +843,16 @@ async function listarAgrupadoOrdenadoPorMotor({ cliente, clienteContaId, include
   });
 
   const valorPorChave = new Map(paginaComValor.map((x) => [x.chave.grupo_key, x.valorBruto]));
-  for (const anuncio of anuncios) {
-    const chave = anuncio.tipo === "familia" ? `fam:${anuncio.family_id}` : `item:${anuncio.item_id}`;
-    anuncio[campoResposta] = valorPorChave.has(chave) ? valorPorChave.get(chave) : null;
-  }
-  // Valor absoluto (R$) junto do percentual que decidiu a posição — mesma
-  // fonte (ranking.porItemValor/porFamiliaValor), nunca um recálculo. Só
-  // existe quando o critério é faturamento (Curva ABC não tem "valor").
-  if (config.campo === "faturamento") {
+  if (campoResposta) {
     for (const anuncio of anuncios) {
-      anuncio.faturamentoValor = anuncio.tipo === "familia"
-        ? (ranking.porFamiliaValor[anuncio.family_id] != null ? ranking.porFamiliaValor[anuncio.family_id] : null)
-        : (ranking.porItemValor[anuncio.item_id] != null ? ranking.porItemValor[anuncio.item_id] : null);
-      const mapaUn = anuncio.tipo === "familia" ? ranking.porFamiliaUnidades : ranking.porItemUnidades;
-      const chaveUn = anuncio.tipo === "familia" ? anuncio.family_id : anuncio.item_id;
-      anuncio.faturamentoUnidades = mapaUn && mapaUn[chaveUn] != null ? mapaUn[chaveUn] : null;
-      const mapaMedio = anuncio.tipo === "familia" ? ranking.porFamiliaPrecoMedio : ranking.porItemPrecoMedio;
-      anuncio.faturamentoPrecoMedio = mapaMedio && mapaMedio[chaveUn] != null ? mapaMedio[chaveUn] : null;
-      anuncio.faturamentoPeriodoDias = ranking.periodoDias != null ? ranking.periodoDias : null;
+      const chave = anuncio.tipo === "familia" ? `fam:${anuncio.family_id}` : `item:${anuncio.item_id}`;
+      anuncio[campoResposta] = valorPorChave.has(chave) ? valorPorChave.get(chave) : null;
     }
   }
+  // Ranking veio de montarFaturamento (faturamento/vendidos/lucro): a página
+  // ganha TODAS as células de período (e a Curva ABC) da mesma fonte que
+  // decidiu a posição, nunca um recálculo.
+  if (motorFat) anexarCamposDoMotor(anuncios, motorFat, motorAbc);
   // Campos extras da margem projetada. `campoResposta` já escreveu o valor
   // GENÉRICO de ranking em `margemProjetadaPercent` (linha ~634) — pra família
   // esse valor é `ranking.porFamilia[family_id]`, que agora é a MÉDIA (ver
@@ -1229,6 +1301,22 @@ function precoMedioDe(receita, unidades) {
 // exatamente como estavam, e o valor absoluto nunca é derivado do percentual
 // (que já chega arredondado a 4 casas) porque isso perderia centavos (ver
 // auditoria "Curva ABC sempre visível + faturamento absoluto").
+function round1(v) { return Math.round(v * 10) / 10; }
+function round2(v) { return Math.round(v * 100) / 100; }
+
+// Lucro realizado de UM anúncio no período — a MESMA conta de
+// marginRealizadoKpis.agregarKpisRealizados (margem × preço/un × unidades).
+// `vendeu`: teve unidade no período; `lucro` null quando não calculável.
+function lucroDoAgregado(agregado) {
+  if (!agregado || !(agregado.unidades > 0)) return { vendeu: false, lucro: null, receita: 0 };
+  let r = null;
+  try { r = realizadoDoAgregado(agregado); } catch (_) { r = null; }
+  if (!r || !r.realized || !r.realized.computable || r.price === null) {
+    return { vendeu: true, lucro: null, receita: 0 };
+  }
+  return { vendeu: true, lucro: r.realized.margin * r.price * r.resumo.unidades, receita: agregado.receita || 0 };
+}
+
 function montarFaturamento(porMlb, itemIds, periodo, porFamiliaItens) {
   let receitaTotalPeriodo = 0;
   for (const agregado of porMlb.values()) receitaTotalPeriodo += agregado.receita || 0;
@@ -1240,6 +1328,12 @@ function montarFaturamento(porMlb, itemIds, periodo, porFamiliaItens) {
   // null quando o item não vendeu — sem venda é ausência, como o percentual.
   const porItemUnidades = {};
   const porItemPrecoMedio = {};
+  // Lucro REALIZADO no período (R$) e margem do período (% sobre a receita
+  // dos calculáveis) — ver lucroDoAgregado. SemCalculo: vendeu, mas faltou
+  // custo/comissão/frete pra fechar a conta.
+  const porItemLucro = {};
+  const porItemLucroSemCalculo = {};
+  const porItemMargemPeriodo = {};
   for (const itemId of itemIds) {
     const agregado = porMlb.get(String(itemId));
     const receita = agregado ? agregado.receita : null;
@@ -1250,22 +1344,41 @@ function montarFaturamento(porMlb, itemIds, periodo, porFamiliaItens) {
     porItemValor[itemId] = receita != null ? Math.round(receita * 100) / 100 : null;
     porItemUnidades[itemId] = receita != null && agregado ? agregado.unidades || 0 : null;
     porItemPrecoMedio[itemId] = receita != null && agregado ? precoMedioDe(receita, unidadesComReceita(agregado)) : null;
+    const l = lucroDoAgregado(agregado);
+    porItemLucro[itemId] = l.lucro != null ? round2(l.lucro) : null;
+    porItemLucroSemCalculo[itemId] = l.vendeu && l.lucro == null;
+    porItemMargemPeriodo[itemId] = l.lucro != null && l.receita > 0 ? round1((l.lucro / l.receita) * 100) : null;
   }
 
   const porFamilia = {};
   const porFamiliaValor = {};
   const porFamiliaUnidades = {};
   const porFamiliaPrecoMedio = {};
+  const porFamiliaLucro = {};
+  const porFamiliaLucroSemCalculo = {};
+  const porFamiliaMargemPeriodo = {};
   for (const [familyId, itensDaFamilia] of (porFamiliaItens || new Map())) {
     let receitaFamilia = 0;
     let teveReceita = false;
     let unidadesFamilia = 0;
     let unidadesComReceitaFamilia = 0;
+    // Lucro da família = soma dos filhos calculáveis; receita do mesmo recorte.
+    let lucroFamilia = 0;
+    let receitaCalculavel = 0;
+    let teveCalculavel = false;
+    let teveSemCalculo = false;
     for (const itemId of itensDaFamilia) {
       const agregado = porMlb.get(String(itemId));
       if (agregado && agregado.receita) { receitaFamilia += agregado.receita; teveReceita = true; }
       if (agregado) { unidadesFamilia += agregado.unidades || 0; unidadesComReceitaFamilia += unidadesComReceita(agregado); }
+      const l = lucroDoAgregado(agregado);
+      if (l.lucro != null) { lucroFamilia += l.lucro; receitaCalculavel += l.receita; teveCalculavel = true; }
+      else if (l.vendeu) teveSemCalculo = true;
     }
+    porFamiliaLucro[familyId] = teveCalculavel ? round2(lucroFamilia) : null;
+    porFamiliaLucroSemCalculo[familyId] = !teveCalculavel && teveSemCalculo;
+    porFamiliaMargemPeriodo[familyId] = teveCalculavel && receitaCalculavel > 0
+      ? round1((lucroFamilia / receitaCalculavel) * 100) : null;
     porFamilia[familyId] =
       teveReceita && receitaTotalPeriodo > 0
         ? Math.round((receitaFamilia / receitaTotalPeriodo) * 10000) / 10000
@@ -1278,6 +1391,8 @@ function montarFaturamento(porMlb, itemIds, periodo, porFamiliaItens) {
   return {
     periodoDias: diasNoPeriodo(periodo), receitaTotalPeriodo, porItem, porFamilia, porItemValor, porFamiliaValor,
     porItemUnidades, porFamiliaUnidades, porItemPrecoMedio, porFamiliaPrecoMedio,
+    porItemLucro, porFamiliaLucro, porItemLucroSemCalculo, porFamiliaLucroSemCalculo,
+    porItemMargemPeriodo, porFamiliaMargemPeriodo,
   };
 }
 
@@ -2460,6 +2575,83 @@ async function promocoesTransferirExecutar(req, res) {
     return responderRebate(res, out);
   } catch (err) {
     return tratarErroRebate(res, err, "promocoesTransferirExecutar");
+  }
+}
+
+// ----------------------------------------------------------------------------
+// "Enviar para promoção" (meliPromocoesEnvioService): põe os anúncios numa
+// promoção em que o vendedor define o preço (DEAL/SELLER_CAMPAIGN), no preço
+// que dá a margem alvo. Mesma fiação do Radar e da transferência.
+//   POST /anuncios-meli/promocoes-envio/previa
+//        body: { clienteSlug, clienteContaId?, promocao:{id,tipo}, metaPct, itemIds, recarregar? }
+//   POST /anuncios-meli/promocoes-envio/envios          (preparo: confere os preços, job, só leitura)
+//        body: { clienteSlug, clienteContaId?, promocao:{id,tipo}, metaPct, itemIds }
+//   GET  /anuncios-meli/promocoes-envio/envios/:envioId?clienteSlug=&clienteContaId=
+//   POST /anuncios-meli/promocoes-envio/envios/:envioId/enviar  (ESCRITA REAL, confirmada)
+//        body: { clienteSlug, clienteContaId?, itemIds }
+// As promoções da conta vêm de GET /promocoes-transferir/promocoes.
+// ----------------------------------------------------------------------------
+function tratarErroEnvio(res, err, rotulo) {
+  if (err.code === "MULTIPLE_MARKETPLACE_ACCOUNTS") return responderAmbiguidade(res, err);
+  if (err.statusCode && err.statusCode < 500 && err.code) {
+    return res.status(err.statusCode).json({ ok: false, codigo: err.code, motivo: err.message });
+  }
+  console.error(`[anuncios-meli] ${rotulo}:`, err.message);
+  return res.status(500).json({ ok: false, motivo: "Erro interno em Enviar para promoção." });
+}
+
+async function promocoesEnvioPrevia(req, res) {
+  try {
+    const r = await resolverClienteEContaRebate(req, res, "body", true);
+    if (!r) return undefined;
+    const out = await promocoesEnvioService.previa({ cliente: r.cliente, contexto: r.contexto, body: req.body || {} });
+    return responderRebate(res, out);
+  } catch (err) {
+    return tratarErroEnvio(res, err, "promocoesEnvioPrevia");
+  }
+}
+
+async function promocoesEnvioIniciar(req, res) {
+  try {
+    const r = await resolverClienteEContaRebate(req, res, "body", true);
+    if (!r) return undefined;
+    const out = await promocoesEnvioService.iniciarPreparo({
+      cliente: r.cliente, contexto: r.contexto, body: req.body || {}, user: req.user || null,
+    });
+    return responderRebate(res, out);
+  } catch (err) {
+    return tratarErroEnvio(res, err, "promocoesEnvioIniciar");
+  }
+}
+
+async function promocoesEnvioLer(req, res) {
+  try {
+    const r = await resolverClienteEContaRebate(req, res, "query", false);
+    if (!r) return undefined;
+    const out = await promocoesEnvioService.lerEnvio({
+      envioId: req.params.envioId, cliente: r.cliente, mlUserId: r.contexto.mlUserId,
+    });
+    return responderRebate(res, out);
+  } catch (err) {
+    return tratarErroEnvio(res, err, "promocoesEnvioLer");
+  }
+}
+
+async function promocoesEnvioEnviar(req, res) {
+  try {
+    const r = await resolverClienteEContaRebate(req, res, "body", true);
+    if (!r) return undefined;
+    const out = await promocoesEnvioService.iniciarExecucao({
+      envioId: req.params.envioId,
+      cliente: r.cliente,
+      mlUserId: r.contexto.mlUserId,
+      body: req.body || {},
+      user: req.user || null,
+      ip: req.headers ? extrairIp(req) : null,
+    });
+    return responderRebate(res, out);
+  } catch (err) {
+    return tratarErroEnvio(res, err, "promocoesEnvioEnviar");
   }
 }
 
@@ -4254,6 +4446,10 @@ module.exports = {
   promocoesTransferirItens,
   promocoesTransferirCriar,
   promocoesTransferirExecutar,
+  promocoesEnvioPrevia,
+  promocoesEnvioIniciar,
+  promocoesEnvioLer,
+  promocoesEnvioEnviar,
   atualizarEstoqueVariacaoLegado,
   atualizarConteudo,
   adicionarImagem,
