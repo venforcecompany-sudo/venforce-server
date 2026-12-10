@@ -5,20 +5,16 @@
 // outro valor, inclusive "1"/"false", é OFF). Sem a flag, não existe timer nem
 // chamada de escrita; configuração/prévia/histórico continuam funcionando.
 //
-// A cada tick (default 5 min):
-//   - antes da hora local configurada (default 09:00, America/Sao_Paulo): não
-//     faz nada;
-//   - depois: chama service.executarRecorrencias, que reconcilia execuções
-//     ambíguas por GET e cria no máximo UMA oferta por loja/dia (índice único
-//     no banco). Repetir o tick no mesmo dia é seguro: o banco barra o claim.
+// A partir da virada (00:00 America/Sao_Paulo) o worker mantém a próxima
+// diária futura; não existe mais barreira de 09:00. O tick é curto e pode
+// rodar antes das 09:00 (ativação/retomada também tentam na hora).
 //
 // Nunca chama delete/update de oferta: pausar/desligar não cancela nada.
 const {
   TZ_PADRAO,
   parseHora,
-  partesNoFuso,
 } = require("./shopeeFlashSaleRecorrenciaDominio");
-const { horaDoEnv, workerHabilitadoDoEnv } = require("./shopeeFlashSaleRecorrenciaService");
+const { horaDoEnv, workerHabilitadoDoEnv, MODO_VIGENCIA } = require("./shopeeFlashSaleRecorrenciaService");
 
 const LOG = "[Shopee Recorrencia]";
 const INTERVALO_PADRAO_MS = 5 * 60 * 1000;
@@ -52,12 +48,6 @@ function createShopeeFlashSaleRecorrenciaWorker({
     return workerHabilitadoDoEnv(env);
   }
 
-  function dentroDaHora(nowMs) {
-    const alvo = parseHora(estado.hora) || parseHora("09:00");
-    const p = partesNoFuso(nowMs, timeZone);
-    return p.hora > alvo.hora || (p.hora === alvo.hora && p.minuto >= alvo.minuto);
-  }
-
   function codigoSeguro(err) {
     return err && typeof err.code === "string" ? err.code.slice(0, 64) : "ERRO_INTERNO";
   }
@@ -66,7 +56,6 @@ function createShopeeFlashSaleRecorrenciaWorker({
     if (estado.parado) return { executado: false, motivo: "PARADO" };
     if (!habilitado()) return { executado: false, motivo: "DESLIGADO" };
     if (estado.emExecucao) return { executado: false, motivo: "EM_ANDAMENTO" };
-    if (!dentroDaHora(agora())) return { executado: false, motivo: "FORA_DO_HORARIO" };
     estado.emExecucao = true;
     try {
       const resultado = await getService().executarRecorrencias({ agoraMs: agora() });
@@ -116,6 +105,7 @@ function createShopeeFlashSaleRecorrenciaWorker({
     return {
       iniciado: estado.iniciado,
       habilitado: habilitado(),
+      modo: MODO_VIGENCIA,
       hora: estado.hora,
       timezone: timeZone,
       intervaloMs: estado.intervaloMs,

@@ -4,9 +4,11 @@
 // - Nunca guarda token/partner key: só ids, regra, snapshot de itens/preços da
 //   oferta-base e o estado das execuções.
 // - Toda leitura/escrita de configuração filtra cliente_conta_id (tenant+conta).
-// - `criarExecucao` é o claim atômico: os índices únicos (recorrencia_id,
-//   dia_execucao) e (shop_id, dia) parcial impedem duas criações no mesmo
-//   dia/loja. Conflito = { criado:false }, nunca exceção.
+// - `criarExecucaoClaim` é o claim atômico da vigência: trava a recorrência
+//   (cliente_conta_id) FOR UPDATE, revalida ativa/tenant/shop/snapshot e insere
+//   pendente na mesma transação. O índice único parcial (shop_id, dia) segue
+//   barrando duas ofertas vivas no mesmo dia/loja; (recorrencia_id,
+//   dia_execucao) é auditoria não única (retry por cooldown, não por dia civil).
 // - `db` é injetável (testes); o default é o pool do processo, resolvido de
 //   forma preguiçosa.
 
@@ -69,16 +71,17 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
     return (r && r.rows && r.rows[0]) || null;
   }
 
-  async function listarAtivas(limite = 20) {
+  async function listarAtivas(limite = 20, { aposId = 0 } = {}) {
     const limiteSeguro = Math.min(Math.max(Number(limite) || 20, 1), 100);
+    const apos = Number.isSafeInteger(Number(aposId)) && Number(aposId) > 0 ? Number(aposId) : 0;
     const r = await obterDb().query(
       `SELECT ${COLUNAS_CONFIG}
          FROM shopee_flash_sale_recorrencias r
          LEFT JOIN shopee_flash_sale_recorrencia_snapshots s ON s.id = r.snapshot_id
-        WHERE r.ativa = TRUE
+        WHERE r.ativa = TRUE AND ($2::bigint = 0 OR r.id > $2::bigint)
         ORDER BY r.id
         LIMIT $1`,
-      [limiteSeguro]
+      [limiteSeguro, apos]
     );
     return r.rows;
   }
@@ -87,6 +90,7 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
   // `snapshot.fingerprint` igual ao snapshot ativo reusa a mesma versão;
   // diferente cria a próxima versão.
   async function salvarConfig(dados) {
+    let ativacaoTransicionada = false;
     return comTransacao(async (client) => {
       const atual = (await client.query(
         "SELECT id, cliente_id, shop_id, snapshot_id, ativa FROM shopee_flash_sale_recorrencias WHERE cliente_conta_id = $1 FOR UPDATE",
@@ -102,6 +106,7 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
       // ativa ausente = preservar o valor lido SOB O LOCK (uma pausa/retomada
       // concorrente durante as leituras da Shopee vence). Config nova = false.
       const ativa = dados.ativa === undefined ? (atual ? atual.ativa === true : false) : dados.ativa === true;
+      ativacaoTransicionada = ativa === true && !(atual && atual.ativa === true);
 
       let recorrenciaId = atual ? Number(atual.id) : null;
       let snapshotId = null;
@@ -177,20 +182,33 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
           WHERE r.id = $1`,
         [recorrenciaId]
       );
-      return r.rows[0] || null;
+      const row = r.rows[0] || null;
+      if (row) row.ativacao_transicionada = ativacaoTransicionada;
+      return row;
     });
   }
 
   async function atualizarAtiva({ clienteContaId, ativa, userId = null }) {
-    const r = await obterDb().query(
-      `UPDATE shopee_flash_sale_recorrencias
-          SET ativa = $2, atualizado_por = $3, atualizado_em = NOW()
-        WHERE cliente_conta_id = $1
-        RETURNING id`,
-      [Number(clienteContaId), ativa === true, userId]
-    );
-    if (!r.rows.length) return null;
-    return obterRecorrenciaPorConta(clienteContaId);
+    let ativacaoTransicionada = false;
+    const row = await comTransacao(async (client) => {
+      const atual = (await client.query(
+        "SELECT id, ativa FROM shopee_flash_sale_recorrencias WHERE cliente_conta_id = $1 FOR UPDATE",
+        [Number(clienteContaId)]
+      )).rows[0] || null;
+      if (!atual) return null;
+      ativacaoTransicionada = ativa === true && atual.ativa !== true;
+      await client.query(
+        `UPDATE shopee_flash_sale_recorrencias
+            SET ativa = $2, atualizado_por = $3, atualizado_em = NOW()
+          WHERE id = $1`,
+        [Number(atual.id), ativa === true, userId]
+      );
+      return Number(atual.id);
+    });
+    if (row == null) return null;
+    const completo = await obterRecorrenciaPorConta(clienteContaId);
+    if (completo) completo.ativacao_transicionada = ativacaoTransicionada;
+    return completo;
   }
 
   async function registrarEvento({ recorrenciaId, clienteContaId, tipo, detalhe = null, userId = null }) {
@@ -228,6 +246,138 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
     );
     if (!r.rows.length) return { criado: false, motivo: "DIA_JA_TENTADO" };
     return { criado: true, execucao: r.rows[0] };
+  }
+
+  // Claim da vigência: a linha da recorrência é travada primeiro (serializa
+  // alvos da mesma loja) e CADA checagem seguinte roda em statement próprio no
+  // READ COMMITTED — nunca um único CTE com snapshot anterior à espera do lock.
+  async function criarExecucaoClaim(dados) {
+    if (!dados || typeof dados !== "object" || !dados.hoje || !dados.dia) {
+      return { criado: false, motivo: "PARAMETRO_INVALIDO" };
+    }
+    return comTransacao(async (client) => {
+      const rec = (await client.query(
+        `SELECT id, cliente_id, shop_id, snapshot_id, ativa
+           FROM shopee_flash_sale_recorrencias
+          WHERE cliente_conta_id = $1
+          FOR UPDATE`,
+        [Number(dados.clienteContaId)]
+      )).rows[0] || null;
+      if (!rec) return { criado: false, motivo: "SEM_CONFIGURACAO" };
+      if (Number(rec.id) !== Number(dados.recorrenciaId)
+        || Number(rec.cliente_id) !== Number(dados.clienteId)
+        || String(rec.shop_id) !== String(dados.shopId)) {
+        return { criado: false, motivo: "CONFIG_ALTERADA" };
+      }
+      if (rec.ativa !== true) return { criado: false, motivo: "PAUSADA" };
+      if (dados.snapshotId != null && Number(rec.snapshot_id) !== Number(dados.snapshotId)) {
+        return { criado: false, motivo: "CONFIG_ALTERADA" };
+      }
+
+      // EM_VOO/ambíguo: qualquer execução sem desfecho que possa estar criando
+      // oferta bloqueia novo alvo. É proteção SEPARADA da cobertura.
+      const emVoo = (await client.query(
+        `SELECT 1 FROM shopee_flash_sale_recorrencia_execucoes
+          WHERE shop_id = $1
+            AND status IN ('pendente', 'criando', 'incerta', 'itens_pendentes')
+            AND (dia IS NULL OR dia >= $2::date)
+          LIMIT 1`,
+        [String(dados.shopId), dados.hoje]
+      )).rows.length > 0;
+      if (emVoo) return { criado: false, motivo: "EM_VOO" };
+
+      // Cobertura futura válida é TETO: um alvo não pode ficar depois dela.
+      // O dia de HOJE já começou; ele nunca cobre o dia seguinte.
+      const coberto = (await client.query(
+        `SELECT 1 FROM shopee_flash_sale_recorrencia_execucoes
+          WHERE shop_id = $1
+            AND dia IS NOT NULL
+            AND dia > $2::date
+            AND dia <= $3::date
+            AND status IN ('pendente', 'criando', 'criada', 'parcial', 'sem_itens',
+                           'itens_pendentes', 'incerta', 'reconciliada')
+          LIMIT 1`,
+        [String(dados.shopId), dados.hoje, dados.dia]
+      )).rows.length > 0;
+      if (coberto) return { criado: false, motivo: "HISTORICO_NAO_CONFIRMADO" };
+
+      const r = await client.query(
+        `INSERT INTO shopee_flash_sale_recorrencia_execucoes
+           (recorrencia_id, cliente_id, cliente_conta_id, shop_id, snapshot_id, dia, dia_execucao,
+            status, timeslot_id, janela_inicio, janela_fim, itens_json, itens_anuncios,
+            itens_variacoes, itens_unidades, itens_ignorados, ofertas_antes_json,
+            erro_codigo, erro_detalhe_json, tentativas)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,1)
+         ON CONFLICT DO NOTHING
+         RETURNING *`,
+        [
+          dados.recorrenciaId, dados.clienteId, dados.clienteContaId, dados.shopId,
+          dados.snapshotId || null, dados.dia, dados.diaExecucao,
+          dados.status || "pendente", dados.timeslotId == null ? null : dados.timeslotId,
+          dados.janelaInicio == null ? null : new Date(dados.janelaInicio * 1000),
+          dados.janelaFim == null ? null : new Date(dados.janelaFim * 1000),
+          dados.itens == null ? null : JSON.stringify(dados.itens),
+          dados.itensAnuncios || 0, dados.itensVariacoes || 0,
+          dados.itensUnidades || 0, dados.itensIgnorados || 0,
+          JSON.stringify(dados.ofertasAntes || []),
+          dados.erroCodigo || null, dados.erroDetalhe ? JSON.stringify(dados.erroDetalhe) : null,
+        ]
+      );
+      if (!r.rows.length) return { criado: false, motivo: "DIA_JA_TENTADO" };
+      return { criado: true, execucao: r.rows[0] };
+    });
+  }
+
+  // Promoção pendente→criando com CAS e revalidação de ativa/tenant/shop/
+  // snapshot SOB O LOCK da recorrência, imediatamente antes do relógio/POST.
+  // Pausa/config alterada ANTES do CAS finaliza o pendente sem I/O Shopee;
+  // depois da promoção o trabalho é em voo (a pausa não interrompe).
+  async function promoverExecucaoParaCriando(id, dados = {}) {
+    return comTransacao(async (client) => {
+      const rec = (await client.query(
+        `SELECT id, cliente_id, shop_id, snapshot_id, ativa
+           FROM shopee_flash_sale_recorrencias
+          WHERE cliente_conta_id = $1
+          FOR UPDATE`,
+        [Number(dados.clienteContaId)]
+      )).rows[0] || null;
+      let motivo = null;
+      if (!rec) {
+        motivo = "SEM_CONFIGURACAO";
+      } else if (Number(rec.id) !== Number(dados.recorrenciaId)
+        || Number(rec.cliente_id) !== Number(dados.clienteId)
+        || String(rec.shop_id) !== String(dados.shopId)) {
+        motivo = "CONFIG_ALTERADA";
+      } else if (rec.ativa !== true) {
+        motivo = "PAUSADA";
+      } else if (dados.snapshotId != null && Number(rec.snapshot_id) !== Number(dados.snapshotId)) {
+        motivo = "CONFIG_ALTERADA";
+      }
+
+      if (motivo) {
+        const finalizada = (await client.query(
+          `UPDATE shopee_flash_sale_recorrencia_execucoes
+              SET status = 'falhou',
+                  erro_codigo = $2,
+                  finalizado_em = NOW(),
+                  atualizado_em = NOW()
+            WHERE id = $1 AND status = 'pendente'
+            RETURNING *`,
+          [Number(id), motivo === "PAUSADA" ? "PAUSADO_ANTES_DO_POST" : "CONFIG_ALTERADA_ANTES_DO_POST"]
+        )).rows[0] || null;
+        return { promovida: false, motivo, finalizada };
+      }
+
+      const promovida = (await client.query(
+        `UPDATE shopee_flash_sale_recorrencia_execucoes
+            SET status = 'criando', atualizado_em = NOW()
+          WHERE id = $1 AND status = 'pendente'
+          RETURNING *`,
+        [Number(id)]
+      )).rows[0] || null;
+      if (!promovida) return { promovida: false, motivo: "DIA_JA_TENTADO" };
+      return { promovida: true, motivo: null, execucao: promovida };
+    });
   }
 
   async function atualizarExecucao(id, campos = {}, { statusEsperado = null } = {}) {
@@ -291,7 +441,7 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
       `UPDATE shopee_flash_sale_recorrencia_execucoes
           SET reconciliando_desde = NOW(), atualizado_em = NOW()
         WHERE id = $1
-          AND status IN ('incerta', 'itens_pendentes', 'criando')
+          AND status IN ('pendente', 'incerta', 'itens_pendentes', 'criando')
           AND (reconciliando_desde IS NULL
                OR reconciliando_desde <= NOW() - ($2::double precision * INTERVAL '1 millisecond'))
         RETURNING *, dia::text AS dia_texto, dia_execucao::text AS dia_execucao_texto`,
@@ -345,17 +495,19 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
     };
   }
 
-  // 'criando' antigo também entra: o processo pode ter morrido depois do claim
-  // e antes de gravar o flash_sale_id (criação ambígua).
-  async function listarPendentesReconciliacao({ limite = 20, maisAntigoQueMs = 60000 } = {}) {
+  // 'pendente' sem POST e 'criando' antigo também entram: o processo pode ter
+  // morrido no meio. Vigência já iniciada fica fora da varredura repetida (o
+  // claim/auditoria antigos são preservados, mas não travam o próximo dia).
+  async function listarPendentesReconciliacao({ limite = 20, hoje = null, maisAntigoQueMs = 60000 } = {}) {
     const r = await obterDb().query(
       `SELECT *, dia::text AS dia_texto, dia_execucao::text AS dia_execucao_texto
          FROM shopee_flash_sale_recorrencia_execucoes
-        WHERE status IN ('incerta', 'itens_pendentes')
-           OR (status = 'criando' AND atualizado_em <= NOW() - ($1::double precision * INTERVAL '1 millisecond'))
+        WHERE (status IN ('incerta', 'itens_pendentes')
+               OR (status IN ('pendente', 'criando') AND atualizado_em <= NOW() - ($1::double precision * INTERVAL '1 millisecond')))
+          AND ($2::date IS NULL OR dia IS NULL OR dia >= $2::date)
         ORDER BY atualizado_em ASC
-        LIMIT $2`,
-      [Math.max(Number(maisAntigoQueMs) || 60000, 0), Math.min(Math.max(Number(limite) || 20, 1), 100)]
+        LIMIT $3`,
+      [Math.max(Number(maisAntigoQueMs) || 60000, 0), hoje || null, Math.min(Math.max(Number(limite) || 20, 1), 100)]
     );
     return r.rows.map((x) => ({ ...x, dia: x.dia_texto, dia_execucao: x.dia_execucao_texto }));
   }
@@ -368,6 +520,8 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
     atualizarAtiva,
     registrarEvento,
     criarExecucao,
+    criarExecucaoClaim,
+    promoverExecucaoParaCriando,
     atualizarExecucao,
     obterExecucao,
     obterExecucaoDoDiaExecucao,

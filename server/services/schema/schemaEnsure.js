@@ -258,12 +258,18 @@ function margemPrecificacaoDdl() {
 // aplicarSchemaVersionado — marcador por arquivo (o DDL só roda quando o hash
 // do .sql muda), mesma chave/função de advisory lock de antes, e
 // statement_timeout/lock_timeout no DDL. Client/fake de teste: caminho antigo.
-async function aplicarMigrationSerializada(db, ddl, lockKey) {
+//
+// `chave` opcional (padrão: a própria lockKey) permite que uma migration DELTA
+// use um marcador próprio e, ao mesmo tempo, o MESMO advisory lock do
+// baseline — duas instâncias com versões diferentes do código continuam
+// serializadas. No fake sem connect o marcador não é consultado: o DDL roda a
+// cada chamada, como antes.
+async function aplicarMigrationSerializada(db, ddl, lockKey, chave = lockKey) {
   // Pool real: uma conexão dedicada para a transação inteira. Client/fake de
   // teste (sem connect): a própria `db` é a sessão.
   const usaPool = typeof db.connect === "function" && typeof db.release !== "function";
   if (usaPool) {
-    await aplicarSchemaVersionado({ db, chave: lockKey, sql: ddl, lockKey, lockFn: "hashtext" });
+    await aplicarSchemaVersionado({ db, chave, sql: ddl, lockKey, lockFn: "hashtext" });
     return;
   }
   const client = usaPool ? await db.connect() : db;
@@ -389,17 +395,42 @@ async function ensureShopeeGrantsSchema(db = pool) {
 // configuração por tenant+conta, snapshots versionados da oferta-base,
 // execuções (claim de loja/dia + reconciliação) e eventos. A execução real do
 // worker é opt-in por flag; o schema pode ser garantido no boot sempre.
+//
+// Delta incremental (20261210): converte uq_sfsr_exec_run_day de UNIQUE para
+// índice de consulta NÃO único com o MESMO nome físico legado. A unicidade
+// (recorrencia_id, dia_execucao) deixou de ser invariante (retries no mesmo dia
+// civil); todas as linhas e uq_sfsr_exec_shop_day são preservadas. Roda sempre
+// DEPOIS do baseline, com marcador próprio e o mesmo advisory lock, para que
+// reaplicar o baseline antigo (`CREATE UNIQUE INDEX IF NOT EXISTS`) encontre o
+// índice existente e não recrie a unicidade. Drift tratado: tabela existente
+// com índice diário AUSENTE → recria não único; tabela-base ausente →
+// RAISE EXCEPTION (nada é marcado). Índice já não único → no-op verdadeiro.
 const SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION = "20261208_shopee_flash_sale_recorrencia.sql";
+const SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_MIGRATION =
+  "20261210_shopee_flash_sale_recorrencia_run_day_index.sql";
 const SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY = "vf:schema:shopee_flash_sale_recorrencia";
+const SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE =
+  "vf:schema:shopee_flash_sale_recorrencia_run_day_index";
 const shopeeFlashSaleRecorrenciaEmCurso = new WeakMap();
 
 function shopeeFlashSaleRecorrenciaDdl() {
   return fs.readFileSync(path.join(migrationsDir, SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION), "utf8");
 }
 
+function shopeeFlashSaleRecorrenciaRunDayIndexDdl() {
+  return fs.readFileSync(path.join(migrationsDir, SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_MIGRATION), "utf8");
+}
+
 async function ensureShopeeFlashSaleRecorrenciaSchema(db = pool) {
-  return singleFlight(shopeeFlashSaleRecorrenciaEmCurso, db, (chave) =>
-    aplicarMigrationSerializada(chave, shopeeFlashSaleRecorrenciaDdl(), SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY));
+  return singleFlight(shopeeFlashSaleRecorrenciaEmCurso, db, async (chave) => {
+    await aplicarMigrationSerializada(chave, shopeeFlashSaleRecorrenciaDdl(), SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY);
+    await aplicarMigrationSerializada(
+      chave,
+      shopeeFlashSaleRecorrenciaRunDayIndexDdl(),
+      SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY,
+      SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE
+    );
+  });
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -703,6 +734,32 @@ const MIGRATIONS_INVENTARIO = [
       "DROP TABLE shopee_autorizacao_jornada_states, shopee_autorizacao_jornadas " +
       "(nenhuma tabela existente é alterada; grants intocados)",
   },
+  {
+    arquivo: SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_MIGRATION,
+    descricao:
+      "converte uq_sfsr_exec_run_day de índice UNIQUE (recorrencia_id, dia_execucao) para " +
+      "índice de consulta NÃO único com o MESMO nome físico legado; preserva todas as " +
+      "linhas e uq_sfsr_exec_shop_day",
+    tipo: "estrutural (índice)",
+    auto: true,
+    runner: "schemaEnsure.ensureShopeeFlashSaleRecorrenciaSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito:
+      "20261208_shopee_flash_sale_recorrencia.sql (aplicada antes, na mesma trilha e sob o " +
+      "mesmo advisory lock; marcador de versão próprio). Tabela-base ausente faz o delta " +
+      "falhar visivelmente sem gravar o marcador",
+    rollback:
+      "recriar a unicidade (recorrencia_id, dia_execucao) só depois de auditar e resolver " +
+      "duplicatas; enquanto houver colisões o índice único falha. Rollback operacional " +
+      "preferido preserva este índice e mantém o worker desligado",
+    nota:
+      "Nenhuma linha é lida, alterada ou removida. Guarda de catálogo: UNIQUE → converte; " +
+      "já não único → no-op verdadeiro; índice AUSENTE com tabela presente (drift) → cria " +
+      "não único com o nome legado, para um ensure antigo não recriar UNIQUE. O baseline " +
+      "usa CREATE UNIQUE INDEX IF NOT EXISTS e, sob reaplicação, encontra o índice de " +
+      "mesmo nome — a conversão não derruba auditoria. DROP+CREATE na mesma transação.",
+  },
 ];
 
 // Arquivos que QUALQUER runner automático tem permissão de aplicar. Usado por
@@ -743,6 +800,9 @@ module.exports = {
   shopeeFlashSaleRecorrenciaDdl,
   SHOPEE_FLASH_SALE_RECORRENCIA_MIGRATION,
   SHOPEE_FLASH_SALE_RECORRENCIA_LOCK_KEY,
+  shopeeFlashSaleRecorrenciaRunDayIndexDdl,
+  SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_MIGRATION,
+  SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE,
   MIGRATIONS_INVENTARIO,
   MIGRATIONS_AUTO,
   migrationsDir,

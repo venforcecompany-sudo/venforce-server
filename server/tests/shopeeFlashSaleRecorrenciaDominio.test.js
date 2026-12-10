@@ -22,6 +22,7 @@ const {
   inicioDoDiaLocalMs,
   diaLocal,
   planejarDias,
+  selecionarDiaVigencia,
 } = require("../services/shopee/shopeeFlashSaleRecorrenciaDominio");
 
 const TZ = "America/Sao_Paulo";
@@ -250,7 +251,7 @@ test("planejarDias: hoje livre, ocupado, sem período, pausado, próxima e agend
     { timeslot_id: 4, start_time: seg("2026-12-12T03:00:00Z"), end_time: seg("2026-12-13T02:59:59Z") },
   ];
   const ofertas = [
-    { flash_sale_id: 900, status: 1, start_time: seg("2026-12-10T03:00:00Z"), end_time: seg("2026-12-11T02:59:59Z") },
+    { flash_sale_id: 900, status: 1, start_time: seg("2026-12-10T15:00:00Z"), end_time: seg("2026-12-10T18:00:00Z") },
   ];
   const plano = planejarDias({
     agoraMs: agora, dias: 5, timeZone: TZ, horarios: slots, ofertas,
@@ -273,6 +274,32 @@ test("planejarDias: hoje livre, ocupado, sem período, pausado, próxima e agend
   assert.equal(pausado[2].status, "ocupado"); // ocupado tem precedência sobre pausado
 });
 
+test("planejarDias: cobertura integral ativa confirma; desabilitada só reserva o dia", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const slots = [
+    { timeslot_id: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") },
+    { timeslot_id: 2, start_time: seg("2026-12-10T03:00:00Z"), end_time: seg("2026-12-11T02:59:59Z") },
+  ];
+  const integral = { flash_sale_id: 900, status: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") };
+  const ativa = planejarDias({
+    agoraMs: agora, dias: 3, timeZone: TZ, horarios: slots, ofertas: [integral],
+    execucoes: [], ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(ativa[1].status, "agendado");
+  assert.equal(ativa[1].confirmadaAoVivo, true);
+  assert.equal(ativa[1].ofertaExistente.origem, "manual");
+  assert.equal(ativa[2].status, "planejado", "cobertura confirmada é teto para a diária");
+
+  const desabilitada = planejarDias({
+    agoraMs: agora, dias: 3, timeZone: TZ, horarios: slots,
+    ofertas: [{ ...integral, status: 2 }],
+    execucoes: [], ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(desabilitada[1].status, "ocupado");
+  assert.equal(desabilitada[1].confirmadaAoVivo, false);
+  assert.equal(desabilitada[1].motivoCodigo, "OFERTA_NAO_ATIVA");
+});
+
 test("planejarDias: execução da recorrência vira agendado e o dia seguinte é a próxima", () => {
   const agora = Date.parse("2026-12-08T11:00:00Z");
   const slots = [
@@ -286,7 +313,9 @@ test("planejarDias: execução da recorrência vira agendado e o dia seguinte é
   });
   assert.equal(plano[1].status, "agendado");
   assert.equal(plano[1].ofertaExistente.origem, "recorrencia");
-  assert.equal(plano[2].status, "proxima");
+  assert.equal(plano[1].confirmadaAoVivo, false, "histórico nunca confirma");
+  assert.equal(plano[1].motivoCodigo, "NAO_CONFIRMADA_AO_VIVO");
+  assert.equal(plano[2].status, "planejado", "guarda histórica não autoriza pré-agendar depois");
 
   const pulado = planejarDias({
     agoraMs: agora, dias: 3, timeZone: TZ, horarios: slots, ofertas: [],
@@ -296,4 +325,77 @@ test("planejarDias: execução da recorrência vira agendado e o dia seguinte é
   assert.equal(pulado[1].status, "pulada");
   assert.equal(pulado[1].motivoCodigo, "DIA_OCUPADO");
   assert.equal(pulado[2].status, "proxima");
+});
+
+test("selecionarDiaVigencia suspende quando D+1 some da listagem, mesmo com D+2 livre", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const slots = [
+    { timeslot_id: 2, start_time: seg("2026-12-10T03:00:00Z"), end_time: seg("2026-12-11T02:59:59Z") },
+  ];
+  const sel = selecionarDiaVigencia({
+    agoraMs: agora, dias: 4, timeZone: TZ, horarios: slots, ofertas: [], execucoes: [],
+  });
+  assert.equal(sel.alvo, null);
+  assert.equal(sel.suspenso, true);
+  assert.equal(sel.motivo, "LEITURA_INCOMPLETA");
+  assert.equal(sel.diaSuspenso, "2026-12-09");
+});
+
+test("selecionarDiaVigencia só aceita cobertura ativa/integral como teto confirmado", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const slots = [
+    { timeslot_id: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") },
+    { timeslot_id: 2, start_time: seg("2026-12-10T03:00:00Z"), end_time: seg("2026-12-11T02:59:59Z") },
+  ];
+  const integralDesabilitada = {
+    flash_sale_id: 900, status: 2,
+    start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z"),
+  };
+  const sel = selecionarDiaVigencia({
+    agoraMs: agora, dias: 4, timeZone: TZ, horarios: slots,
+    ofertas: [integralDesabilitada], execucoes: [],
+  });
+  assert.equal(sel.alvo && sel.alvo.data, "2026-12-10", "dia reservado pela desabilitada é pulado");
+  assert.equal(sel.teto, null);
+  assert.equal(sel.tetoConfirmado, false);
+  assert.deepEqual(sel.pulados[0], { dia: "2026-12-09", motivo: "DIA_OCUPADO" });
+});
+
+test("planejarDias acha integral ativa mesmo depois de uma parcial na lista", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const slots = [
+    { timeslot_id: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") },
+  ];
+  const parcial = { flash_sale_id: 800, status: 1, start_time: seg("2026-12-09T15:00:00Z"), end_time: seg("2026-12-09T18:00:00Z") };
+  const integral = { flash_sale_id: 900, status: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") };
+  const plano = planejarDias({
+    agoraMs: agora, dias: 2, timeZone: TZ, horarios: slots,
+    ofertas: [parcial, integral], execucoes: [], ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(plano[1].status, "agendado");
+  assert.equal(plano[1].confirmadaAoVivo, true);
+  assert.equal(plano[1].ofertaExistente.flashSaleId, "900");
+});
+
+test("planejarDias: horários ausentes viram pendente/LEITURA_INCOMPLETA, nunca sem_periodo", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const vazio = planejarDias({
+    agoraMs: agora, dias: 3, timeZone: TZ, horarios: [], ofertas: [],
+    execucoes: [], ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(vazio[1].status, "pendente");
+  assert.equal(vazio[1].motivoCodigo, "LEITURA_INCOMPLETA");
+  assert.equal(vazio[1].confirmadaAoVivo, false);
+  assert.equal(vazio[2].status, "pendente");
+
+  const integral = {
+    flash_sale_id: 900, status: 1,
+    start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z"),
+  };
+  const coberto = planejarDias({
+    agoraMs: agora, dias: 2, timeZone: TZ, horarios: [], ofertas: [integral],
+    execucoes: [], ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(coberto[1].status, "agendado");
+  assert.equal(coberto[1].confirmadaAoVivo, true, "cobertura upstream visível continua confirmável sem slots");
 });

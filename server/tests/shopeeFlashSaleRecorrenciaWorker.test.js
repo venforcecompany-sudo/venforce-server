@@ -80,9 +80,9 @@ test("desligado por padrão: iniciar() não agenda timer e tick não executa", a
   assert.equal(falso.chamadas.length, 0);
 });
 
-test("ligado: agenda timer, tick antes da hora não executa e depois da hora executa", async () => {
+test("ligado: agenda timer e tick às 08:30 executa (sem barreira de 09:00)", async () => {
   const timer = criarTimerFalso();
-  let agora = Date.parse("2026-12-08T11:30:00Z"); // 08:30 BRT, antes das 09:00
+  const agora = Date.parse("2026-12-08T11:30:00Z"); // 08:30 BRT
   const { worker, falso } = criarWorker({
     env: { SHOPEE_FLASH_SALE_RECORRENCIA_WORKER_ENABLED: "true", SHOPEE_FLASH_SALE_RECORRENCIA_HORA: "09:00" },
     timer,
@@ -91,13 +91,9 @@ test("ligado: agenda timer, tick antes da hora não executa e depois da hora exe
   assert.equal(worker.iniciar(), true);
   assert.equal(timer.agenda.length, 1);
   assert.equal(timer.agenda[0].ms, 300000);
+  assert.equal(worker.estado().modo, "por_vigencia");
 
-  let r = await worker.dispararTick();
-  assert.equal(r.motivo, "FORA_DO_HORARIO");
-  assert.equal(falso.chamadas.length, 0);
-
-  agora = Date.parse("2026-12-08T12:01:00Z"); // 09:01 BRT
-  r = await worker.dispararTick();
+  const r = await worker.dispararTick();
   assert.equal(r.executado, true);
   assert.equal(falso.chamadas.length, 1);
   assert.equal(falso.chamadas[0].metodo, "executarRecorrencias");
