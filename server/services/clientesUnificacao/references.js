@@ -62,6 +62,10 @@ const authoritative = [
   // Shopee: grant chaveado só pela Conta (sem cliente_id); a Conta sobrevive à
   // unificação com o mesmo id ⇒ o grant segue junto, nada a mover.
   "shopee_grants",
+  // Autorização unificada Shopee (migration 20261210): link e etapas chaveados
+  // só pela Conta; sem token Shopee. Seguem a Conta, nada a mover.
+  "shopee_autorizacao_jornadas",
+  "shopee_autorizacao_jornada_states",
 ];
 const registry = Object.fromEntries([
   ...move.map((t) => [t, "MOVE_TO_CANONICAL"]),

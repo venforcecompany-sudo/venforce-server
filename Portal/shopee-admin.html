@@ -29,6 +29,14 @@
     .msg.warn{background:#fff4d6;color:#7a5200}
     .detail td{background:#fafbfc}
     .actions{display:flex;flex-direction:column;gap:4px}
+    .uni{display:flex;flex-direction:column;gap:8px}
+    .uni-apps{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{display:inline-block;padding:3px 8px;border-radius:99px;font-size:12px;border:1px solid #dfe2e8;background:#fff}
+    .chip.ok{background:#e6f6ea;border-color:#b7e1c1;color:#17602b}
+    .chip.pend{background:#fff4d6;border-color:#f1d68a;color:#7a5200}
+    .chip.re{background:#fde8e8;border-color:#f3b8b8;color:#8a1c1c}
+    .chip.ind{background:#eef0f4;color:#475467}
+    select{padding:6px;border:1px solid #c5cad3;border-radius:6px;font:inherit;background:#fff}
   </style>
 </head>
 <body>
@@ -41,6 +49,7 @@
       <select id="appSel" aria-label="App Shopee">
         <option value="marketing">Marketing</option>
         <option value="erp">ERP (financeiro)</option>
+        <option value="produto">Product</option>
       </select>
       <button id="btnAtualizar" type="button">Atualizar</button>
     </div>
@@ -51,6 +60,7 @@
       <button id="btnLinksSel" type="button" class="primary" disabled>Gerar links dos selecionados</button>
     </div>
     <p class="muted">Links de autorização valem uma vez, por 10 min; deploy/restart do servidor invalida. Não são salvos em lugar nenhum: copie logo após gerar.</p>
+    <p class="muted"><strong>Link unificado</strong> (por conta): um link só para o lojista autorizar ERP, Marketing e Product em sequência. Vale por dias (padrão 72h), sobrevive a deploy, pode ser revogado e só pede o que estiver pendente.</p>
     <div id="aviso"></div>
   </div>
   <div class="card" id="painelLinks" hidden>
@@ -61,9 +71,9 @@
     <table>
       <thead><tr>
         <th><input type="checkbox" id="chkTodos" aria-label="Selecionar todos"></th>
-        <th>Cliente</th><th>Conta</th><th>Shop ID</th><th>Apps</th><th>Status (app)</th><th>Token</th><th>Refresh</th><th>Expira</th><th>Último refresh</th><th>Ações</th>
+        <th>Cliente</th><th>Conta</th><th>Shop ID</th><th>Apps</th><th>Unificado</th><th>Status (app)</th><th>Token</th><th>Refresh</th><th>Expira</th><th>Último refresh</th><th>Ações</th>
       </tr></thead>
-      <tbody id="corpo"><tr><td colspan="11">Carregando…</td></tr></tbody>
+      <tbody id="corpo"><tr><td colspan="12">Carregando…</td></tr></tbody>
     </table>
   </div>
 </main>

@@ -8,11 +8,12 @@
   var token = localStorage.getItem(STORAGE_KEY);
   if (!token) { window.location.replace("index.html"); return; }
 
-  var state = { contas: [], statusPorConta: {}, selecionados: {}, refreshing: {}, linksPorConta: {}, resultados: {} };
+  var state = { contas: [], statusPorConta: {}, selecionados: {}, refreshing: {}, linksPorConta: {}, resultados: {}, unificado: {}, painelUni: {} };
+  var NCOLS = 12;
   var $ = function (id) { return document.getElementById(id); };
   // App selecionado: links, refresh e colunas de token valem para ELE.
   // Cada app tem grant próprio; o fechamento financeiro usa o ERP.
-  var APP_ROTULO = { marketing: "Marketing", erp: "ERP" };
+  var APP_ROTULO = { marketing: "Marketing", erp: "ERP", produto: "Product" };
   function appAtual() { return $("appSel").value; }
 
   function el(tag, text, cls) {
@@ -111,7 +112,7 @@
     var corpo = $("corpo");
     corpo.textContent = "";
     if (!state.contas.length) {
-      var tr0 = el("tr"); var td0 = el("td", "Nenhuma conta Shopee encontrada."); td0.colSpan = 11; tr0.appendChild(td0); corpo.appendChild(tr0);
+      var tr0 = el("tr"); var td0 = el("td", "Nenhuma conta Shopee encontrada."); td0.colSpan = NCOLS; tr0.appendChild(td0); corpo.appendChild(tr0);
     }
     state.contas.forEach(function (c) {
       var id = c.clienteContaId;
@@ -127,10 +128,15 @@
       var tdConta = el("td", "#" + id + " " + (c.conta || "")); tr.appendChild(tdConta);
       tr.appendChild(el("td", g ? g.shopId : (c.lojaVinculada ? c.lojaVinculada + " (vinc.)" : "—"), "mono"));
       var gs = c.grants || {};
+      // Mesma classificação da coluna "Unificado" (servidor): um grant ativo
+      // que exige reautorização não aparece como ✅.
+      var est = (state.unificado[id] && state.unificado[id].estados) || null;
       tr.appendChild(el("td", Object.keys(APP_ROTULO).map(function (a) {
+        if (est && est[a]) return APP_ROTULO[a] + ": " + (ICONE_ESTADO[est[a]] || est[a]);
         var ga = gs[a];
         return APP_ROTULO[a] + ": " + (!ga ? "—" : ga.status === "active" ? "✅" : ga.status);
       }).join(" · ")));
+      tr.appendChild(el("td", textoUnificado(state.unificado[id])));
       tr.appendChild(el("td", statusLinha(c)));
       tr.appendChild(el("td", g ? simNao(s.tokenPresente) : "—"));
       tr.appendChild(el("td", g ? simNao(s.refreshTokenPresente) : "—"));
@@ -146,6 +152,9 @@
         bl.addEventListener("click", function () { gerarLink(c, bl); });
         box.appendChild(bl);
       }
+      var bu = el("button", state.painelUni[id] ? "Fechar link unificado" : "Link unificado"); bu.type = "button";
+      bu.addEventListener("click", function () { alternarPainelUni(c); });
+      box.appendChild(bu);
       if (g) {
         var br = el("button", "Forçar refresh"); br.type = "button";
         br.disabled = !!state.refreshing[id];
@@ -155,11 +164,12 @@
       tda.appendChild(box); tr.appendChild(tda);
       corpo.appendChild(tr);
 
-      var extra = state.linksPorConta[id], res = state.resultados[id];
-      if (extra || res) {
-        var trd = el("tr", null, "detail"); var tdd = el("td"); tdd.colSpan = 11;
+      var extra = state.linksPorConta[id], res = state.resultados[id], uni = state.painelUni[id];
+      if (extra || res || uni) {
+        var trd = el("tr", null, "detail"); var tdd = el("td"); tdd.colSpan = NCOLS;
         if (res) tdd.appendChild(res);
         if (extra) tdd.appendChild(renderLink(extra));
+        if (uni) tdd.appendChild(renderPainelUni(c, uni));
         trd.appendChild(tdd); corpo.appendChild(trd);
       }
     });
@@ -256,6 +266,131 @@
     atualizaBotaoLinks();
   }
 
+
+  // ---------- Link unificado (ERP + Marketing + Product num link só) ----------
+  var ESTADO_UNI = {
+    conectado: ["✅ Conectado", "ok"],
+    renovavel: ["✅ Conectado (access vencido, renova sozinho)", "ok"],
+    pendente: ["⏳ Pendente", "pend"],
+    reautorizar: ["⚠ Reautorização necessária", "re"],
+    indisponivel: ["⛔ Indisponível (sem config LIVE)", "ind"],
+  };
+  var ICONE_ESTADO = { conectado: "✅", renovavel: "✅", pendente: "—", reautorizar: "⚠ reautorizar", indisponivel: "⛔" };
+  var SITUACAO_UNI = { ativa: "ativo", expirada: "expirado", revogada: "revogado", concluida: "concluído" };
+
+  function textoUnificado(u) {
+    if (!u) return "—";
+    var t = u.conectados + "/" + u.total;
+    if (u.completo) t += " ✅";
+    if (u.jornada && u.jornada.situacao === "ativa") t += " · link ativo";
+    return t;
+  }
+
+  function alternarPainelUni(c) {
+    var id = c.clienteContaId;
+    if (state.painelUni[id]) { delete state.painelUni[id]; render(); return; }
+    state.painelUni[id] = { carregando: true };
+    render();
+    consultarUni(c);
+  }
+
+  async function consultarUni(c, extra) {
+    var id = c.clienteContaId;
+    var r = await api("/shopee/live/jornada?clienteContaId=" + encodeURIComponent(id));
+    if (!state.painelUni[id]) return;
+    var p = { carregando: false, dados: r.ok ? r : null, erro: r.ok ? null : erroTexto(r) };
+    if (r.ok) {
+      // Mantém a coluna "Unificado" da tabela coerente com o painel.
+      var ant = state.unificado[id] || {};
+      state.unificado[id] = Object.assign({}, ant, {
+        conectados: r.conectados, total: r.total, completo: r.completo,
+        estados: (r.apps || []).reduce(function (acc, a) { acc[a.app] = a.estado; return acc; }, {}),
+        jornada: r.jornada ? { id: r.jornada.id, situacao: r.jornada.situacao, expiraEm: r.jornada.expiraEm } : null,
+      });
+    }
+    if (extra) { p.link = extra.link; p.linkExpira = extra.linkExpira; p.msg = extra.msg; }
+    state.painelUni[id] = p;
+    render();
+  }
+
+  function renderPainelUni(c, p) {
+    var box = el("div", null, "uni");
+    box.appendChild(el("strong", "Link unificado — " + (c.cliente || "") + " / #" + c.clienteContaId + " " + (c.conta || "")));
+    if (p.carregando) { box.appendChild(el("span", "Carregando…", "muted")); return box; }
+    if (p.erro) { box.appendChild(msg(p.erro, "err")); }
+    var d = p.dados;
+    if (d) {
+      var apps = el("div", null, "uni-apps");
+      (d.apps || []).forEach(function (a) {
+        var e = ESTADO_UNI[a.estado] || [a.estado, ""];
+        apps.appendChild(el("span", a.rotulo + ": " + e[0], "chip " + e[1]));
+      });
+      box.appendChild(apps);
+      box.appendChild(el("div", "Progresso: " + d.conectados + "/" + d.total + (d.completo ? " — integração completa" : "")));
+      var j = d.jornada;
+      if (j) {
+        var sj = "Link " + (SITUACAO_UNI[j.situacao] || j.situacao) + " · gerado " + fmtData(j.criadoEm) + " · expira " + fmtData(j.expiraEm);
+        if (j.ultimoAcessoEm) sj += " · último acesso do lojista " + fmtData(j.ultimoAcessoEm);
+        if (j.concluidoEm) sj += " · concluído " + fmtData(j.concluidoEm);
+        if (j.revogadoEm) sj += " · revogado " + fmtData(j.revogadoEm) + (j.motivoRevogacao === "substituida" ? " (substituído)" : "");
+        box.appendChild(el("div", sj, "muted"));
+      } else {
+        box.appendChild(el("div", "Nenhum link unificado gerado para esta conta.", "muted"));
+      }
+    }
+    if (p.msg) box.appendChild(p.msg);
+    // O link só é exibido enquanto a jornada que o gerou segue ativa.
+    if (p.link && d && d.jornada && d.jornada.situacao === "ativa") {
+      var lb = el("div", null, "card");
+      lb.appendChild(el("div", p.link, "mono"));
+      lb.appendChild(el("div", "Válido até " + fmtData(p.linkExpira) + ". Copie agora: o link não é salvo e não aparece de novo.", "muted"));
+      var bc = el("button", "Copiar link"); bc.type = "button";
+      bc.addEventListener("click", function () { copiar(p.link, bc); });
+      lb.appendChild(bc);
+      box.appendChild(lb);
+    }
+    var row = el("div", null, "row");
+    var ativo = d && d.jornada && d.jornada.situacao === "ativa";
+    var sel = document.createElement("select");
+    sel.setAttribute("aria-label", "Validade do link");
+    [["24", "24 horas"], ["48", "48 horas"], ["72", "72 horas"], ["168", "7 dias"]].forEach(function (o) {
+      var op = document.createElement("option"); op.value = o[0]; op.textContent = "Validade: " + o[1]; if (o[0] === "72") op.selected = true; sel.appendChild(op);
+    });
+    var bg = el("button", ativo ? "Gerar novo link (cancela o atual)" : "Gerar link unificado", "primary"); bg.type = "button";
+    bg.disabled = !d || !d.conta || !d.conta.podeGerarLink || d.completo || d.habilitada === false;
+    if (d && d.habilitada === false) box.appendChild(msg("Autorização unificada DESLIGADA no servidor (SHOPEE_JORNADA_ENABLED). Links unificados não abrem; use os links individuais.", "warn"));
+    if (d && d.completo) bg.title = "Todos os apps já estão conectados";
+    bg.addEventListener("click", function () { gerarUni(c, Number(sel.value), bg); });
+    var bp = el("button", "Consultar progresso"); bp.type = "button";
+    bp.addEventListener("click", function () { state.painelUni[c.clienteContaId] = Object.assign({}, p, { carregando: true }); render(); consultarUni(c, { link: p.link, linkExpira: p.linkExpira }); });
+    var brv = el("button", "Revogar link"); brv.type = "button";
+    brv.disabled = !ativo;
+    brv.addEventListener("click", function () { revogarUni(c, brv); });
+    row.appendChild(sel); row.appendChild(bg); row.appendChild(bp); row.appendChild(brv);
+    box.appendChild(row);
+    return box;
+  }
+
+  async function gerarUni(c, horas, btn) {
+    btn.disabled = true;
+    var r = await api("/shopee/live/jornada", { method: "POST", body: { clienteContaId: c.clienteContaId, validadeHoras: horas } });
+    if (!state.painelUni[c.clienteContaId]) return;
+    if (r.ok) {
+      var aviso = r.revogouAnteriores ? "Link novo gerado; o anterior foi cancelado." : "Link gerado.";
+      await consultarUni(c, { link: r.link, linkExpira: r.jornada && r.jornada.expiraEm, msg: msg(aviso + " Envie ao lojista (ex.: WhatsApp).", "ok") });
+    } else {
+      await consultarUni(c, { msg: msg(erroTexto(r), "err") });
+    }
+    carregar(true);
+  }
+
+  async function revogarUni(c, btn) {
+    btn.disabled = true;
+    var r = await api("/shopee/live/jornada/revogar", { method: "POST", body: { clienteContaId: c.clienteContaId } });
+    await consultarUni(c, { msg: r.ok ? msg(r.revogadas ? "Link revogado. O lojista não consegue mais usá-lo." : "Não havia link ativo.", "ok") : msg(erroTexto(r), "err") });
+    carregar(true);
+  }
+
   // ---------- Refresh ----------
   async function forcarRefresh(c) {
     var id = c.clienteContaId;
@@ -278,8 +413,10 @@
     var res = await Promise.all([
       api("/shopee/live/contas?app=" + encodeURIComponent(appAtual()) + (busca ? "&busca=" + encodeURIComponent(busca) : "")),
       api("/shopee/live/status"),
+      api("/shopee/live/jornadas"),
     ]);
-    var contas = res[0], st = res[1];
+    var contas = res[0], st = res[1], uni = res[2];
+    state.unificado = uni && uni.ok && uni.contas ? uni.contas : {};
     $("aviso").textContent = "";
     if (!contas.ok) {
       $("aviso").appendChild(msg(erroTexto(contas), "err"));

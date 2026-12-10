@@ -85,6 +85,9 @@ function createShopeeController({
   exchange = exchangeCodeForToken,
   refresh = refreshAccessToken,
   logger = console,
+  // Autorização unificada: states persistidos no PostgreSQL. Só é consultado
+  // quando o state não é do fluxo individual (memória). null = desligado.
+  jornadaCallback = null,
 } = {}) {
   let ultimoGrant = null;
 
@@ -106,6 +109,11 @@ function createShopeeController({
 
     // O state é consumido antes de qualquer outra checagem: falhou, não volta.
     const consumo = stateStore.consumir(state);
+    if (!consumo.ok && consumo.motivo === "INVALIDO" && typeof jornadaCallback === "function") {
+      // Não é state do fluxo individual: pode ser de uma etapa da autorização
+      // unificada (persistida). false = também não é de jornada.
+      if (await jornadaCallback(req, res, { state, code, shopIdRaw, mainAccountId })) return undefined;
+    }
     if (!consumo.ok) {
       logger.warn(`${LOG} callback recusado: state ${consumo.motivo} (${PISTA_STATE[consumo.motivo]})`);
       return res.status(400).send(renderPagina("Autorização Shopee recusada", MOTIVO_STATE[consumo.motivo]));
@@ -442,7 +450,9 @@ function createShopeeController({
   };
 }
 
-const padrao = createShopeeController();
+const padrao = createShopeeController({
+  jornadaCallback: (req, res, ctx) => require("./shopeeJornadaController").callbackJornada(req, res, ctx),
+});
 
 module.exports = {
   createShopeeController,

@@ -15,6 +15,8 @@
 const pool = require("../../config/database");
 const { ensureShopeeGrantsSchema } = require("../schema/schemaEnsure");
 const { cifrar, decifrar } = require("./shopeeTokenCrypto");
+// Mesma regra de "grant válido" da autorização unificada (fonte única).
+const { classificarApp } = require("./shopeeAutorizacaoJornada");
 
 const LOCK_NAMESPACE = "vf:shopee_grant";
 
@@ -48,6 +50,7 @@ const ERROS = Object.freeze({
   TOKEN_ILEGIVEL: [500, "O refresh_token gravado não pôde ser decifrado (chave de cifra trocada?). Autorize a loja de novo."],
   REFRESH_FALHOU: [502, "A Shopee recusou ou não respondeu o refresh. Os tokens anteriores foram mantidos."],
   APP_DIVERGENTE: [500, "A configuração usada é de outro app Shopee; tokens de um app nunca são usados por outro."],
+  GRANT_JA_VALIDO: [409, "Esta Conta já tem uma autorização válida para este app Shopee. Nada foi alterado."],
 });
 
 function erro(code) {
@@ -82,7 +85,7 @@ async function validarContaShopee(clienteContaId, db = pool) {
 }
 
 async function salvarGrantLive(
-  { clienteContaId, app, shopId, accessToken, refreshToken, expireIn, userId = null, shopeeRequestId = null, chaveCifra },
+  { clienteContaId, app, shopId, accessToken, refreshToken, expireIn, userId = null, shopeeRequestId = null, chaveCifra, somenteSeGrantInvalido = false },
   { db = pool, ensureSchema = ensureShopeeGrantsSchema, now = Date.now } = {}
 ) {
   const contaId = contaIdValido(clienteContaId);
@@ -122,10 +125,31 @@ async function salvarGrantLive(
     if (grantsLoja.rows.some((g) => Number(g.cliente_conta_id) !== contaId)) throw erro("SHOP_EM_OUTRA_CONTA");
 
     const grantConta = await client.query(
-      "SELECT id, shop_id FROM shopee_grants WHERE cliente_conta_id = $1 AND ambiente = $2 AND app = $3",
+      `SELECT id, shop_id, status, (refresh_token_enc <> '') AS refresh_presente, last_refresh_error,
+              authorized_at, last_refresh_at, (access_token_expires_at <= NOW()) AS expirado
+         FROM shopee_grants WHERE cliente_conta_id = $1 AND ambiente = $2 AND app = $3 FOR UPDATE`,
       [contaId, ambiente, app]
     );
     const anterior = grantConta.rows[0] || null;
+    // Autorização unificada: nunca sobrescreve um grant VÁLIDO. A releitura é
+    // feita aqui, sob o lock da loja e o FOR UPDATE da Conta/grant, então duas
+    // autorizações simultâneas do mesmo app não se atropelam. O fluxo
+    // individual (admin) não passa a opção e segue podendo reautorizar.
+    if (somenteSeGrantInvalido && anterior) {
+      const { estado } = classificarApp({
+        configurado: true,
+        grant: {
+          status: anterior.status,
+          refreshTokenPresente: anterior.refresh_presente === true,
+          ultimoErroRefresh: anterior.last_refresh_error,
+          autorizadoEm: anterior.authorized_at,
+          ultimoRefreshEm: anterior.last_refresh_at,
+          expirado: anterior.expirado === true,
+        },
+        now: now(),
+      });
+      if (estado === "conectado" || estado === "renovavel") throw erro("GRANT_JA_VALIDO");
+    }
     if (anterior && String(anterior.shop_id) !== String(shopId)) throw erro("SHOPEE_ACCOUNT_MISMATCH");
 
     const salvo = await client.query(
