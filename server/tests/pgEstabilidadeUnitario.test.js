@@ -256,7 +256,7 @@ function testeC() {
 
   const usos = [
     ["services/centralVendas/centralVendasRepository.js", /aplicarSchemaVersionado\(/],
-    ["services/schema/schemaEnsure.js", /aplicarSchemaVersionado\(\{ db, chave: lockKey/],
+    ["services/schema/schemaEnsure.js", /aplicarSchemaVersionado\(\{ db, chave(: lockKey)?, sql: ddl, lockKey/],
     ["services/schema/schemaEnsure.js", /chave: "entregas_cliente"/],
     ["services/bases/baseCustosService.js", /chave: "custos_colunas", sql: CUSTOS_COLUNAS_DDL/],
     ["services/bases/baseCustosService.js", /chave: "custos_indices", sql: sqlIndices[^}]*removerTransacaoPropria: true/],

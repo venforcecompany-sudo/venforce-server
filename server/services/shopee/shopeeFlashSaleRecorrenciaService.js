@@ -32,8 +32,10 @@ const {
   descontosDosCriterios,
   simular,
   itensParaExecucao,
+  selecionarDiaVigencia,
   planejarDias,
   chaveDia,
+  ofertaOcupaDia,
 } = require("./shopeeFlashSaleRecorrenciaDominio");
 
 const HORIZONTE_DIAS = 8;
@@ -41,6 +43,15 @@ const LIMITE_HISTORICO = 100;
 const LEASE_RECONCILIACAO_MS = 60000;
 const MAX_TENTATIVAS_ITENS = 2;
 const HORA_PADRAO = "09:00";
+const MODO_VIGENCIA = "por_vigencia";
+const COOLDOWN_PADRAO_MS = 5 * 60 * 1000;
+const COBERTURA_CACHE_PADRAO_MS = 30 * 60 * 1000;
+const COOLDOWN_CODIGOS = new Set([
+  "LEITURA_FALHOU", "LEITURA_SEM_DADOS", "LEITURA_INCOMPLETA", "SEM_GRANT", "CONTA_INATIVA",
+  "SEM_JANELA_INTEGRAL", "DIA_OCUPADO", "BASE_ALTERADA", "BASE_INVALIDA",
+  "BASE_ACIMA_DE_20", "SEM_ITENS_ELEGIVEIS", "CRIACAO_RECUSADA",
+  "HISTORICO_NAO_CONFIRMADO",
+]);
 
 const ERROS_RECORRENCIA = Object.freeze({
   PARAMETRO_INVALIDO: [400, "Parâmetro inválido."],
@@ -51,6 +62,7 @@ const ERROS_RECORRENCIA = Object.freeze({
   GRANT_NAO_ENCONTRADO: [404, "Esta Conta não tem grant Shopee LIVE ativo."],
   WORKER_DESLIGADO: [409, "A execução agendada está desligada no servidor."],
   SHOPEE_INDISPONIVEL: [502, "A Shopee ou o gateway não respondeu como esperado."],
+  LEITURA_INCOMPLETA: [502, "A leitura da Shopee veio incompleta; nova tentativa em instantes."],
 });
 
 class ShopeeFlashSaleRecorrenciaError extends Error {
@@ -103,6 +115,19 @@ function horaDoEnv(env = process.env) {
   return parseHora(bruto) ? String(bruto).trim() : HORA_PADRAO;
 }
 
+function msDoEnv(env, nome, padrao, minimo = 60000) {
+  const n = Number.parseInt(env && env[nome], 10);
+  return Number.isFinite(n) && n >= minimo ? n : padrao;
+}
+
+function cooldownDoEnv(env = process.env) {
+  return msDoEnv(env, "SHOPEE_FLASH_SALE_RECORRENCIA_COOLDOWN_MS", COOLDOWN_PADRAO_MS);
+}
+
+function coberturaCacheDoEnv(env = process.env) {
+  return msDoEnv(env, "SHOPEE_FLASH_SALE_RECORRENCIA_COBERTURA_CACHE_MS", COBERTURA_CACHE_PADRAO_MS);
+}
+
 // Mesma fronteira do worker (ShopeeFlashSaleRecorrenciaWorker.dentroDaHora):
 // a janela abre no minuto configurado, inclusive, e segue aberta até 23:59.
 function horaAtingida(agoraMs, hora, timeZone = TZ_PADRAO) {
@@ -139,13 +164,15 @@ function detalheSeguro(err) {
 function sanitizarDetalheSalvo(detalhe) {
   if (!detalhe || typeof detalhe !== "object") return null;
   const out = {};
-  for (const chave of ["causa", "shopeeError", "shopeeRequestId", "gatewayCode", "diagnostico"]) {
+  for (const chave of ["causa", "shopeeError", "shopeeRequestId", "gatewayCode", "diagnostico",
+    "liberadoEm", "motivo", "statusAnterior"]) {
     if (detalhe[chave] !== undefined && detalhe[chave] !== null) out[chave] = detalhe[chave];
   }
   return Object.keys(out).length ? out : null;
 }
 
 const STATUS_LABELS = Object.freeze({
+  excluida: "Oferta excluída na Shopee",
   pendente: "Aguardando execução",
   criando: "Criando oferta na Shopee",
   criada: "Oferta e itens criados",
@@ -158,6 +185,8 @@ const STATUS_LABELS = Object.freeze({
   pulada: "Dia pulado",
 });
 
+// Somente estes terminais podem ser liberados por evidência de exclusão
+// (pendente/criando/incerta/itens_pendentes NUNCA entram).
 const STATUS_COM_OFERTA = new Set(["criada", "parcial", "sem_itens", "reconciliada"]);
 
 function resumoExecucao(row) {
@@ -201,6 +230,7 @@ function codigoDeConta(err) {
 // SEM_GRANT (histórico precisa dizer isso ao operador).
 function codigoDeErroLeitura(err) {
   if (!err) return "LEITURA_FALHOU";
+  if (err.code === "LEITURA_INCOMPLETA") return "LEITURA_INCOMPLETA";
   if (err.name === "ShopeeGrantError") return codigoDeConta(err);
   if (err.name === "ShopeeFlashSaleError") {
     if (["GRANT_NAO_ENCONTRADO", "GRANT_INATIVO", "TOKEN_EXPIRADO", "TOKEN_ILEGIVEL"].includes(err.code)) return "SEM_GRANT";
@@ -328,6 +358,11 @@ function createShopeeFlashSaleRecorrenciaService({
   };
   const habilitado = typeof workerHabilitado === "function" ? workerHabilitado : () => workerHabilitadoDoEnv(env);
   const horaLocal = () => horaDoEnv(env);
+  const cooldownMs = cooldownDoEnv(env);
+  const coberturaCacheMs = coberturaCacheDoEnv(env);
+  const coberturaCache = new Map();
+  const detalheCooldown = new Map();
+  let cursorAtivas = 0;
 
   // ---- leitura paginada ---------------------------------------------------
 
@@ -351,27 +386,51 @@ function createShopeeFlashSaleRecorrenciaService({
 
   async function lerOfertas(contaId, inicio, fim) {
     const ofertas = [];
+    const vistos = new Set();
     let offset = 0;
     let total = null;
     for (let pagina = 0; pagina < 11; pagina++) {
       const r = await flash().listarOfertas(contaId, { type: 0, offset, limit: 100, startTime: inicio, endTime: fim });
       const d = (r && r.dados) || {};
-      const lote = Array.isArray(d.flash_sale_list) ? d.flash_sale_list : [];
-      ofertas.push(...lote);
-      total = Number(d.total_count) || ofertas.length;
+      // total_count é a fonte de verdade da completude; a Shopee omite
+      // flash_sale_list em sucesso vazio (só total_count: 0).
+      // Só número de verdade: Number(null/""/false/[]) daria 0 e liberaria POST por ausência.
+      const totalDaLoja = typeof d.total_count === "number" ? d.total_count : NaN;
+      if (!Number.isSafeInteger(totalDaLoja) || totalDaLoja < 0) throw erroRecorrencia("LEITURA_INCOMPLETA");
+      if (d.flash_sale_list === undefined) {
+        if (totalDaLoja !== 0) throw erroRecorrencia("LEITURA_INCOMPLETA");
+      } else if (!Array.isArray(d.flash_sale_list)) {
+        throw erroRecorrencia("LEITURA_INCOMPLETA");
+      }
+      if (total == null) total = totalDaLoja;
+      else if (totalDaLoja !== total) throw erroRecorrencia("LEITURA_INCOMPLETA");
+      const lote = d.flash_sale_list === undefined ? [] : d.flash_sale_list;
+      if (!lote.length) {
+        if (ofertas.length < total) throw erroRecorrencia("LEITURA_INCOMPLETA");
+        break;
+      }
+      for (const oferta of lote) {
+        if (!idValido(oferta && oferta.flash_sale_id)) throw erroRecorrencia("LEITURA_INCOMPLETA");
+        const chave = String(oferta.flash_sale_id);
+        if (vistos.has(chave)) throw erroRecorrencia("LEITURA_INCOMPLETA");
+        vistos.add(chave);
+        ofertas.push(oferta);
+      }
       offset += 100;
-      if (!lote.length || offset >= total || offset > 1000) break;
+      if (ofertas.length === total) break;
+      if (offset >= total || offset > 1000) throw erroRecorrencia("LEITURA_INCOMPLETA");
     }
+    if (total == null || ofertas.length !== total) throw erroRecorrencia("LEITURA_INCOMPLETA");
     return ofertas;
   }
 
-  async function lerJanela(contaId, agoraMs, dias) {
+  async function lerJanela(contaId, agoraMs, dias, { inicioHorariosSeg } = {}) {
     const inicio = Math.floor(inicioDoDiaLocalMs(agoraMs, timeZone) / 1000);
     const fim = Math.floor(adicionarDiasLocaisMs(agoraMs, dias, timeZone) / 1000) - 1;
-    const agora = Math.floor(agoraMs / 1000);
+    const inicioHorarios = inicioHorariosSeg != null ? inicioHorariosSeg : Math.max(0, Math.floor(agoraMs / 1000) - 60);
     const [ofertas, horarios, execucoes] = await Promise.all([
       lerOfertas(contaId, inicio, fim),
-      flash().listarHorarios(contaId, { startTime: agora, endTime: fim }),
+      flash().listarHorarios(contaId, { startTime: inicioHorarios, endTime: fim }),
       repo().listarExecucoesPorDia({
         clienteContaId: contaId,
         de: diaLocal(agoraMs, timeZone),
@@ -424,6 +483,7 @@ function createShopeeFlashSaleRecorrenciaService({
         snapshotCriadoEm: iso(row.snapshot_criado_em),
       },
       worker: {
+        modo: MODO_VIGENCIA,
         habilitado: habilitadoAgora,
         timezone: timeZone,
         horaLocal: hora,
@@ -525,6 +585,14 @@ function createShopeeFlashSaleRecorrenciaService({
       userId,
     });
 
+    if (row.ativacao_transicionada === true && habilitado()) {
+      try {
+        await executarUma(row, now(), { forcar: true });
+      } catch (err) {
+        logger.error(`[Shopee Recorrencia] ativação imediata conta=${id} erro=${codigoDeConta(err)}`);
+      }
+    }
+
     return {
       ok: true,
       clienteContaId: id,
@@ -552,6 +620,13 @@ function createShopeeFlashSaleRecorrenciaService({
       detalhe: null,
       userId,
     });
+    if (row.ativacao_transicionada === true && habilitado()) {
+      try {
+        await executarUma(row, now(), { forcar: true });
+      } catch (err) {
+        logger.error(`[Shopee Recorrencia] retomada imediata conta=${id} erro=${codigoDeConta(err)}`);
+      }
+    }
     return {
       ok: true,
       clienteContaId: id,
@@ -637,6 +712,19 @@ function createShopeeFlashSaleRecorrenciaService({
       temBase: true,
       temItens: !sim.bloqueio && sim.variacoesOk > 0,
     });
+    for (const dia of plano) {
+      if (dia.motivoCodigo === "NAO_CONFIRMADA_AO_VIVO") {
+        avisos.push(`Dia ${dia.data}: oferta registrada no histórico, mas não confirmada na consulta atual à Shopee.`);
+      } else if (dia.motivoCodigo === "OFERTA_PARCIAL") {
+        avisos.push(`Dia ${dia.data}: oferta parcial ocupa o dia e impede a diária.`);
+      } else if (dia.motivoCodigo === "OFERTA_NAO_ATIVA") {
+        avisos.push(`Dia ${dia.data}: oferta não ativa reserva o dia, mas não confirma cobertura.`);
+      } else if (dia.motivoCodigo === "LEITURA_INCOMPLETA") {
+        avisos.push(`Dia ${dia.data}: leitura de horários incompleta; dia pendente, não confirmado como bloqueado.`);
+      } else if (["pendente", "criando", "incerta", "itens_pendentes"].includes(dia.status)) {
+        avisos.push(`Dia ${dia.data}: execução ${dia.status} em andamento/ambígua; proteção preservada.`);
+      }
+    }
 
     return {
       ok: true,
@@ -661,6 +749,7 @@ function createShopeeFlashSaleRecorrenciaService({
         janelaFim: d.janelaFim,
         ofertaExistente: d.ofertaExistente,
         motivoCodigo: d.motivoCodigo,
+        confirmadaAoVivo: d.confirmadaAoVivo === true,
       })),
       avisos,
     };
@@ -721,8 +810,111 @@ function createShopeeFlashSaleRecorrenciaService({
     return r;
   }
 
-  async function executarUma(cfg, agoraMs) {
+  function emCooldown(ultima, agoraMs) {
+    if (!ultima || ultima.status !== "pulada" || !COOLDOWN_CODIGOS.has(ultima.erro_codigo)) return false;
+    // Cooldown curto não vira "dia civil": a virada destrava a próxima tentativa.
+    if (chaveDia(ultima.dia_execucao, timeZone) !== diaLocal(agoraMs, timeZone)) return false;
+    const t = segundos(ultima.criado_em);
+    if (t == null) return false;
+    const agoraSeg = Math.floor(agoraMs / 1000);
+    return agoraSeg >= t && agoraSeg - t < Math.ceil(cooldownMs / 1000);
+  }
+
+  function cachearCobertura(contaId, dia, agoraMs) {
+    coberturaCache.set(Number(contaId), { dia, expiraEm: agoraMs + coberturaCacheMs });
+  }
+
+  function coberturaEmCache(contaId, agoraMs) {
+    const c = coberturaCache.get(Number(contaId));
+    if (!c) return null;
+    const amanha = diaLocal(adicionarDiasLocaisMs(agoraMs, 1, timeZone), timeZone);
+    if (c.dia !== amanha || agoraMs >= c.expiraEm) {
+      coberturaCache.delete(Number(contaId));
+      return null;
+    }
+    return c;
+  }
+
+  // A listagem de horários aplica piso de ~30s no próprio client. Pedimos o
+  // início de AMANHÃ 00:00 (nunca "agora-60"); nos últimos 30s não há margem
+  // confiável para listar amanhã ⇒ o tick é diferido, sem presumir bloqueio.
+  function inicioHorariosVigencia(agoraMs) {
+    const amanhaMs = adicionarDiasLocaisMs(agoraMs, 1, timeZone);
+    if (amanhaMs - agoraMs < 30000) return null;
+    return Math.floor(amanhaMs / 1000);
+  }
+
+  async function registrarPuladosDaSelecao(cfg, agoraMs, pulados, janela) {
+    if (!Array.isArray(pulados) || pulados.length === 0) return 0;
+    const existentes = new Set(
+      (janela && Array.isArray(janela.execucoes) ? janela.execucoes : [])
+        .filter((e) => e.status === "pulada")
+        .map((e) => `${chaveDia(e.dia, timeZone)}:${e.erro_codigo}`)
+    );
+    let novos = 0;
+    for (const p of pulados) {
+      const chave = `${p.dia}:${p.motivo}`;
+      if (existentes.has(chave)) continue;
+      await registrarPulada(cfg, agoraMs, p.motivo, null, p.dia, null);
+      existentes.add(chave);
+      novos += 1;
+    }
+    return novos;
+  }
+
+  function candidatasLiberacao(execucoes, ofertas, hoje) {
+    const out = [];
+    for (const exec of Array.isArray(execucoes) ? execucoes : []) {
+      if (!STATUS_COM_OFERTA.has(exec.status)) continue;
+      const flashSaleId = idValido(exec.flash_sale_id);
+      const dia = chaveDia(exec.dia, timeZone);
+      if (!flashSaleId || !dia || dia <= hoje) continue;
+      if (ofertas.some((o) => String(o && o.flash_sale_id) === String(flashSaleId))) continue;
+      if (ofertas.some((o) => ofertaOcupaDia(o, dia, timeZone))) continue;
+      out.push({ id: Number(exec.id), dia, flashSaleId, status: exec.status });
+    }
+    return out.sort((a, b) => (a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : a.id - b.id));
+  }
+
+  // O detalhe só prova exclusão em dois formatos: erro de negócio
+  // shop_flash_sale_not_exist ou GET OK com o MESMO id e status 0 (= deleted).
+  async function tentarLiberarCandidata(cfg, contaId, agoraMs, candidata) {
+    let motivo = null;
+    try {
+      const resp = await flash().obterOferta(contaId, candidata.flashSaleId);
+      const dados = (resp && resp.dados) || {};
+      if (idValido(dados.flash_sale_id) === candidata.flashSaleId && Number(dados.status) === 0) {
+        motivo = "status_0";
+      }
+    } catch (err) {
+      if (err && err.code === "SHOPEE_RECUSOU" && err.detalhe
+        && err.detalhe.shopeeError === "shop_flash_sale_not_exist") {
+        motivo = "shop_flash_sale_not_exist";
+      } else {
+        return { tentou: true, liberou: false, casPerdido: false, erroDetalhe: true };
+      }
+    }
+    if (!motivo) return { tentou: true, liberou: false, casPerdido: false, erroDetalhe: false };
+    const detalhe = {
+      liberadoEm: new Date(agoraMs).toISOString(),
+      motivo,
+      statusAnterior: candidata.status,
+    };
+    const ok = await repo().marcarExcluida({
+      execucaoId: candidata.id,
+      statusAtual: candidata.status,
+      flashSaleId: candidata.flashSaleId,
+      clienteContaId: contaId,
+      detalhe,
+    });
+    return { tentou: true, liberou: ok, casPerdido: !ok };
+  }
+
+  async function executarUma(cfg, agoraMs, { forcar = false } = {}) {
     const contaId = Number(cfg.cliente_conta_id);
+    // Toggle global vale para TODO caminho de escrita Shopee (inclusive a
+    // ativação imediata e a retomada).
+    if (!habilitado()) return { status: "ignorada", motivo: "WORKER_DESLIGADO" };
     let conta;
     try {
       conta = await validar()(contaId);
@@ -741,35 +933,84 @@ function createShopeeFlashSaleRecorrenciaService({
       return { status: "pulada", motivo: "BASE_ALTERADA" };
     }
 
-    // Um claim por recorrência/dia de execução: os ticks seguintes do MESMO dia
-    // não repetem leituras nem criação (o banco também barra no INSERT).
-    const diaExecucao = diaLocal(agoraMs, timeZone);
-    const jaTentado = await repo().obterExecucaoDoDiaExecucao(Number(cfg.id), diaExecucao);
-    if (jaTentado) return { status: "ignorada", motivo: "JA_TENTADO_HOJE" };
+    const amanha = diaLocal(adicionarDiasLocaisMs(agoraMs, 1, timeZone), timeZone);
+    if (!forcar) {
+      const ultima = await repo().obterUltimaExecucao(contaId);
+      if (emCooldown(ultima, agoraMs)) return { status: "ignorada", motivo: "COOLDOWN_RETRY" };
+      if (coberturaEmCache(contaId, agoraMs)) return { status: "ignorada", motivo: "COBERTO_ATE_AMANHA" };
+    }
+    const inicioHorarios = inicioHorariosVigencia(agoraMs);
+    if (inicioHorarios == null) return { status: "ignorada", motivo: "VIRADA_IMINENTE" };
 
     let janela;
     try {
-      janela = await lerJanela(contaId, agoraMs, HORIZONTE_DIAS);
+      janela = await lerJanela(contaId, agoraMs, HORIZONTE_DIAS, { inicioHorariosSeg: inicioHorarios });
     } catch (err) {
       const codigo = codigoDeErroLeitura(err);
       await registrarPulada(cfg, agoraMs, codigo, detalheSeguro(err));
       return { status: "pulada", motivo: codigo };
     }
-    const plano = planejarDias({
+
+    let execucoesSelecao = janela.execucoes;
+    let selecao = selecionarDiaVigencia({
       agoraMs,
       dias: HORIZONTE_DIAS,
       timeZone,
       horarios: janela.horarios,
       ofertas: janela.ofertas,
-      execucoes: janela.execucoes,
-      ativa: true,
-      temBase: true,
-      temItens: true,
+      execucoes: execucoesSelecao,
     });
-    const alvo = plano.find((d) => d.status === "proxima");
+    // Histórico terminal stale é guarda: só libera com prova de exclusão na
+    // Shopee, no máximo 1 detalhe por candidata/ciclo, e re-seleciona no MESMO
+    // ciclo após ganhar o CAS. Qualquer dúvida preserva o veto.
+    const hojeSelecao = diaLocal(agoraMs, timeZone);
+    for (let rodada = 0; rodada < 10; rodada++) {
+      if (selecao.alvo || selecao.suspenso || selecao.teto == null || selecao.tetoConfirmado) break;
+      const candidata = candidatasLiberacao(execucoesSelecao, janela.ofertas, hojeSelecao)
+        .find((c) => c.dia === selecao.teto);
+      if (!candidata) break;
+      const chaveDetalhe = `${contaId}:${candidata.id}`;
+      if ((detalheCooldown.get(chaveDetalhe) || 0) > agoraMs) {
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      const tentativa = await tentarLiberarCandidata(cfg, contaId, agoraMs, candidata);
+      if (tentativa.casPerdido) {
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      if (!tentativa.liberou) {
+        detalheCooldown.set(chaveDetalhe, agoraMs + cooldownMs);
+        if (tentativa.erroDetalhe) {
+          await registrarPulada(cfg, agoraMs, "HISTORICO_NAO_CONFIRMADO", null, candidata.dia);
+        }
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      detalheCooldown.delete(chaveDetalhe);
+      execucoesSelecao = execucoesSelecao.filter((e) => Number(e.id) !== Number(candidata.id));
+      selecao = selecionarDiaVigencia({
+        agoraMs,
+        dias: HORIZONTE_DIAS,
+        timeZone,
+        horarios: janela.horarios,
+        ofertas: janela.ofertas,
+        execucoes: execucoesSelecao,
+      });
+    }
+    const alvo = selecao.alvo;
     if (!alvo) {
-      const motivo = plano.some((d) => d.status === "ocupado") ? "DIA_OCUPADO" : "SEM_JANELA_INTEGRAL";
-      await registrarPulada(cfg, agoraMs, motivo, null);
+      await registrarPuladosDaSelecao(cfg, agoraMs, selecao.pulados, janela);
+      if (selecao.suspenso) {
+        await registrarPulada(cfg, agoraMs, "LEITURA_INCOMPLETA", null, selecao.diaSuspenso || null);
+        return { status: "pulada", motivo: "LEITURA_INCOMPLETA" };
+      }
+      if (selecao.teto != null) {
+        if (selecao.tetoConfirmado) {
+          if (selecao.teto === amanha) cachearCobertura(contaId, amanha, agoraMs);
+          return { status: "ignorada", motivo: "COBERTO" };
+        }
+        // Histórico é guarda/pendência: nunca COBERTO nem confirmação.
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      const motivo = selecao.pulados.length ? selecao.pulados[0].motivo : "SEM_JANELA_INTEGRAL";
       return { status: "pulada", motivo };
     }
 
@@ -815,14 +1056,18 @@ function createShopeeFlashSaleRecorrenciaService({
     }
 
     const contagem = contarItens(itens);
-    const claim = await repo().criarExecucao({
+    const hoje = diaLocal(agoraMs, timeZone);
+    // Auditoria ANTECIPADA (fora da seção crítica do CAS/POST).
+    await registrarPuladosDaSelecao(cfg, agoraMs, selecao.pulados, janela);
+    const claim = await repo().criarExecucaoClaim({
       recorrenciaId: Number(cfg.id),
       clienteId: Number(cfg.cliente_id),
       clienteContaId: contaId,
       shopId: String(cfg.shop_id),
       snapshotId: cfg.snapshot_id || null,
       dia: alvo.data,
-      diaExecucao: diaLocal(agoraMs, timeZone),
+      diaExecucao: hoje,
+      hoje,
       status: "pendente",
       timeslotId: alvo.timeslotId,
       janelaInicio: alvo.janelaInicio,
@@ -834,11 +1079,40 @@ function createShopeeFlashSaleRecorrenciaService({
       itensIgnorados: Math.max(sim.variacoesTotal - sim.variacoesOk, 0),
       ofertasAntes: janela.ofertas.map((o) => String(o.flash_sale_id)),
     });
-    if (!claim.criado) return { status: "ignorada", motivo: "DIA_JA_TENTADO" };
+    if (!claim.criado) {
+      const motivo = claim.motivo || "DIA_JA_TENTADO";
+      return { status: "ignorada", motivo };
+    }
     const execucaoId = Number(claim.execucao.id);
 
-    const preso = await repo().atualizarExecucao(execucaoId, { status: "criando" }, { statusEsperado: "pendente" });
-    if (!preso) return { status: "ignorada", motivo: "DIA_JA_TENTADO" };
+    // CAS de promoção com revalidação de ativa/snapshot sob o lock da
+    // recorrência. Pausa antes daqui impede I/O; depois é trabalho em voo.
+    const promocao = await repo().promoverExecucaoParaCriando(execucaoId, {
+      clienteContaId: contaId,
+      recorrenciaId: Number(cfg.id),
+      clienteId: Number(cfg.cliente_id),
+      shopId: String(cfg.shop_id),
+      snapshotId: cfg.snapshot_id || null,
+    });
+    if (!promocao.promovida) {
+      return { status: "ignorada", motivo: promocao.motivo || "DIA_JA_TENTADO" };
+    }
+
+    // Releitura do relógio DEPOIS do claim/CAS: se a virada aconteceu durante
+    // as leituras, o dia alvo já começou e não pode receber POST.
+    const agoraPost = now();
+    if (diaLocal(agoraPost, timeZone) >= alvo.data) {
+      await repo().atualizarExecucao(execucaoId, {
+        status: "pulada", erro_codigo: "DIA_JA_INICIADO",
+      }, { statusEsperado: "criando" });
+      await repo().registrarEvento({
+        recorrenciaId: Number(cfg.id),
+        clienteContaId: contaId,
+        tipo: "execucao_pulada",
+        detalhe: { codigo: "DIA_JA_INICIADO", dia: alvo.data },
+      });
+      return { status: "pulada", motivo: "DIA_JA_INICIADO" };
+    }
 
     let criacao;
     try {
@@ -911,7 +1185,16 @@ function createShopeeFlashSaleRecorrenciaService({
     if (!habilitado()) return { executado: false, motivo: "WORKER_DESLIGADO" };
     await ensure()();
     const reconciliacao = reconciliar ? await reconciliarPendentes({ agoraMs }) : null;
-    const configs = await repo().listarAtivas(limite);
+
+    // Cursor por id: com LISTAR_ATIVAS_LIMITE fixo, 21+ recorrências não podem
+    // ficar eternamente fora do ciclo. Ao esgotar a cauda, volta ao começo.
+    let configs = await repo().listarAtivas(limite, { aposId: cursorAtivas });
+    if (!configs.length && cursorAtivas) {
+      cursorAtivas = 0;
+      configs = await repo().listarAtivas(limite, { aposId: 0 });
+    }
+    if (configs.length) cursorAtivas = Number(configs[configs.length - 1].id) || 0;
+
     const resumo = { configs: configs.length, criadas: 0, puladas: 0, falhas: 0, ignoradas: 0, erros: 0 };
     const resultados = [];
     for (const cfg of configs) {
@@ -928,7 +1211,7 @@ function createShopeeFlashSaleRecorrenciaService({
         logger.error(`[Shopee Recorrencia] conta=${Number(cfg.cliente_conta_id)} erro=${(err && err.code) || "ERRO_INTERNO"}`);
       }
     }
-    return { executado: true, reconciliacao, resumo, resultados };
+    return { executado: true, reconciliacao, resumo, resultados, proximoCursor: cursorAtivas };
   }
 
   // ---- reconciliação ------------------------------------------------------
@@ -946,28 +1229,39 @@ function createShopeeFlashSaleRecorrenciaService({
     }
     const antes = new Set(Array.isArray(row.ofertas_antes_json) ? row.ofertas_antes_json.map(String) : []);
     const inicioEsperado = row.janela_inicio ? segundos(row.janela_inicio) : null;
-    const achada = ofertas.find((o) => {
+    const fimEsperado = row.janela_fim ? segundos(row.janela_fim) : null;
+    // Match EXATO e ÚNICO da janela integral: lista vazia/ambígua NÃO prova que
+    // a criação falhou. O claim incerto fica preservado (nunca vira COBERTO).
+    const achadas = ofertas.filter((o) => {
       const id = String(o.flash_sale_id);
-      return Number(o.status) !== 0
+      return idValido(o.flash_sale_id)
+        && Number(o.status) !== 0
         && !antes.has(id)
-        && (inicioEsperado == null || Number(o.start_time) === Number(inicioEsperado));
+        && (inicioEsperado == null || Number(o.start_time) === Number(inicioEsperado))
+        && (fimEsperado == null || Number(o.end_time) === Number(fimEsperado));
     });
-    if (achada) {
-      await repo().atualizarExecucao(Number(row.id), {
+    if (achadas.length === 1) {
+      const achada = achadas[0];
+      const trocada = await repo().atualizarExecucao(Number(row.id), {
         status: "reconciliada",
         flash_sale_id: Number(achada.flash_sale_id),
         erro_codigo: null,
         erro_detalhe_json: null,
-      });
+      }, { statusEsperado: row.status });
+      if (!trocada) {
+        resumo.pendentes += 1;
+        return;
+      }
       resumo.reconciliadas += 1;
       resumo.resultados.push({ id: Number(row.id), status: "reconciliada", flashSaleId: String(achada.flash_sale_id) });
       return;
     }
-    await repo().atualizarExecucao(Number(row.id), {
-      status: "falhou", erro_codigo: "CRIACAO_NAO_CONFIRMADA",
+    resumo.pendentes += 1;
+    resumo.resultados.push({
+      id: Number(row.id),
+      status: "pendente_confirmacao",
+      motivo: achadas.length > 1 ? "MATCH_AMBIGUO" : "SEM_MATCH_EXATO",
     });
-    resumo.falhas += 1;
-    resumo.resultados.push({ id: Number(row.id), status: "falhou", motivo: "CRIACAO_NAO_CONFIRMADA" });
   }
 
   async function reconciliarItens(row, contaId, agoraMs, resumo) {
@@ -1044,11 +1338,13 @@ function createShopeeFlashSaleRecorrenciaService({
   }
 
   async function reconciliarPendentes({ agoraMs = now(), limite = 20 } = {}) {
+    if (!habilitado()) return { executado: false, motivo: "WORKER_DESLIGADO", tentadas: 0, reconciliadas: 0, falhas: 0, parciais: 0, semItens: 0, pendentes: 0, resultados: [] };
     await ensure()();
-    const rows = await repo().listarPendentesReconciliacao({ limite, maisAntigoQueMs: LEASE_RECONCILIACAO_MS });
-    const resumo = { tentadas: 0, reconciliadas: 0, falhas: 0, parciais: 0, semItens: 0, resultados: [] };
+    const hoje = diaLocal(agoraMs, timeZone);
+    const rows = await repo().listarPendentesReconciliacao({ limite, hoje, maisAntigoQueMs: LEASE_RECONCILIACAO_MS });
+    const resumo = { tentadas: 0, reconciliadas: 0, falhas: 0, parciais: 0, semItens: 0, pendentes: 0, resultados: [] };
     for (const row of rows) {
-      if (row.status === "criando") {
+      if (row.status === "criando" || row.status === "pendente") {
         const atualizado = row.atualizado_em ? new Date(row.atualizado_em).getTime() : 0;
         if (agoraMs - atualizado < LEASE_RECONCILIACAO_MS) continue;
       }
@@ -1063,7 +1359,20 @@ function createShopeeFlashSaleRecorrenciaService({
       const reclamada = await repo().reclamarReconciliacao(Number(row.id), { leaseMs: 120000 });
       if (!reclamada) continue;
       resumo.tentadas += 1;
-      if (reclamada.status === "incerta" || reclamada.status === "criando") {
+      if (reclamada.status === "pendente") {
+        // Pendente só existe ANTES do POST (a transição para 'criando' acontece
+        // antes de chamar a Shopee). Se o executor antigo mudou para 'criando',
+        // o CAS falha e NUNCA soltamos o claim.
+        const soltou = await repo().atualizarExecucao(Number(reclamada.id), {
+          status: "falhou", erro_codigo: "PENDENTE_SEM_POST",
+        }, { statusEsperado: "pendente" });
+        if (soltou) {
+          resumo.falhas += 1;
+          resumo.resultados.push({ id: Number(reclamada.id), status: "falhou", motivo: "PENDENTE_SEM_POST" });
+        } else {
+          resumo.pendentes += 1;
+        }
+      } else if (reclamada.status === "incerta" || reclamada.status === "criando") {
         await reconciliarCriacao(reclamada, Number(reclamada.cliente_conta_id), agoraMs, resumo);
       } else if (reclamada.status === "itens_pendentes") {
         await reconciliarItens(reclamada, Number(reclamada.cliente_conta_id), agoraMs, resumo);
@@ -1097,6 +1406,7 @@ module.exports = {
   ERROS_RECORRENCIA,
   HORIZONTE_DIAS,
   HORA_PADRAO,
+  MODO_VIGENCIA,
   STATUS_LABELS,
   STATUS_COM_OFERTA,
   workerHabilitadoDoEnv,

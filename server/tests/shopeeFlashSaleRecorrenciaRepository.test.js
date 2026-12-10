@@ -35,12 +35,15 @@ test("obterRecorrenciaPorConta e obterShopIdDaLoja filtram conta e grant ativo",
   assert.deepEqual(db.queries[1].params, [48]);
 });
 
-test("listarAtivas só busca ativa=true, com limite parametrizado", async () => {
+test("listarAtivas só busca ativa=true, com limite parametrizado e cursor por id", async () => {
   const db = criarDb(() => ({ rows: [] }));
   const repo = createShopeeFlashSaleRecorrenciaRepository({ db });
   await repo.listarAtivas(500);
   assert.match(db.queries[0].sql, /WHERE r\.ativa = TRUE/);
-  assert.deepEqual(db.queries[0].params, [100]);
+  assert.deepEqual(db.queries[0].params, [100, 0]);
+  await repo.listarAtivas(20, { aposId: 42 });
+  assert.match(db.queries[1].sql, /r\.id > \$2::bigint/);
+  assert.deepEqual(db.queries[1].params, [20, 42]);
 });
 
 test("salvarConfig usa transação, lock por conta e grava snapshot versionado", async () => {
@@ -148,6 +151,52 @@ test("salvarConfig com ativa explícita respeita o valor enviado", async () => {
   assert.equal(update.params[11], false);
 });
 
+test("salvarConfig marca a transição false->true para acordar só a conta", async () => {
+  const fake = fakeSalvarConfig({ ativaAtual: false });
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: fake.db });
+  const row = await repo.salvarConfig({
+    clienteId: 7, clienteContaId: 48, shopId: 555,
+    baseFlashSaleId: 802, regra: { modo: "pct", valor: 50 }, excecoes: {}, ativa: true,
+    snapshot: { fingerprint: "sha256:x", itens: {}, criterios: {} },
+  });
+  assert.equal(row.id, 10);
+  assert.equal(row.ativacao_transicionada, true);
+
+  const jaAtiva = fakeSalvarConfig({ ativaAtual: true });
+  const repo2 = createShopeeFlashSaleRecorrenciaRepository({ db: jaAtiva.db });
+  const row2 = await repo2.salvarConfig({
+    clienteId: 7, clienteContaId: 48, shopId: 555,
+    baseFlashSaleId: 802, regra: { modo: "pct", valor: 50 }, excecoes: {}, ativa: true,
+    snapshot: { fingerprint: "sha256:x", itens: {}, criterios: {} },
+  });
+  assert.equal(row2.ativacao_transicionada, false);
+});
+
+test("atualizarAtiva usa lock por conta e marca só a transição real", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10, ativa: false }] };
+      if (/UPDATE shopee_flash_sale_recorrencias/.test(sql)) return { rows: [{ id: 10 }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const db = {
+    connect: async () => client,
+    query: async () => ({ rows: [{ id: 10, cliente_conta_id: 48, ativa: true }] }),
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db });
+  const row = await repo.atualizarAtiva({ clienteContaId: 48, ativa: true, userId: 7 });
+  assert.equal(row.ativacao_transicionada, true);
+  assert.equal(chamadas[0].sql, "BEGIN");
+  assert.match(chamadas[1].sql, /FOR UPDATE/);
+  assert.match(chamadas[2].sql, /UPDATE shopee_flash_sale_recorrencias/);
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
+});
+
 test("salvarConfig recusa conta/loja divergente sem escrever", async () => {
   const client = {
     async query(sql) {
@@ -212,19 +261,131 @@ test("obterExecucaoDoDiaExecucao e reclamarReconciliacao filtram por chaves e le
   assert.deepEqual(db.queries[0].params, [1, "2026-12-08"]);
   const claim = await repo.reclamarReconciliacao(3, { leaseMs: 120000 });
   assert.equal(claim.id, 3);
-  assert.match(db.queries[1].sql, /status IN \('incerta', 'itens_pendentes', 'criando'\)/);
+  assert.match(db.queries[1].sql, /status IN \('pendente', 'incerta', 'itens_pendentes', 'criando'\)/);
   assert.match(db.queries[1].sql, /reconciliando_desde <= NOW\(\)/);
   assert.deepEqual(db.queries[1].params, [3, 120000]);
 });
 
-test("listarPendentesReconciliacao inclui incerta, itens_pendentes e criando antigo", async () => {
+test("listarPendentesReconciliacao inclui pendente antigo, exclui vigência passada e recebe hoje", async () => {
   const db = criarDb(() => ({ rows: [] }));
   const repo = createShopeeFlashSaleRecorrenciaRepository({ db });
-  await repo.listarPendentesReconciliacao({ limite: 30, maisAntigoQueMs: 60000 });
+  await repo.listarPendentesReconciliacao({ limite: 30, hoje: "2026-12-10", maisAntigoQueMs: 60000 });
   const { sql, params } = db.queries[0];
   assert.match(sql, /status IN \('incerta', 'itens_pendentes'\)/);
-  assert.match(sql, /status = 'criando' AND atualizado_em <= NOW\(\)/);
-  assert.deepEqual(params, [60000, 30]);
+  assert.match(sql, /status IN \('pendente', 'criando'\) AND atualizado_em <= NOW\(\)/);
+  assert.match(sql, /dia IS NULL OR dia >= \$2::date/);
+  assert.deepEqual(params, [60000, "2026-12-10", 30]);
+});
+
+test("criarExecucaoClaim trava a recorrência, checa voo/cobertura e insere na mesma transação", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FROM shopee_flash_sale_recorrencias\s+WHERE cliente_conta_id = \$1\s+FOR UPDATE/.test(sql)) {
+        return { rows: [{ id: 10, cliente_id: 7, shop_id: "555", snapshot_id: 20, ativa: true }] };
+      }
+      if (/FROM shopee_flash_sale_recorrencia_execucoes\s+WHERE shop_id = \$1\s+AND status IN/.test(sql)) {
+        return { rows: [] }; // sem execução em voo
+      }
+      if (/FROM shopee_flash_sale_recorrencia_execucoes\s+WHERE shop_id = \$1\s+AND dia IS NOT NULL/.test(sql)) {
+        return { rows: [] }; // sem cobertura futura <= alvo
+      }
+      if (/INSERT INTO shopee_flash_sale_recorrencia_execucoes/.test(sql)) {
+        return { rows: [{ id: 99, status: "pendente", dia: "2026-12-09" }] };
+      }
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const r = await repo.criarExecucaoClaim({
+    recorrenciaId: 10, clienteId: 7, clienteContaId: 48, shopId: 555,
+    snapshotId: 20, dia: "2026-12-09", diaExecucao: "2026-12-08", hoje: "2026-12-08",
+    status: "pendente", timeslotId: 9, janelaInicio: 100, janelaFim: 200, itens: [], ofertasAntes: [],
+  });
+  assert.equal(r.criado, true);
+  assert.equal(r.execucao.id, 99);
+  assert.equal(chamadas[0].sql, "BEGIN");
+  assert.match(chamadas[1].sql, /FOR UPDATE/);
+  assert.match(chamadas[2].sql, /status IN \('pendente', 'criando', 'incerta', 'itens_pendentes'\)/);
+  assert.match(chamadas[2].sql, /dia IS NULL OR dia >= \$2::date/);
+  assert.match(chamadas[3].sql, /dia > \$2::date/);
+  assert.match(chamadas[3].sql, /dia <= \$3::date/);
+  assert.deepEqual(chamadas[3].params, ["555", "2026-12-08", "2026-12-09"]);
+  assert.match(chamadas[4].sql, /INSERT INTO shopee_flash_sale_recorrencia_execucoes/);
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
+});
+
+test("criarExecucaoClaim não insere com cobertura futura e nunca usa CTE única", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql) {
+      chamadas.push({ sql });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10, cliente_id: 7, shop_id: "555", snapshot_id: 20, ativa: true }] };
+      if (/status IN \('pendente', 'criando', 'incerta', 'itens_pendentes'\)/.test(sql)) return { rows: [] };
+      if (/dia > \$2::date/.test(sql)) return { rows: [{ "?column?": 1 }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const r = await repo.criarExecucaoClaim({
+    recorrenciaId: 10, clienteId: 7, clienteContaId: 48, shopId: 555,
+    snapshotId: 20, dia: "2026-12-10", diaExecucao: "2026-12-08", hoje: "2026-12-08",
+    status: "pendente", timeslotId: 9, janelaInicio: 100, janelaFim: 200, itens: [], ofertasAntes: [],
+  });
+  assert.deepEqual(r, { criado: false, motivo: "HISTORICO_NAO_CONFIRMADO" });
+  assert.ok(!chamadas.some((c) => /INSERT INTO/.test(c.sql)));
+  assert.ok(chamadas.every((c) => !/\bWITH\b/.test(c.sql)), "não pode usar CTE única com snapshot antigo");
+});
+
+test("promoverExecucaoParaCriando faz CAS sob lock e finaliza sem I/O se pausou antes", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10, cliente_id: 7, shop_id: "555", snapshot_id: 20, ativa: false }] };
+      if (/SET status = 'falhou'/.test(sql)) return { rows: [{ id: 99, status: "falhou", erro_codigo: "PAUSADO_ANTES_DO_POST" }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const r = await repo.promoverExecucaoParaCriando(99, {
+    clienteContaId: 48, recorrenciaId: 10, clienteId: 7, shopId: 555, snapshotId: 20,
+  });
+  assert.equal(r.promovida, false);
+  assert.equal(r.motivo, "PAUSADA");
+  assert.match(chamadas[2].sql, /WHERE id = \$1 AND status = 'pendente'/);
+  assert.deepEqual(chamadas[2].params, [99, "PAUSADO_ANTES_DO_POST"]);
+  assert.ok(!chamadas.some((c) => /SET status = 'criando'/.test(c.sql)));
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
+});
+
+test("promoverExecucaoParaCriando promove pendente→criando só com ativa/snapshot válidos", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10, cliente_id: 7, shop_id: "555", snapshot_id: 20, ativa: true }] };
+      if (/SET status = 'criando'/.test(sql)) return { rows: [{ id: 99, status: "criando" }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const r = await repo.promoverExecucaoParaCriando(99, {
+    clienteContaId: 48, recorrenciaId: 10, clienteId: 7, shopId: 555, snapshotId: 20,
+  });
+  assert.equal(r.promovida, true);
+  assert.match(chamadas[2].sql, /WHERE id = \$1 AND status = 'pendente'/);
+  assert.deepEqual(chamadas[2].params, [99]);
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
 });
 
 test("listarHistorico filtra a conta e devolve DATE como texto", async () => {
@@ -238,4 +399,52 @@ test("listarHistorico filtra a conta e devolve DATE como texto", async () => {
   assert.equal(r.linhas[0].dia, "2026-12-09");
   assert.deepEqual(db.queries[1].params, [48, 10, 5]);
   assert.match(db.queries[1].sql, /cliente_conta_id = \$1/);
+});
+
+test("marcarExcluida usa lock, CAS exato e auditoria no detalhe (nunca DELETE)", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10 }] };
+      if (/UPDATE shopee_flash_sale_recorrencia_execucoes/.test(sql)) return { rows: [{ id: 80 }], rowCount: 1 };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const detalhe = { liberadoEm: "2026-12-11T03:00:30.000Z", motivo: "shop_flash_sale_not_exist", statusAnterior: "criada" };
+  const ok = await repo.marcarExcluida({
+    execucaoId: 80, statusAtual: "criada", flashSaleId: 535257984221257, clienteContaId: 48, detalhe,
+  });
+  assert.equal(ok, true);
+  assert.equal(chamadas[0].sql, "BEGIN");
+  assert.match(chamadas[1].sql, /FROM shopee_flash_sale_recorrencias\s+WHERE cliente_conta_id = \$1\s+FOR UPDATE/);
+  const update = chamadas[2];
+  assert.match(update.sql, /SET status = 'excluida'/);
+  assert.match(update.sql, /erro_codigo = 'OFERTA_EXCLUIDA'/);
+  assert.match(update.sql, /WHERE id = \$1 AND status = \$2 AND flash_sale_id = \$3 AND cliente_conta_id = \$4/);
+  assert.deepEqual(update.params.slice(0, 4), [80, "criada", 535257984221257, 48]);
+  assert.deepEqual(JSON.parse(update.params[4]), detalhe);
+  assert.ok(!chamadas.some((c) => /DELETE/i.test(c.sql)));
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
+});
+
+test("marcarExcluida perde o CAS se status/ID/conta mudou", async () => {
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10 }] };
+      if (/UPDATE shopee_flash_sale_recorrencia_execucoes/.test(sql)) return { rows: [], rowCount: 0 };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const ok = await repo.marcarExcluida({
+    execucaoId: 80, statusAtual: "criada", flashSaleId: 535257984221257, clienteContaId: 48,
+    detalhe: { liberadoEm: "x", motivo: "status_0", statusAnterior: "criada" },
+  });
+  assert.equal(ok, false);
 });

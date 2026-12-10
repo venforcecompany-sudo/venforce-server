@@ -1876,6 +1876,8 @@
     hoje_livre: ["Fora da janela", "t-neutral", "–"],
     sem_base: ["Sem oferta-base", "t-neutral", "○"],
     proxima: ["Próxima criação", "t-primary", "◆"],
+    pendente: ["Aguardando confirmação", "t-warning", "◌"],
+    pulada: ["Dia pulado", "t-neutral", "–"],
     planejado: ["Planejado", "t-neutral", "◇"],
     agendado: ["Agendado pela recorrência", "t-success", "●"],
     em_andamento: ["Em andamento (recorrência)", "t-info", "▶"],
@@ -1938,6 +1940,64 @@
     }
   }
   function diaBr(s) { var m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(String(s || "")); return m ? m[3] + "/" + m[2] + "/" + m[1] : (s || "—"); }
+  // Contrato aditivo: worker.modo "por_vigencia" liga o texto novo (ao ligar/virada do dia,
+  // sem janela fixa de 09:00). Sem o campo, a UI legada continua idêntica.
+  function modoPorVigencia() {
+    var rec = state.rec.servidor && state.rec.servidor.rec;
+    return !!(rec && rec.worker && rec.worker.modo === "por_vigencia");
+  }
+  // "Última tentativa" é o instante da tentativa (finalizadoEm) ou, sem ele, o dia civil
+  // em que ela correu (diaExecucao). Nunca usa `dia`, que é a vigência registrada.
+  function dataTentativa(x) {
+    if (!x) return "—";
+    if (x.finalizadoEm) {
+      var rec = state.rec.servidor && state.rec.servidor.rec;
+      var tz = rec && rec.worker && rec.worker.timezone;
+      return dataIsoNoFuso(x.finalizadoEm, tz) || dataIso(x.finalizadoEm);
+    }
+    if (x.diaExecucao) return diaBr(x.diaExecucao);
+    return "em andamento";
+  }
+  // Falha e pendência em destaque no modo novo; o legado mantém os tons anteriores.
+  function tomExecucao(x, porVigencia) {
+    var s = x && x.status;
+    if (porVigencia) {
+      if (s === "falhou") return "t-danger";
+      if (s === "incerta" || s === "itens_pendentes" || s === "criando" || s === "pendente") return "t-warning";
+    }
+    return TOM_EXEC[s] || "t-neutral";
+  }
+  // Confirmação só vale se o bruto for o MESMO dia e a MESMA oferta do item exibido.
+  function mesmoDiaDoBruto(data, bruto) {
+    if (!data || !bruto) return false;
+    var m = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(String(bruto.data || ""));
+    if (!m) return false;
+    return Number(m[1]) === data.getFullYear() && Number(m[2]) === data.getMonth() + 1 && Number(m[3]) === data.getDate();
+  }
+  // Dias da prévia do servidor. No modo novo, "agendado" só vale com confirmação ao vivo
+  // (confirmadaAoVivo === true) do mesmo dia/oferta. Índice repetido ou data divergente
+  // fica ambíguo e não confirma; status legado/histórico também não confirmam.
+  function diasDaPrevia(pv) {
+    var plano = R.diasDoServidor(pv && pv.dias);
+    if (!modoPorVigencia()) return plano;
+    var porIndice = {};
+    (Array.isArray(pv && pv.dias) ? pv.dias : []).forEach(function (d, i) {
+      var k = d && d.indice != null ? Number(d.indice) : i;
+      var chave = Number.isSafeInteger(k) ? String(k) : "?" + i;
+      (porIndice[chave] || (porIndice[chave] = [])).push(d || {});
+    });
+    plano.forEach(function (x) {
+      var lista = Number.isSafeInteger(x.off) ? porIndice[String(x.off)] || [] : [];
+      var b = lista.length === 1 && mesmoDiaDoBruto(x.data, lista[0]) ? lista[0] : null;
+      var mesmaOferta = !!(b && b.ofertaExistente && x.oferta &&
+        b.ofertaExistente.flashSaleId != null &&
+        String(b.ofertaExistente.flashSaleId) === String(x.oferta.flash_sale_id));
+      x.confirmadaAoVivo = !!(mesmaOferta && b.confirmadaAoVivo === true);
+      x.motivoCodigo = b && b.motivoCodigo != null ? String(b.motivoCodigo) : null;
+      if (x.status === "agendado" && !(x.confirmadaAoVivo && x.oferta)) x.status = "pendente";
+    });
+    return plano;
+  }
 
   function configDaConta() {
     var id = state.contaId;
@@ -2036,7 +2096,7 @@
   // recorrência já agendou); senão, plano local com as janelas reais da Shopee.
   function planoAtual(sim) {
     var pv = previaServidorVigente();
-    if (pv) return R.diasDoServidor(pv.dias);
+    if (pv) return diasDaPrevia(pv);
     var j = state.rec.janela;
     if (!j.carregada) return [];
     var rec = state.rec.servidor && state.rec.servidor.rec;
@@ -2082,7 +2142,7 @@
   async function salvarRecorrencia() {
     var sv = state.rec.servidor;
     var p = R.payloadConfig(configDaConta());
-    if (!state.contaId || !p.ok || sv.salvando || !sv.carregado) return;
+    if (!state.contaId || !p.ok || sv.salvando || sv.alternando || !sv.carregado) return;
     var g = novaCarga("recAcao");
     var conta = state.contaId;
     var enviado = JSON.stringify(p.body);
@@ -2107,14 +2167,20 @@
 
   async function alternarRecorrencia() {
     var sv = state.rec.servidor;
-    if (!state.contaId || !sv || !sv.rec || sv.alternando) return;
+    if (!state.contaId || !sv || !sv.rec || sv.alternando || sv.salvando) return;
     var pausar = !!sv.rec.ativa;
     if (!pausar) {
       var w = sv.rec.worker || {};
       var t = "Ligar a recorrência diária desta loja com a configuração salva (oferta-base " + sv.rec.base.flashSaleId + ", " + versaoSnap(sv.rec) + ")?";
-      t += w.habilitado
-        ? "\n\nA execução automática está habilitada no servidor: a partir de " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ") ela cria 1 oferta por dia livre."
-        : "\n\nA execução automática está desligada no servidor: nada é criado até ela ser habilitada.";
+      if (modoPorVigencia()) {
+        t += w.habilitado
+          ? "\n\nA execução automática está habilitada. Ao ligar e na virada do dia, a recorrência tenta manter uma próxima diária agendada (" + (w.timezone || "") + ")."
+          : "\n\nA execução automática está desligada no servidor: nada é criado até ela ser habilitada.";
+      } else {
+        t += w.habilitado
+          ? "\n\nA execução automática está habilitada no servidor: a partir de " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ") ela cria 1 oferta por dia livre."
+          : "\n\nA execução automática está desligada no servidor: nada é criado até ela ser habilitada.";
+      }
       t += "\nPausar depois não cancela ofertas já criadas.";
       if (configDaConta().sujo) t += "\n\nAtenção: as alterações não salvas dos campos NÃO entram.";
       if (!window.confirm(t)) return;
@@ -2186,9 +2252,18 @@
     var rec = sv.rec;
     if (!rec) return ["Nenhuma recorrência salva nesta loja. Configure e salve: salvar não cria oferta e a recorrência começa pausada." + (cfg.sujo ? " Há alterações não salvas." : ""), "warn"];
     var w = rec.worker || {};
+    var porVigencia = modoPorVigencia();
     var t, tom;
-    if (!rec.ativa) { t = "Recorrência salva (" + versaoSnap(rec) + ") e pausada: nenhuma oferta nova é criada. Ofertas já criadas continuam valendo."; tom = "info"; }
+    if (!rec.ativa) {
+      t = "Recorrência salva (" + versaoSnap(rec) + ") e pausada: nenhuma oferta nova é criada. Ofertas já criadas continuam valendo.";
+      if (porVigencia) t += " Ao ligar e na virada do dia, ela tenta manter uma próxima diária agendada.";
+      tom = "info";
+    }
     else if (!w.habilitado) { t = "Recorrência ligada, mas a execução automática está desligada no servidor: nenhuma oferta é criada até ela ser habilitada."; tom = "warn"; }
+    else if (porVigencia) {
+      t = "Recorrência ligada. Ao ligar e na virada do dia, a recorrência tenta manter uma próxima diária agendada (" + (w.timezone || "America/Sao_Paulo") + ").";
+      tom = "ok";
+    }
     else if (w.aguardandoTentativaHoje) { t = "Recorrência ligada. Aguardando tentativa de agendamento hoje, para um dia futuro."; tom = "ok"; }
     else {
       var prox = dataIsoNoFuso(w.proximaExecucaoEm, w.timezone);
@@ -2208,11 +2283,11 @@
     var sv = state.rec.servidor;
     var rec = sv && sv.rec;
     var sw = $("recSwitch");
-    sw.disabled = !rec || !!sv.alternando || !state.contaId;
+    sw.disabled = !rec || !!sv.alternando || !!sv.salvando || !state.contaId;
     sw.setAttribute("aria-checked", rec && rec.ativa ? "true" : "false");
     var txt = !rec ? "Desligada" : rec.ativa ? "Ligada" : "Pausada";
     $("recSwitchTxt").textContent = txt;
-    sw.title = !state.contaId ? "" : !rec ? "Salve a configuração para poder ligar." : rec.ativa ? "Pausar: para de criar dias novos, sem cancelar ofertas." : "Ligar com a configuração salva.";
+    sw.title = !state.contaId ? "" : !rec ? "Salve a configuração para poder ligar." : rec.ativa ? "Pausar: para de criar dias novos, sem cancelar ofertas." : (modoPorVigencia() ? "Ligar com a configuração salva: tenta agendar ao ligar e na virada do dia." : "Ligar com a configuração salva.");
     var ts = $("tabRecStatus");
     ts.textContent = txt;
     ts.className = "vf-status " + (!rec ? "is-empty" : rec.ativa ? "is-success" : "is-warning");
@@ -2281,19 +2356,25 @@
     else {
       var ex = Array.isArray(h.dados.execucoes) ? h.dados.execucoes : [];
       if (!ex.length) c.body.appendChild(el("p", "Nenhuma execução registrada nesta loja.", "sfs-hint"));
+      var porVigencia = modoPorVigencia();
       var ul = el("ul", null, "sfs-hist");
       ex.forEach(function (x) {
         var li = el("li");
+        if (porVigencia) {
+          li.setAttribute("data-exec-status", x.status || "");
+          li.setAttribute("data-exec-tom", tomExecucao(x, true).replace(/^t-/, ""));
+        }
         var topo = el("div", null, "sfs-hist__topo");
-        topo.appendChild(el("span", "Dia " + diaBr(x.dia)));
-        topo.appendChild(badge(TOM_EXEC[x.status] || "t-neutral", null, x.statusLabel || x.status || "—"));
+        topo.appendChild(el("span", porVigencia ? "Vigência registrada: " + diaBr(x.dia) : "Dia " + diaBr(x.dia)));
+        topo.appendChild(badge(tomExecucao(x, porVigencia), null, x.statusLabel || x.status || "—"));
         li.appendChild(topo);
+        if (porVigencia) li.appendChild(el("span", "Última tentativa: " + dataTentativa(x), "sfs-sub"));
         var partes = [];
         if (x.flashSaleId) partes.push("oferta " + x.flashSaleId);
         if (x.itens) partes.push(x.itens.anuncios + " anúncios · " + x.itens.unidades + " un." + (x.itens.ignorados ? " · " + x.itens.ignorados + " ignorada(s)" : ""));
         if (x.erroCodigo) partes.push(x.erroCodigo);
-        partes.push("registrada " + dataIso(x.criadoEm));
-        li.appendChild(el("span", partes.join(" · "), "sfs-sub"));
+        if (!porVigencia) partes.push("registrada " + dataIso(x.criadoEm));
+        if (partes.length) li.appendChild(el("span", partes.join(" · "), "sfs-sub"));
         ul.appendChild(li);
       });
       if (ex.length) c.body.appendChild(ul);
@@ -2303,19 +2384,26 @@
   }
 
   function explicarDia(x) {
+    var t;
     switch (x.status) {
-      case "ocupado": return x.oferta ? "Já existe a oferta " + x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + "). A recorrência não cria outra oferta no mesmo dia." : "Já existe oferta neste dia. A recorrência não cria outra.";
-      case "agendado": return "Oferta " + (x.oferta ? x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + ")" : "") + " criada pela recorrência para este dia. Pausar não a cancela.";
-      case "em_andamento": return "Oferta " + (x.oferta ? x.oferta.flash_sale_id : "") + " da recorrência em andamento.";
-      case "proxima": return "Primeiro dia livre que a recorrência criaria" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ".";
-      case "planejado": return "Dia seguinte da sequência, se nada mudar" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ".";
-      case "sem_periodo": return "A Shopee não ofereceu janela integral (00:00–23:59) neste dia. O dia seria pulado.";
-      case "hoje_livre": return "A janela integral de hoje já começou. A recorrência só cria dias futuros.";
-      case "sem_base": return "Escolha uma oferta-base para simular este dia (timeslot " + x.timeslotId + " disponível).";
-      case "sem_itens": return "Nenhuma variação passa nas regras atuais. O dia seria pulado.";
-      case "pausado": return "Janela integral disponível" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ", mas nada é criado: a recorrência está pausada, sem configuração salva ou com a execução automática desligada no servidor.";
-      default: return "";
+      case "ocupado": t = x.oferta ? "Já existe a oferta " + x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + "). A recorrência não cria outra oferta no mesmo dia." : "Já existe oferta neste dia. A recorrência não cria outra."; break;
+      case "agendado": t = "Oferta " + (x.oferta ? x.oferta.flash_sale_id + " (" + fmtTs(Number(x.oferta.start_time)) + " → " + fmtTs(Number(x.oferta.end_time)) + ")" : "") + " criada pela recorrência para este dia. Pausar não a cancela."; break;
+      case "em_andamento": t = "Oferta " + (x.oferta ? x.oferta.flash_sale_id : "") + " da recorrência em andamento."; break;
+      case "proxima": t = "Primeiro dia livre que a recorrência criaria" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + "."; break;
+      case "planejado": t = "Dia seguinte da sequência, se nada mudar" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + "."; break;
+      case "pendente": t = x.motivoCodigo === "LEITURA_INCOMPLETA"
+        ? "A consulta de horários da Shopee veio incompleta. Aguardando nova consulta."
+        : "A oferta deste dia ainda não foi confirmada ao vivo na conferência. Não trate como agendada até a confirmação do servidor."; break;
+      case "pulada": t = "O servidor pulou este dia na execução; o motivo registrado está abaixo."; break;
+      case "sem_periodo": t = "A Shopee não ofereceu janela integral (00:00–23:59) neste dia. O dia seria pulado."; break;
+      case "hoje_livre": t = "A janela integral de hoje já começou. A recorrência só cria dias futuros."; break;
+      case "sem_base": t = "Escolha uma oferta-base para simular este dia (timeslot " + x.timeslotId + " disponível)."; break;
+      case "sem_itens": t = "Nenhuma variação passa nas regras atuais. O dia seria pulado."; break;
+      case "pausado": t = "Janela integral disponível" + (x.timeslotId ? " (timeslot " + x.timeslotId + ")" : "") + ", mas nada é criado: a recorrência está pausada, sem configuração salva ou com a execução automática desligada no servidor."; break;
+      default: t = "";
     }
+    if (x.motivoCodigo) t += (t ? " " : "") + "Motivo informado pelo servidor: " + x.motivoCodigo + ".";
+    return t;
   }
 
   function regraTexto(regra) {
@@ -2462,7 +2550,7 @@
     var rod = el("div", null, "sfs-rodape-salvar");
     var bs = btn(sv.salvando ? "Salvando…" : "Salvar configuração", "primary");
     bs.id = "btnSalvarRec";
-    bs.disabled = !pc.ok || sv.salvando || !sv.carregado || !!(sim && sim.bloqueio);
+    bs.disabled = !pc.ok || sv.salvando || sv.alternando || !sv.carregado || !!(sim && sim.bloqueio);
     bs.addEventListener("click", function () { salvarRecorrencia(); });
     rod.appendChild(bs);
     rod.appendChild(el("span", !pc.ok ? pc.erro : !sv.carregado ? "Salvar depende do servidor." : cfg.sujo ? "Há alterações não salvas. Salvar não cria oferta." : "Salvar grava a configuração e um retrato da base; não cria oferta.", "sfs-hint"));
@@ -2590,15 +2678,26 @@
     var dl = el("dl", null, "sfs-dl");
     var par = function (t, v) { dl.appendChild(el("dt", t)); dl.appendChild(el("dd", v)); };
     var rec = sv.rec, w = rec && rec.worker || {};
+    var porVigencia = modoPorVigencia();
     par("Oferta-base", cfg.baseId ? "ID " + cfg.baseId + (sim ? " · " + sim.anunciosTotal + " anúncios" : "") : "nenhuma");
     par("Agendamento", !rec ? (sv.erro ? "indisponível (servidor)" : "sem configuração salva")
-      : w.habilitado ? "a partir das " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")" : "desligado no servidor");
+      : !w.habilitado ? "desligado no servidor"
+      : porVigencia ? "Ao ligar e na virada do dia (" + (w.timezone || "America/Sao_Paulo") + ")"
+      : "a partir das " + (w.horaLocal || "—") + " (" + (w.timezone || "") + ")");
     par("Vigência da oferta", "1 oferta por dia, das 00:00 às 23:59");
     var vg = R.validarRegra(cfg.regra);
     var nExc = Object.keys(cfg.excecoes).length;
     par("Estoque", (vg.ok ? regraTexto({ modo: cfg.regra.modo, valor: vg.valor, herdada: true }) : "regra inválida") + (nExc ? " · " + nExc + " exceção(ões)" : ""));
     if (rec) par("Salva", versaoSnap(rec) + " da base " + rec.base.flashSaleId + " · " + dataIso(rec.base.snapshotCriadoEm));
-    if (rec && rec.ultimaExecucao) par("Última execução", diaBr(rec.ultimaExecucao.dia) + " · " + (rec.ultimaExecucao.statusLabel || rec.ultimaExecucao.status));
+    if (rec && rec.ultimaExecucao) {
+      var ue = rec.ultimaExecucao;
+      if (porVigencia) {
+        par("Última tentativa", dataTentativa(ue) + " · " + (ue.statusLabel || ue.status || "—"));
+        par("Vigência registrada", diaBr(ue.dia));
+      } else {
+        par("Última execução", diaBr(ue.dia) + " · " + (ue.statusLabel || ue.status));
+      }
+    }
     c.body.appendChild(dl);
     if (sim && !sim.bloqueio) {
       var k = el("div", null, "sfs-kpis");
@@ -2639,7 +2738,7 @@
     var doDia = function (off) { return plano.filter(function (x) { return x.off === off; })[0]; };
     if (plano.length) {
       if (state.rec.diaSel == null || !doDia(state.rec.diaSel)) {
-        var pref = plano.filter(function (x) { return ["pausado", "sem_base", "sem_itens", "proxima", "agendado"].indexOf(x.status) >= 0; })[0];
+        var pref = plano.filter(function (x) { return ["pausado", "sem_base", "sem_itens", "proxima", "agendado", "pendente"].indexOf(x.status) >= 0; })[0];
         state.rec.diaSel = pref ? pref.off : plano[Math.min(1, plano.length - 1)].off;
       }
       var strip = el("div", null, "sfs-dias");

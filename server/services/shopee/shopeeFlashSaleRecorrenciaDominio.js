@@ -440,11 +440,16 @@ const STATUS_COM_OFERTA = new Set([
   "pendente", "criando", "criada", "parcial", "sem_itens", "itens_pendentes", "incerta", "reconciliada",
 ]);
 
+const STATUS_EM_VOO = new Set(["pendente", "criando", "incerta", "itens_pendentes"]);
+
 function normalizarExecucao(exec, timeZone) {
   if (!exec) return null;
   const dia = chaveDia(exec.dia != null ? exec.dia : exec.diaExecucao, timeZone);
   if (!dia) return null;
   const flashSaleId = exec.flashSaleId != null ? exec.flashSaleId : exec.flash_sale_id;
+  const id = Number(exec.id);
+  const criadoEm = exec.criadoEm != null ? exec.criadoEm : exec.criado_em;
+  const criadoMs = Date.parse(criadoEm);
   return {
     dia,
     status: exec.status,
@@ -452,6 +457,7 @@ function normalizarExecucao(exec, timeZone) {
     erroCodigo: exec.erroCodigo != null ? exec.erroCodigo : (exec.erro_codigo != null ? exec.erro_codigo : null),
     janelaInicio: exec.janelaInicio != null ? exec.janelaInicio : exec.janela_inicio,
     janelaFim: exec.janelaFim != null ? exec.janelaFim : exec.janela_fim,
+    ordem: Number.isSafeInteger(id) && id > 0 ? id : (Number.isFinite(criadoMs) ? criadoMs : 0),
   };
 }
 
@@ -460,26 +466,176 @@ function numeroSeguro(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Oferta cobre o dia local INTEIRO (00:00–23:59), mesmo que tenha começado no
+// dia anterior. É a definição de cobertura da diária; oferta parcial só
+// bloqueia o próprio dia.
+function ofertaCobreDia(oferta, dia, timeZone = TZ_PADRAO) {
+  const janela = janelaDoDia(dia, timeZone);
+  if (!janela) return false;
+  const ini = numeroSeguro(oferta && oferta.start_time);
+  const fim = numeroSeguro(oferta && oferta.end_time);
+  if (ini == null || fim == null) return false;
+  return ini <= janela.inicio && fim >= janela.fim;
+}
+
+function ofertaOcupaDia(oferta, dia, timeZone = TZ_PADRAO) {
+  const janela = janelaDoDia(dia, timeZone);
+  if (!janela) return false;
+  const ini = numeroSeguro(oferta && oferta.start_time);
+  const fim = numeroSeguro(oferta && oferta.end_time);
+  return ini != null && fim != null && ini < janela.fimExclusivo && fim > janela.inicio;
+}
+
+// Só status Shopee ATIVO (1) + ID válido + janela integral confirmam cobertura.
+// Oferta desabilitada pode reservar o dia, mas nunca publica confirmadaAoVivo.
+function ofertaTemIdValido(oferta) {
+  const id = Number(oferta && oferta.flash_sale_id);
+  return Number.isSafeInteger(id) && id > 0;
+}
+
+function ofertaAtivaIntegral(oferta, dia, timeZone = TZ_PADRAO) {
+  return Number(oferta && oferta.status) === 1
+    && ofertaTemIdValido(oferta)
+    && ofertaCobreDia(oferta, dia, timeZone);
+}
+
+function horarioIntegralDoDia(horarios, dia, timeZone = TZ_PADRAO) {
+  const janela = janelaDoDia(dia, timeZone);
+  if (!janela) return null;
+  return (Array.isArray(horarios) ? horarios : []).find((h) => {
+    const ini = numeroSeguro(h && h.start_time);
+    return ini != null && ini >= janela.inicio && ini < janela.fimExclusivo && janelaIntegral(h, timeZone);
+  }) || null;
+}
+
+function horariosDoDia(horarios, dia, timeZone = TZ_PADRAO) {
+  const janela = janelaDoDia(dia, timeZone);
+  if (!janela) return [];
+  return (Array.isArray(horarios) ? horarios : []).filter((h) => {
+    const ini = numeroSeguro(h && h.start_time);
+    return ini != null && ini >= janela.inicio && ini < janela.fimExclusivo;
+  });
+}
+
+function execucaoComOfertaPotencial(exec) {
+  return Boolean(exec && STATUS_COM_OFERTA.has(exec.status) && exec.flashSaleId);
+}
+
+function mapaExecucoes(execucoes, timeZone) {
+  const porDia = new Map();
+  for (const bruta of Array.isArray(execucoes) ? execucoes : []) {
+    const e = normalizarExecucao(bruta, timeZone);
+    if (!e) continue;
+    const anterior = porDia.get(e.dia);
+    // 'excluida' é terminal e não cobre o dia, mas uma nova execução posterior
+    // (novo id/created) volta a vencer. 'pulada' nunca vence uma oferta real.
+    if (!anterior
+      || (anterior.status === "pulada" && e.status !== "pulada")
+      || (e.status !== "pulada" && e.ordem >= anterior.ordem)) {
+      porDia.set(e.dia, e);
+    }
+  }
+  return porDia;
+}
+
+// Seleção da vigência (engine do worker): amanhã em diante, no fuso. Cobertura
+// integral futura confirmada é TETO: nunca cria depois dela, mas revisita os
+// dias anteriores ainda futuros. Ocupação/sem slot provados no retorno válido
+// pulam o dia com motivo; histórico serve de proteção, nunca de confirmação.
+function selecionarDiaVigencia(p = {}) {
+  const timeZone = p.timeZone || TZ_PADRAO;
+  const agoraMs = p.agoraMs == null ? Date.now() : p.agoraMs;
+  const dias = Number.isSafeInteger(p.dias) && p.dias > 1 ? p.dias : 8;
+  const ofertas = (Array.isArray(p.ofertas) ? p.ofertas : [])
+    .filter((o) => Number(o && o.status) !== 0 && ofertaTemIdValido(o));
+  const horarios = Array.isArray(p.horarios) ? p.horarios : [];
+  const execucoesPorDia = mapaExecucoes(p.execucoes, timeZone);
+
+  let teto = null;
+  let tetoConfirmado = false;
+  for (let off = 1; off < dias; off++) {
+    const inicioMs = adicionarDiasLocaisMs(agoraMs, off, timeZone);
+    const dia = diaLocal(inicioMs, timeZone);
+    const integralAtiva = ofertas.some((o) => ofertaAtivaIntegral(o, dia, timeZone));
+    const exec = execucoesPorDia.get(dia) || null;
+    if (integralAtiva || execucaoComOfertaPotencial(exec)) {
+      teto = dia;
+      tetoConfirmado = integralAtiva;
+      break;
+    }
+  }
+
+  const pulados = [];
+  for (let off = 1; off < dias; off++) {
+    const inicioMs = adicionarDiasLocaisMs(agoraMs, off, timeZone);
+    const dia = diaLocal(inicioMs, timeZone);
+    if (teto != null && dia >= teto) break;
+    const ocupada = ofertas.find((o) => {
+      const ini = numeroSeguro(o.start_time);
+      const fim = numeroSeguro(o.end_time);
+      const janela = janelaDoDia(dia, timeZone);
+      return janela && ini != null && fim != null && ini < janela.fimExclusivo && fim > janela.inicio;
+    });
+    if (ocupada) {
+      pulados.push({ dia, motivo: "DIA_OCUPADO" });
+      continue;
+    }
+    const slot = horarioIntegralDoDia(horarios, dia, timeZone);
+    if (!slot) {
+      // Dia ausente da listagem (array não vazio) NÃO é prova de bloqueio:
+      // suspende a seleção em vez de pular para um dia mais distante.
+      if (horariosDoDia(horarios, dia, timeZone).length === 0) {
+        return {
+          alvo: null,
+          pulados,
+          teto,
+          tetoConfirmado,
+          suspenso: true,
+          diaSuspenso: dia,
+          motivo: "LEITURA_INCOMPLETA",
+        };
+      }
+      pulados.push({ dia, motivo: "SEM_JANELA_INTEGRAL" });
+      continue;
+    }
+    return {
+      alvo: {
+        data: dia,
+        timeslotId: String(slot.timeslot_id),
+        janelaInicio: numeroSeguro(slot.start_time),
+        janelaFim: numeroSeguro(slot.end_time),
+        slot,
+      },
+      pulados,
+      teto,
+      tetoConfirmado,
+      suspenso: false,
+      motivo: null,
+    };
+  }
+  return {
+    alvo: null,
+    pulados,
+    teto,
+    tetoConfirmado,
+    suspenso: false,
+    motivo: teto != null ? "COBERTO" : "SEM_JANELA_INTEGRAL",
+  };
+}
+
 function planejarDias(p = {}) {
   const timeZone = p.timeZone || TZ_PADRAO;
   const agoraMs = p.agoraMs == null ? Date.now() : p.agoraMs;
   const dias = Number.isSafeInteger(p.dias) && p.dias > 0 ? p.dias : 7;
-  const ofertas = (Array.isArray(p.ofertas) ? p.ofertas : []).filter((o) => Number(o.status) !== 0);
+  const ofertas = (Array.isArray(p.ofertas) ? p.ofertas : [])
+    .filter((o) => Number(o.status) !== 0 && ofertaTemIdValido(o));
   const horarios = Array.isArray(p.horarios) ? p.horarios : [];
-  const execucoesPorDia = new Map();
-  for (const bruta of Array.isArray(p.execucoes) ? p.execucoes : []) {
-    const e = normalizarExecucao(bruta, timeZone);
-    if (!e) continue;
-    const anterior = execucoesPorDia.get(e.dia);
-    // Uma oferta real vence uma linha 'pulada' do mesmo dia (pode ter havido
-    // nova tentativa depois de mudar a configuração).
-    if (!anterior || (anterior.status === "pulada" && e.status !== "pulada")) {
-      execucoesPorDia.set(e.dia, e);
-    }
-  }
+  const execucoesPorDia = mapaExecucoes(p.execucoes, timeZone);
 
   const out = [];
   let achouProxima = false;
+  let achouCobertura = false;
+  let leituraIncompleta = false;
   for (let off = 0; off < dias; off++) {
     const inicioMs = adicionarDiasLocaisMs(agoraMs, off, timeZone);
     const dia = diaLocal(inicioMs, timeZone);
@@ -493,17 +649,45 @@ function planejarDias(p = {}) {
       const fim = numeroSeguro(o.end_time);
       return ini != null && fim != null && ini < fimExclusivoSeg && fim > inicioSeg;
     }) || null;
-    const slot = horarios.find((h) => {
-      const ini = numeroSeguro(h.start_time);
-      return ini != null && ini >= inicioSeg && ini < fimExclusivoSeg && janelaIntegral(h, timeZone);
-    }) || null;
+    // A integral ATIVA pode estar depois de uma parcial na lista: procura
+    // independentemente da ordem antes de decidir que o dia só está ocupado.
+    const integralAtiva = ofertas.find((o) => ofertaAtivaIntegral(o, dia, timeZone)) || null;
+    const slot = horarioIntegralDoDia(horarios, dia, timeZone);
 
     const exec = execucoesPorDia.get(dia) || null;
+    const execComOferta = execucaoComOfertaPotencial(exec);
+    const execEmVoo = Boolean(exec && STATUS_EM_VOO.has(exec.status) && !exec.flashSaleId);
     let status;
     let ofertaExistente = null;
     let motivoCodigo = null;
+    let confirmadaAoVivo = false;
 
-    if (exec && STATUS_COM_OFERTA.has(exec.status) && exec.flashSaleId) {
+    if (integralAtiva) {
+      const ini = numeroSeguro(integralAtiva.start_time);
+      const fim = numeroSeguro(integralAtiva.end_time);
+      const emAndamento = ini != null && fim != null && ini * 1000 <= agoraMs && fim * 1000 >= agoraMs;
+      status = emAndamento ? "em_andamento" : "agendado";
+      const daRecorrencia = execComOferta && String(exec.flashSaleId) === String(integralAtiva.flash_sale_id);
+      ofertaExistente = {
+        flashSaleId: String(integralAtiva.flash_sale_id),
+        status: 1,
+        origem: daRecorrencia ? "recorrencia" : "manual",
+        startTime: ini,
+        endTime: fim,
+      };
+      confirmadaAoVivo = off > 0 && !emAndamento;
+      if (off > 0) achouCobertura = true;
+    } else if (ocupada) {
+      status = "ocupado";
+      motivoCodigo = ofertaCobreDia(ocupada, dia, timeZone) ? "OFERTA_NAO_ATIVA" : "OFERTA_PARCIAL";
+      ofertaExistente = {
+        flashSaleId: String(ocupada.flash_sale_id),
+        status: Number(ocupada.status),
+        origem: "manual",
+        startTime: numeroSeguro(ocupada.start_time),
+        endTime: numeroSeguro(ocupada.end_time),
+      };
+    } else if (execComOferta) {
       const ini = numeroSeguro(exec.janelaInicio);
       const fim = numeroSeguro(exec.janelaFim);
       const emAndamento = ini != null && fim != null && ini * 1000 <= agoraMs && fim * 1000 >= agoraMs;
@@ -515,20 +699,24 @@ function planejarDias(p = {}) {
         startTime: ini,
         endTime: fim,
       };
-    } else if (ocupada) {
-      status = "ocupado";
-      ofertaExistente = {
-        flashSaleId: String(ocupada.flash_sale_id),
-        status: Number(ocupada.status),
-        origem: "manual",
-        startTime: numeroSeguro(ocupada.start_time),
-        endTime: numeroSeguro(ocupada.end_time),
-      };
+      motivoCodigo = "NAO_CONFIRMADA_AO_VIVO";
+      if (off > 0) achouCobertura = true;
+    } else if (execEmVoo) {
+      status = exec.status;
+      motivoCodigo = exec.erroCodigo || exec.status;
+      if (off > 0) achouCobertura = true;
     } else if (exec && exec.status === "pulada") {
       status = "pulada";
       motivoCodigo = exec.erroCodigo || "PULADA";
     } else if (off === 0) {
       status = "hoje_livre";
+    } else if (!slot && horariosDoDia(horarios, dia, timeZone).length === 0) {
+      // Mesma distinção do seletor: dia AUSENTE da listagem não prova que a
+      // Shopee fechou o dia. Fica pendente (leitura incompleta), nunca
+      // "sem_periodo"/pulado silencioso.
+      status = "pendente";
+      motivoCodigo = "LEITURA_INCOMPLETA";
+      leituraIncompleta = true;
     } else if (!slot) {
       status = "sem_periodo";
     } else if (p.temBase === false) {
@@ -537,7 +725,7 @@ function planejarDias(p = {}) {
       status = "pausado";
     } else if (p.temItens === false) {
       status = "sem_itens";
-    } else if (!achouProxima) {
+    } else if (!achouProxima && !achouCobertura && !leituraIncompleta) {
       status = "proxima";
       achouProxima = true;
     } else {
@@ -553,6 +741,7 @@ function planejarDias(p = {}) {
       janelaFim: slot ? numeroSeguro(slot.end_time) : fimSeg,
       ofertaExistente,
       motivoCodigo,
+      confirmadaAoVivo,
       slot: slot || null,
       ocupada,
     });
@@ -582,5 +771,9 @@ module.exports = {
   descontosDosCriterios,
   simular,
   itensParaExecucao,
+  ofertaCobreDia,
+  ofertaOcupaDia,
+  horarioIntegralDoDia,
+  selecionarDiaVigencia,
   planejarDias,
 };
