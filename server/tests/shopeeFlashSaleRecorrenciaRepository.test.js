@@ -400,3 +400,51 @@ test("listarHistorico filtra a conta e devolve DATE como texto", async () => {
   assert.deepEqual(db.queries[1].params, [48, 10, 5]);
   assert.match(db.queries[1].sql, /cliente_conta_id = \$1/);
 });
+
+test("marcarExcluida usa lock, CAS exato e auditoria no detalhe (nunca DELETE)", async () => {
+  const chamadas = [];
+  const client = {
+    async query(sql, params) {
+      chamadas.push({ sql, params });
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10 }] };
+      if (/UPDATE shopee_flash_sale_recorrencia_execucoes/.test(sql)) return { rows: [{ id: 80 }], rowCount: 1 };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const detalhe = { liberadoEm: "2026-12-11T03:00:30.000Z", motivo: "shop_flash_sale_not_exist", statusAnterior: "criada" };
+  const ok = await repo.marcarExcluida({
+    execucaoId: 80, statusAtual: "criada", flashSaleId: 535257984221257, clienteContaId: 48, detalhe,
+  });
+  assert.equal(ok, true);
+  assert.equal(chamadas[0].sql, "BEGIN");
+  assert.match(chamadas[1].sql, /FROM shopee_flash_sale_recorrencias\s+WHERE cliente_conta_id = \$1\s+FOR UPDATE/);
+  const update = chamadas[2];
+  assert.match(update.sql, /SET status = 'excluida'/);
+  assert.match(update.sql, /erro_codigo = 'OFERTA_EXCLUIDA'/);
+  assert.match(update.sql, /WHERE id = \$1 AND status = \$2 AND flash_sale_id = \$3 AND cliente_conta_id = \$4/);
+  assert.deepEqual(update.params.slice(0, 4), [80, "criada", 535257984221257, 48]);
+  assert.deepEqual(JSON.parse(update.params[4]), detalhe);
+  assert.ok(!chamadas.some((c) => /DELETE/i.test(c.sql)));
+  assert.equal(chamadas.at(-1).sql, "COMMIT");
+});
+
+test("marcarExcluida perde o CAS se status/ID/conta mudou", async () => {
+  const client = {
+    async query(sql) {
+      if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [] };
+      if (/FOR UPDATE/.test(sql)) return { rows: [{ id: 10 }] };
+      if (/UPDATE shopee_flash_sale_recorrencia_execucoes/.test(sql)) return { rows: [], rowCount: 0 };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repo = createShopeeFlashSaleRecorrenciaRepository({ db: { connect: async () => client } });
+  const ok = await repo.marcarExcluida({
+    execucaoId: 80, statusAtual: "criada", flashSaleId: 535257984221257, clienteContaId: 48,
+    detalhe: { liberadoEm: "x", motivo: "status_0", statusAnterior: "criada" },
+  });
+  assert.equal(ok, false);
+});

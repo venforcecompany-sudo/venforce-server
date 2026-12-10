@@ -739,8 +739,9 @@ const MIGRATIONS_INVENTARIO = [
     descricao:
       "converte uq_sfsr_exec_run_day de índice UNIQUE (recorrencia_id, dia_execucao) para " +
       "índice de consulta NÃO único com o MESMO nome físico legado; preserva todas as " +
-      "linhas e uq_sfsr_exec_shop_day",
-    tipo: "estrutural (índice)",
+      "linhas e uq_sfsr_exec_shop_day; acrescenta o status 'excluida' ao CHECK " +
+      "sfsr_exec_status_check (lista positiva do índice loja+dia fica inalterada)",
+    tipo: "estrutural (índice + constraint)",
     auto: true,
     runner: "schemaEnsure.ensureShopeeFlashSaleRecorrenciaSchema",
     idempotente: true,
@@ -751,14 +752,18 @@ const MIGRATIONS_INVENTARIO = [
       "falhar visivelmente sem gravar o marcador",
     rollback:
       "recriar a unicidade (recorrencia_id, dia_execucao) só depois de auditar e resolver " +
-      "duplicatas; enquanto houver colisões o índice único falha. Rollback operacional " +
-      "preferido preserva este índice e mantém o worker desligado",
+      "duplicatas; enquanto houver colisões o índice único falha. Remover 'excluida' do " +
+      "CHECK exige que nenhuma linha use esse status. Rollback operacional preferido " +
+      "preserva índice/constraint e mantém o worker desligado",
     nota:
       "Nenhuma linha é lida, alterada ou removida. Guarda de catálogo: UNIQUE → converte; " +
       "já não único → no-op verdadeiro; índice AUSENTE com tabela presente (drift) → cria " +
-      "não único com o nome legado, para um ensure antigo não recriar UNIQUE. O baseline " +
-      "usa CREATE UNIQUE INDEX IF NOT EXISTS e, sob reaplicação, encontra o índice de " +
-      "mesmo nome — a conversão não derruba auditoria. DROP+CREATE na mesma transação.",
+      "não único com o nome legado, para um ensure antigo não recriar UNIQUE. O CHECK é " +
+      "idempotente por pg_get_constraintdef: se já contém 'excluida' é no-op; se ausente " +
+      "(drift), apenas cria. O baseline usa CREATE UNIQUE INDEX IF NOT EXISTS e, sob " +
+      "reaplicação, encontra o índice de mesmo nome — a conversão não derruba auditoria. " +
+      "DROP+CREATE na mesma transação. O hash DDL mudou em relação à versão anterior " +
+      "desta migration (ainda não publicada); reaplicação só ocorre quando o hash difere.",
   },
 ];
 

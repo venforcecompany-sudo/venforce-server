@@ -118,7 +118,9 @@ function criarRepositorio(estado = {}) {
   const STATUS_CLAIM = ["pendente", "criando", "criada", "parcial", "sem_itens", "itens_pendentes", "incerta", "reconciliada"];
   const STATUS_VOO = ["pendente", "criando", "incerta", "itens_pendentes"];
   function inserirExecucao(dados) {
-    const existeDia = dados.dia && r.execucoes.find((e) => e.shop_id === String(dados.shopId) && e.dia === dados.dia && STATUS_CLAIM.includes(e.status));
+    const statusNovo = dados.status || "pendente";
+    const existeDia = dados.dia && STATUS_CLAIM.includes(statusNovo)
+      && r.execucoes.find((e) => e.shop_id === String(dados.shopId) && e.dia === dados.dia && STATUS_CLAIM.includes(e.status));
     if (existeDia) return { criado: false, motivo: "DIA_JA_TENTADO" };
     const row = {
       id: r.proximoId++,
@@ -301,6 +303,19 @@ function criarRepositorio(estado = {}) {
         row.finalizado_em = agoraIso();
       }
       return copia(row);
+    },
+    async marcarExcluida({ execucaoId, statusAtual, flashSaleId, clienteContaId, detalhe }) {
+      chamadas.push({ metodo: "marcarExcluida", args: [{ execucaoId, statusAtual, flashSaleId, clienteContaId, detalhe }] });
+      const row = r.execucoes.find((e) => e.id === execucaoId
+        && e.status === statusAtual
+        && String(e.flash_sale_id) === String(flashSaleId)
+        && Number(e.cliente_conta_id) === Number(clienteContaId));
+      if (!row) return false;
+      row.status = "excluida";
+      row.erro_codigo = "OFERTA_EXCLUIDA";
+      row.erro_detalhe_json = detalhe;
+      row.atualizado_em = agoraIso();
+      return true;
     },
     async obterExecucao(id) {
       chamadas.push({ metodo: "obterExecucao", args: [id] });
@@ -1610,6 +1625,112 @@ test("RED previa com horários vazios fica pendente/LEITURA_INCOMPLETA e não es
   const escritas = repo.chamadas.filter((c) => ["salvarConfig", "atualizarAtiva", "criarExecucao", "criarExecucaoClaim", "promoverExecucaoParaCriando", "atualizarExecucao", "registrarEvento"].includes(c.metodo));
   assert.deepEqual(escritas, []);
   assert.deepEqual(shopee.chamadas.map((c) => c.metodo).sort(), ["listarHorarios", "listarItensOferta", "listarOfertas", "obterCriteriosItens"]);
+});
+
+const ALMA_ID = 535257984221257;
+
+function cenarioAlma({ status = "criada", obterOferta, config = {} } = {}) {
+  const agora = Date.parse("2026-12-11T03:00:30Z"); // 11/12 00:00:30 BRT
+  const janela12 = janelaDoDia(DEPOIS_12, TZ);
+  const historico = {
+    id: 80,
+    recorrencia_id: 1,
+    cliente_id: CLIENTE_ID,
+    cliente_conta_id: CONTA_ID,
+    shop_id: String(SHOP_ID),
+    dia: DEPOIS_12,
+    dia_execucao: AMANHA_11,
+    status,
+    flash_sale_id: String(ALMA_ID),
+    janela_inicio: janela12.inicio,
+    janela_fim: janela12.fim,
+    erro_codigo: null,
+    criado_em: new Date(Date.parse("2026-12-10T12:00:00Z")).toISOString(),
+    atualizado_em: new Date(Date.parse("2026-12-10T12:00:00Z")).toISOString(),
+  };
+  const repo = criarRepositorio({ configs: [configPadrao(config)], agora, execucoes: [historico] });
+  const shopee = criarShopeeFalso({
+    listarHorarios: async () => ({ dados: [slotCheio(DEPOIS_12)] }),
+    listarOfertas: async () => ({ dados: { total_count: 0 } }),
+    obterOferta: obterOferta || (async () => {
+      throw erroFlash("SHOPEE_RECUSOU", { shopeeError: "shop_flash_sale_not_exist" });
+    }),
+  });
+  const { service } = criarServico({ repo, shopee, agora });
+  return { agora, repo, shopee, service, historico };
+}
+
+test("RED Alma: histórico criado + not_exist + listagem vazia libera 12/12 e agenda no mesmo ciclo", async () => {
+  const { agora, repo, shopee, service, historico } = cenarioAlma();
+  await workerComServico(service, agora).dispararTick();
+  const criar = shopee.chamadas.filter((c) => c.metodo === "criarOferta");
+  assert.equal(criar.length, 1);
+  assert.equal(criar[0].args[1].timeslotId, Number(DEPOIS_12.replace(/-/g, "")));
+  const antiga = execucoesDo(repo).find((e) => e.id === historico.id);
+  assert.equal(antiga.status, "excluida");
+  assert.equal(antiga.erro_codigo, "OFERTA_EXCLUIDA");
+  assert.equal(antiga.erro_detalhe_json.motivo, "shop_flash_sale_not_exist");
+  assert.equal(antiga.erro_detalhe_json.statusAnterior, "criada");
+  assert.ok(antiga.erro_detalhe_json.liberadoEm);
+  const nova = execucoesDo(repo).find((e) => e.id !== historico.id && e.dia === DEPOIS_12);
+  assert.ok(nova, "deve existir nova execução do dia 12/12");
+  assert.equal(nova.status, "criada");
+});
+
+test("RED Alma: rate limit no detalhe mantém linha criada e não faz POST", async () => {
+  const { agora, repo, shopee, service, historico } = cenarioAlma({
+    obterOferta: async () => { throw erroFlash("SHOPEE_INDISPONIVEL", { shopeeError: "error_rate_limit" }); },
+  });
+  await service.executarRecorrencias({ agoraMs: agora });
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 0);
+  assert.equal(execucoesDo(repo).find((e) => e.id === historico.id).status, "criada");
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "obterOferta").length, 1);
+  const chamadasDetalhe = shopee.chamadas.filter((c) => c.metodo === "obterOferta").length;
+  await service.executarRecorrencias({ agoraMs: agora + 60000 });
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "obterOferta").length, chamadasDetalhe, "cooldown não repete detalhe");
+});
+
+test("RED Alma: detalhe OK com status 1 mantém proteção e não faz POST", async () => {
+  const { agora, repo, shopee, service, historico } = cenarioAlma({
+    obterOferta: async () => ({ dados: { flash_sale_id: ALMA_ID, status: 1 } }),
+  });
+  await service.executarRecorrencias({ agoraMs: agora });
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 0);
+  assert.equal(execucoesDo(repo).find((e) => e.id === historico.id).status, "criada");
+});
+
+test("RED Alma: detalhe OK status 0 (deleted) libera como not_exist", async () => {
+  const { agora, repo, shopee, service, historico } = cenarioAlma({
+    obterOferta: async () => ({ dados: { flash_sale_id: ALMA_ID, status: 0 } }),
+  });
+  await service.executarRecorrencias({ agoraMs: agora });
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 1);
+  const antiga = execucoesDo(repo).find((e) => e.id === historico.id);
+  assert.equal(antiga.status, "excluida");
+  assert.equal(antiga.erro_detalhe_json.motivo, "status_0");
+});
+
+test("RED Alma: incerta/criando nunca chamam detalhe nem liberam", async () => {
+  for (const status of ["incerta", "criando"]) {
+    const { agora, repo, shopee, service, historico } = cenarioAlma({ status });
+    await service.executarRecorrencias({ agoraMs: agora });
+    assert.equal(shopee.chamadas.filter((c) => c.metodo === "obterOferta").length, 0, `${status} não pode consultar detalhe`);
+    assert.equal(shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 0, `${status} não pode criar`);
+    assert.equal(execucoesDo(repo).find((e) => e.id === historico.id).status, status);
+  }
+});
+
+test("RED Alma: dois executarRecorrencias concorrentes criam exatamente uma oferta", async () => {
+  const { agora, repo, shopee, service, historico } = cenarioAlma();
+  const [r1, r2] = await Promise.all([
+    service.executarRecorrencias({ agoraMs: agora }),
+    service.executarRecorrencias({ agoraMs: agora }),
+  ]);
+  assert.equal(shopee.chamadas.filter((c) => c.metodo === "criarOferta").length, 1);
+  assert.equal(execucoesDo(repo).find((e) => e.id === historico.id).status, "excluida");
+  const criadas = execucoesDo(repo).filter((e) => e.status === "criada" && e.dia === DEPOIS_12);
+  assert.equal(criadas.length, 1);
+  assert.ok([r1, r2].every((r) => r && r.executado === true));
 });
 
 async function capturar(fn) {

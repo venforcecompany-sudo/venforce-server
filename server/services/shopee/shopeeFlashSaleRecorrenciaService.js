@@ -35,6 +35,7 @@ const {
   selecionarDiaVigencia,
   planejarDias,
   chaveDia,
+  ofertaOcupaDia,
 } = require("./shopeeFlashSaleRecorrenciaDominio");
 
 const HORIZONTE_DIAS = 8;
@@ -49,6 +50,7 @@ const COOLDOWN_CODIGOS = new Set([
   "LEITURA_FALHOU", "LEITURA_SEM_DADOS", "LEITURA_INCOMPLETA", "SEM_GRANT", "CONTA_INATIVA",
   "SEM_JANELA_INTEGRAL", "DIA_OCUPADO", "BASE_ALTERADA", "BASE_INVALIDA",
   "BASE_ACIMA_DE_20", "SEM_ITENS_ELEGIVEIS", "CRIACAO_RECUSADA",
+  "HISTORICO_NAO_CONFIRMADO",
 ]);
 
 const ERROS_RECORRENCIA = Object.freeze({
@@ -169,6 +171,7 @@ function sanitizarDetalheSalvo(detalhe) {
 }
 
 const STATUS_LABELS = Object.freeze({
+  excluida: "Oferta excluída na Shopee",
   pendente: "Aguardando execução",
   criando: "Criando oferta na Shopee",
   criada: "Oferta e itens criados",
@@ -181,6 +184,8 @@ const STATUS_LABELS = Object.freeze({
   pulada: "Dia pulado",
 });
 
+// Somente estes terminais podem ser liberados por evidência de exclusão
+// (pendente/criando/incerta/itens_pendentes NUNCA entram).
 const STATUS_COM_OFERTA = new Set(["criada", "parcial", "sem_itens", "reconciliada"]);
 
 function resumoExecucao(row) {
@@ -355,6 +360,7 @@ function createShopeeFlashSaleRecorrenciaService({
   const cooldownMs = cooldownDoEnv(env);
   const coberturaCacheMs = coberturaCacheDoEnv(env);
   const coberturaCache = new Map();
+  const detalheCooldown = new Map();
   let cursorAtivas = 0;
 
   // ---- leitura paginada ---------------------------------------------------
@@ -855,6 +861,54 @@ function createShopeeFlashSaleRecorrenciaService({
     return novos;
   }
 
+  function candidatasLiberacao(execucoes, ofertas, hoje) {
+    const out = [];
+    for (const exec of Array.isArray(execucoes) ? execucoes : []) {
+      if (!STATUS_COM_OFERTA.has(exec.status)) continue;
+      const flashSaleId = idValido(exec.flash_sale_id);
+      const dia = chaveDia(exec.dia, timeZone);
+      if (!flashSaleId || !dia || dia <= hoje) continue;
+      if (ofertas.some((o) => String(o && o.flash_sale_id) === String(flashSaleId))) continue;
+      if (ofertas.some((o) => ofertaOcupaDia(o, dia, timeZone))) continue;
+      out.push({ id: Number(exec.id), dia, flashSaleId, status: exec.status });
+    }
+    return out.sort((a, b) => (a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : a.id - b.id));
+  }
+
+  // O detalhe só prova exclusão em dois formatos: erro de negócio
+  // shop_flash_sale_not_exist ou GET OK com o MESMO id e status 0 (= deleted).
+  async function tentarLiberarCandidata(cfg, contaId, agoraMs, candidata) {
+    let motivo = null;
+    try {
+      const resp = await flash().obterOferta(contaId, candidata.flashSaleId);
+      const dados = (resp && resp.dados) || {};
+      if (idValido(dados.flash_sale_id) === candidata.flashSaleId && Number(dados.status) === 0) {
+        motivo = "status_0";
+      }
+    } catch (err) {
+      if (err && err.code === "SHOPEE_RECUSOU" && err.detalhe
+        && err.detalhe.shopeeError === "shop_flash_sale_not_exist") {
+        motivo = "shop_flash_sale_not_exist";
+      } else {
+        return { tentou: true, liberou: false, casPerdido: false, erroDetalhe: true };
+      }
+    }
+    if (!motivo) return { tentou: true, liberou: false, casPerdido: false, erroDetalhe: false };
+    const detalhe = {
+      liberadoEm: new Date(agoraMs).toISOString(),
+      motivo,
+      statusAnterior: candidata.status,
+    };
+    const ok = await repo().marcarExcluida({
+      execucaoId: candidata.id,
+      statusAtual: candidata.status,
+      flashSaleId: candidata.flashSaleId,
+      clienteContaId: contaId,
+      detalhe,
+    });
+    return { tentou: true, liberou: ok, casPerdido: !ok };
+  }
+
   async function executarUma(cfg, agoraMs, { forcar = false } = {}) {
     const contaId = Number(cfg.cliente_conta_id);
     // Toggle global vale para TODO caminho de escrita Shopee (inclusive a
@@ -896,14 +950,50 @@ function createShopeeFlashSaleRecorrenciaService({
       return { status: "pulada", motivo: codigo };
     }
 
-    const selecao = selecionarDiaVigencia({
+    let execucoesSelecao = janela.execucoes;
+    let selecao = selecionarDiaVigencia({
       agoraMs,
       dias: HORIZONTE_DIAS,
       timeZone,
       horarios: janela.horarios,
       ofertas: janela.ofertas,
-      execucoes: janela.execucoes,
+      execucoes: execucoesSelecao,
     });
+    // Histórico terminal stale é guarda: só libera com prova de exclusão na
+    // Shopee, no máximo 1 detalhe por candidata/ciclo, e re-seleciona no MESMO
+    // ciclo após ganhar o CAS. Qualquer dúvida preserva o veto.
+    const hojeSelecao = diaLocal(agoraMs, timeZone);
+    for (let rodada = 0; rodada < 10; rodada++) {
+      if (selecao.alvo || selecao.suspenso || selecao.teto == null || selecao.tetoConfirmado) break;
+      const candidata = candidatasLiberacao(execucoesSelecao, janela.ofertas, hojeSelecao)
+        .find((c) => c.dia === selecao.teto);
+      if (!candidata) break;
+      const chaveDetalhe = `${contaId}:${candidata.id}`;
+      if ((detalheCooldown.get(chaveDetalhe) || 0) > agoraMs) {
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      const tentativa = await tentarLiberarCandidata(cfg, contaId, agoraMs, candidata);
+      if (tentativa.casPerdido) {
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      if (!tentativa.liberou) {
+        detalheCooldown.set(chaveDetalhe, agoraMs + cooldownMs);
+        if (tentativa.erroDetalhe) {
+          await registrarPulada(cfg, agoraMs, "HISTORICO_NAO_CONFIRMADO", null, candidata.dia);
+        }
+        return { status: "ignorada", motivo: "HISTORICO_NAO_CONFIRMADO" };
+      }
+      detalheCooldown.delete(chaveDetalhe);
+      execucoesSelecao = execucoesSelecao.filter((e) => Number(e.id) !== Number(candidata.id));
+      selecao = selecionarDiaVigencia({
+        agoraMs,
+        dias: HORIZONTE_DIAS,
+        timeZone,
+        horarios: janela.horarios,
+        ofertas: janela.ofertas,
+        execucoes: execucoesSelecao,
+      });
+    }
     const alvo = selecao.alvo;
     if (!alvo) {
       await registrarPuladosDaSelecao(cfg, agoraMs, selecao.pulados, janela);

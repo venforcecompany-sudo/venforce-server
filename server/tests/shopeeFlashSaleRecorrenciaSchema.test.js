@@ -120,7 +120,12 @@ test("delta só derruba índice AINDA único, preserva nome físico legado e nã
   assert.match(sql, /CREATE INDEX uq_sfsr_exec_run_day\s+ON shopee_flash_sale_recorrencia_execucoes \(recorrencia_id, dia_execucao\)/);
   assert.ok(!/CREATE UNIQUE INDEX/.test(codigo), "a recriação não pode voltar a ser única");
   assert.ok(!/\b(DELETE|UPDATE|TRUNCATE)\b/i.test(codigo), "nenhuma linha pode ser lida/alterada/removida");
-  assert.ok(!/DROP TABLE|ALTER TABLE/i.test(codigo));
+  assert.ok(!/DROP TABLE/i.test(codigo));
+  const alters = codigo.match(/ALTER TABLE[^;]*;/g) || [];
+  for (const alter of alters) {
+    assert.match(alter, /ALTER TABLE shopee_flash_sale_recorrencia_execucoes\s+(DROP CONSTRAINT IF EXISTS|ADD CONSTRAINT) sfsr_exec_status_check/,
+      "ALTER TABLE só pode mexer no CHECK de status");
+  }
   assert.ok(!/uq_sfsr_exec_shop_day/.test(codigo), "a guarda loja+dia não pode ser tocada");
   assert.match(sql, /to_regclass\('shopee_flash_sale_recorrencia_execucoes'\)/);
   // Tabela ausente não pode virar no-op silencioso: sem tabela-base o delta
@@ -134,6 +139,34 @@ test("delta só derruba índice AINDA único, preserva nome físico legado e nã
   // Drift: índice ausente (NULL) pula o DROP e o CREATE com o nome legado
   // acontece incondicionalmente — recria NÃO único.
   assert.match(codigo, /IF v_index IS NOT NULL THEN\s+EXECUTE format\('DROP INDEX %s', v_index\);\s+END IF;\s+CREATE INDEX uq_sfsr_exec_run_day/);
+});
+
+test("delta estende sfsr_exec_status_check com 'excluida' de forma idempotente e sem DML", () => {
+  const sql = shopeeFlashSaleRecorrenciaRunDayIndexDdl();
+  const codigo = sql.replace(/--[^\n]*/g, "");
+  assert.match(sql, /pg_get_constraintdef/);
+  assert.match(sql, /sfsr_exec_status_check/);
+  assert.match(sql, /'excluida'/);
+  assert.match(sql, /to_regclass\('shopee_flash_sale_recorrencia_execucoes'\)/);
+  assert.match(sql, /RAISE EXCEPTION/);
+  // Idempotência: definição atual já contém 'excluida' → no-op.
+  assert.match(codigo, /IF v_status_def IS NOT NULL AND v_status_def LIKE '%''excluida''%' THEN\s+RETURN;/);
+  assert.ok(codigo.indexOf("LIKE '%''excluida''%'") < codigo.indexOf("DROP CONSTRAINT IF EXISTS"));
+  // Constraint antiga → DROP IF EXISTS + ADD com a lista nova (inclui 'excluida').
+  assert.match(codigo, /ALTER TABLE shopee_flash_sale_recorrencia_execucoes\s+DROP CONSTRAINT IF EXISTS sfsr_exec_status_check/);
+  assert.match(codigo, /ADD CONSTRAINT sfsr_exec_status_check CHECK \(status IN \(\s*'pendente', 'criando', 'criada', 'parcial', 'sem_itens',\s*'itens_pendentes', 'incerta', 'reconciliada', 'falhou', 'pulada', 'excluida'\s*\)\)/);
+  assert.ok(codigo.indexOf("DROP CONSTRAINT IF EXISTS") < codigo.indexOf("ADD CONSTRAINT sfsr_exec_status_check"));
+  assert.ok(!/\b(DELETE|UPDATE|TRUNCATE)\b/i.test(codigo), "o delta não pode ter DML");
+  // Drift: constraint ausente cai direto no ADD (o DROP é guardado por v_status_def).
+  assert.match(codigo, /IF v_status_def IS NOT NULL THEN\s+ALTER TABLE shopee_flash_sale_recorrencia_execucoes\s+DROP CONSTRAINT IF EXISTS sfsr_exec_status_check;\s+END IF;\s+ALTER TABLE shopee_flash_sale_recorrencia_execucoes\s+ADD CONSTRAINT/);
+  // Baseline intocado: a lista antiga continua sem 'excluida'.
+  const baseline = shopeeFlashSaleRecorrenciaDdl();
+  assert.match(baseline, /CHECK \(status IN \(\s*'pendente', 'criando', 'criada', 'parcial', 'sem_itens',\s*'itens_pendentes', 'incerta', 'reconciliada', 'falhou', 'pulada'\s*\)\)/);
+  assert.ok(!baseline.includes("'excluida'"));
+  // uq_sfsr_exec_shop_day usa lista positiva; 'excluida' fica fora sem mexer no índice.
+  const posIndice = codigo.indexOf("uq_sfsr_exec_shop_day");
+  assert.equal(posIndice, -1, "o índice loja+dia não pode ser alterado no delta");
+  assert.match(sql, /uq_sfsr_exec_shop_day/); // citado apenas no comentário explicativo
 });
 
 test("fallback fake (db sem connect) mantém BEGIN→lock→DDL→COMMIT, baseline antes do delta", async () => {
@@ -221,4 +254,25 @@ test("segunda passada com marcadores gravados só lê versões e não reaplica D
   assert.ok(segundaPassada.every((e) => /FROM venforce_schema_versoes WHERE chave = \$1/.test(e.sql)),
     "com os dois marcadores em dia, nada além do SELECT pode rodar");
   assert.ok(!segundaPassada.some((e) => /DROP INDEX|CREATE TABLE|pg_advisory_xact_lock/.test(e.sql)));
+});
+
+test("hash diferente no marcador do delta reaplica só o delta (baseline permanece no-op)", async () => {
+  const estado = criarPoolVersionado();
+  await ensureShopeeFlashSaleRecorrenciaSchema(criarPoolVersionado(estado));
+  const hashAtualDoDelta = estado.versoes.get(SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE);
+  assert.ok(hashAtualDoDelta);
+
+  // Simula o DDL publicado anteriormente (hash antigo): o CHECK novo mudou o hash.
+  estado.versoes.set(SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE, "hash-do-ddl-publicado-antes");
+
+  const inicio = estado.eventos.length;
+  await ensureShopeeFlashSaleRecorrenciaSchema(criarPoolVersionado(estado));
+  const reaplicacao = estado.eventos.slice(inicio);
+
+  assert.ok(reaplicacao.some((e) => e.sql.includes("DROP INDEX")), "delta deve reaplicar com hash diferente");
+  assert.ok(reaplicacao.some((e) => e.sql.includes("DROP CONSTRAINT IF EXISTS sfsr_exec_status_check")),
+    "o novo CHECK deve ser aplicado na reaplicação");
+  assert.ok(!reaplicacao.some((e) => e.sql.includes("CREATE TABLE IF NOT EXISTS shopee_flash_sale_recorrencias")),
+    "o baseline com hash inalterado continua no-op");
+  assert.equal(estado.versoes.get(SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_CHAVE), hashAtualDoDelta);
 });

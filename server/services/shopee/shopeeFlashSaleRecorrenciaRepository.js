@@ -456,10 +456,36 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
       `SELECT *, dia::text AS dia_texto, dia_execucao::text AS dia_execucao_texto
          FROM shopee_flash_sale_recorrencia_execucoes
         WHERE cliente_conta_id = $1 AND dia IS NOT NULL AND dia BETWEEN $2 AND $3
-        ORDER BY dia`,
+        ORDER BY dia, criado_em, id`,
       [Number(clienteContaId), de, ate]
     );
     return r.rows.map((x) => ({ ...x, dia: x.dia_texto, dia_execucao: x.dia_execucao_texto }));
+  }
+
+  // Liberação auditada de linha histórica terminal (oferta confirmada como
+  // excluída na Shopee). Trava a recorrência (mesmo lock do claim) e faz CAS
+  // exato em id/status/flash_sale_id/conta; nunca DELETE.
+  async function marcarExcluida({ execucaoId, statusAtual, flashSaleId, clienteContaId, detalhe }) {
+    return comTransacao(async (client) => {
+      const rec = (await client.query(
+        "SELECT id FROM shopee_flash_sale_recorrencias WHERE cliente_conta_id = $1 FOR UPDATE",
+        [Number(clienteContaId)]
+      )).rows[0] || null;
+      if (!rec) return false;
+      const r = await client.query(
+        `UPDATE shopee_flash_sale_recorrencia_execucoes
+            SET status = 'excluida',
+                erro_codigo = 'OFERTA_EXCLUIDA',
+                erro_detalhe_json = $5,
+                atualizado_em = NOW()
+          WHERE id = $1 AND status = $2 AND flash_sale_id = $3 AND cliente_conta_id = $4`,
+        [
+          Number(execucaoId), statusAtual, Number(flashSaleId), Number(clienteContaId),
+          JSON.stringify(detalhe || {}),
+        ]
+      );
+      return Number(r && r.rowCount) === 1;
+    });
   }
 
   async function obterUltimaExecucao(clienteContaId) {
@@ -525,6 +551,7 @@ function createShopeeFlashSaleRecorrenciaRepository({ db } = {}) {
     atualizarExecucao,
     obterExecucao,
     obterExecucaoDoDiaExecucao,
+    marcarExcluida,
     reclamarReconciliacao,
     listarExecucoesPorDia,
     obterUltimaExecucao,

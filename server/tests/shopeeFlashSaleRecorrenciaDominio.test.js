@@ -399,3 +399,27 @@ test("planejarDias: horários ausentes viram pendente/LEITURA_INCOMPLETA, nunca 
   assert.equal(coberto[1].status, "agendado");
   assert.equal(coberto[1].confirmadaAoVivo, true, "cobertura upstream visível continua confirmável sem slots");
 });
+
+test("domínio/prévia tratam excluida como terminal que não cobre o dia", () => {
+  const agora = Date.parse("2026-12-08T11:00:00Z");
+  const slots = [
+    { timeslot_id: 1, start_time: seg("2026-12-09T03:00:00Z"), end_time: seg("2026-12-10T02:59:59Z") },
+  ];
+  const plano = planejarDias({
+    agoraMs: agora, dias: 2, timeZone: TZ, horarios: slots, ofertas: [],
+    execucoes: [
+      { id: 1, dia: "2026-12-09", status: "criada", flashSaleId: "535257984221257", flash_sale_id: 535257984221257 },
+      { id: 2, dia: "2026-12-09", status: "excluida", flashSaleId: "535257984221257", flash_sale_id: 535257984221257 },
+    ],
+    ativa: true, temBase: true, temItens: true,
+  });
+  assert.equal(plano[1].status, "proxima");
+  assert.equal(plano[1].confirmadaAoVivo, false);
+
+  const sel = selecionarDiaVigencia({
+    agoraMs: agora, dias: 2, timeZone: TZ, horarios: slots, ofertas: [],
+    execucoes: [{ id: 2, dia: "2026-12-09", status: "excluida", flash_sale_id: 535257984221257 }],
+  });
+  assert.equal(sel.alvo && sel.alvo.data, "2026-12-09");
+  assert.equal(sel.teto, null);
+});

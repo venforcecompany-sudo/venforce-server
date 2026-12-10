@@ -447,6 +447,9 @@ function normalizarExecucao(exec, timeZone) {
   const dia = chaveDia(exec.dia != null ? exec.dia : exec.diaExecucao, timeZone);
   if (!dia) return null;
   const flashSaleId = exec.flashSaleId != null ? exec.flashSaleId : exec.flash_sale_id;
+  const id = Number(exec.id);
+  const criadoEm = exec.criadoEm != null ? exec.criadoEm : exec.criado_em;
+  const criadoMs = Date.parse(criadoEm);
   return {
     dia,
     status: exec.status,
@@ -454,6 +457,7 @@ function normalizarExecucao(exec, timeZone) {
     erroCodigo: exec.erroCodigo != null ? exec.erroCodigo : (exec.erro_codigo != null ? exec.erro_codigo : null),
     janelaInicio: exec.janelaInicio != null ? exec.janelaInicio : exec.janela_inicio,
     janelaFim: exec.janelaFim != null ? exec.janelaFim : exec.janela_fim,
+    ordem: Number.isSafeInteger(id) && id > 0 ? id : (Number.isFinite(criadoMs) ? criadoMs : 0),
   };
 }
 
@@ -472,6 +476,14 @@ function ofertaCobreDia(oferta, dia, timeZone = TZ_PADRAO) {
   const fim = numeroSeguro(oferta && oferta.end_time);
   if (ini == null || fim == null) return false;
   return ini <= janela.inicio && fim >= janela.fim;
+}
+
+function ofertaOcupaDia(oferta, dia, timeZone = TZ_PADRAO) {
+  const janela = janelaDoDia(dia, timeZone);
+  if (!janela) return false;
+  const ini = numeroSeguro(oferta && oferta.start_time);
+  const fim = numeroSeguro(oferta && oferta.end_time);
+  return ini != null && fim != null && ini < janela.fimExclusivo && fim > janela.inicio;
 }
 
 // Só status Shopee ATIVO (1) + ID válido + janela integral confirmam cobertura.
@@ -515,9 +527,11 @@ function mapaExecucoes(execucoes, timeZone) {
     const e = normalizarExecucao(bruta, timeZone);
     if (!e) continue;
     const anterior = porDia.get(e.dia);
-    // Uma oferta real vence uma linha 'pulada' do mesmo dia (pode ter havido
-    // nova tentativa depois de mudar a configuração).
-    if (!anterior || (anterior.status === "pulada" && e.status !== "pulada")) {
+    // 'excluida' é terminal e não cobre o dia, mas uma nova execução posterior
+    // (novo id/created) volta a vencer. 'pulada' nunca vence uma oferta real.
+    if (!anterior
+      || (anterior.status === "pulada" && e.status !== "pulada")
+      || (e.status !== "pulada" && e.ordem >= anterior.ordem)) {
       porDia.set(e.dia, e);
     }
   }
@@ -758,6 +772,7 @@ module.exports = {
   simular,
   itensParaExecucao,
   ofertaCobreDia,
+  ofertaOcupaDia,
   horarioIntegralDoDia,
   selecionarDiaVigencia,
   planejarDias,

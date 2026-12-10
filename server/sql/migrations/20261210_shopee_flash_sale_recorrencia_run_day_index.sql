@@ -25,9 +25,23 @@
 --     lida, alterada ou removida;
 --   - uq_sfsr_exec_shop_day (guarda loja+dia) NÃO é tocado.
 --
+-- Status novo 'excluida': linha histórica cuja oferta foi excluída na Shopee.
+-- O CHECK sfsr_exec_status_check do baseline 20261208 continua INTOCADO com a
+-- lista antiga; o segundo bloco abaixo estende o CHECK de forma idempotente
+-- (no-op quando a definição atual já contém 'excluida'; no drift sem a
+-- constraint, apenas cria). O índice parcial uq_sfsr_exec_shop_day usa uma
+-- lista POSITIVA de status, então 'excluida' fica fora dele sem mudança —
+-- por isso o índice não é mencionado no código.
+--
+-- Marcador de versão: este DDL é a evolução da MESMA migration 20261210, ainda
+-- não publicada em produção. O hash muda e o runner reaplica quando o hash
+-- gravado difere (comportamento existente); numa base já migrada pela versão
+-- anterior, o bloco do índice vira no-op e só o CHECK é ajustado.
+--
 -- Rollback: voltar a exigir unicidade só depois de auditar duplicatas reais em
 -- (recorrencia_id, dia_execucao); enquanto elas existirem o índice único
--- falha. Rollback operacional preferido: manter este estado com o worker OFF.
+-- falha. Para remover 'excluida' do CHECK é preciso não haver linhas com esse
+-- status. Rollback operacional preferido: manter este estado com o worker OFF.
 
 DO $$
 DECLARE
@@ -57,5 +71,39 @@ BEGIN
 
   CREATE INDEX uq_sfsr_exec_run_day
     ON shopee_flash_sale_recorrencia_execucoes (recorrencia_id, dia_execucao);
+END
+$$;
+
+-- CHECK de status: acrescenta 'excluida' sem tocar no baseline.
+-- Idempotente pela definição vigente em pg_constraint; sem DELETE/UPDATE.
+DO $$
+DECLARE
+  v_status_def TEXT;
+BEGIN
+  IF to_regclass('shopee_flash_sale_recorrencia_execucoes') IS NULL THEN
+    RAISE EXCEPTION
+      'delta sfsr_exec_status_check: tabela shopee_flash_sale_recorrencia_execucoes ausente; aplique o baseline 20261208 antes';
+  END IF;
+
+  SELECT pg_get_constraintdef(c.oid)
+    INTO v_status_def
+    FROM pg_constraint c
+   WHERE c.conrelid = to_regclass('shopee_flash_sale_recorrencia_execucoes')
+     AND c.conname = 'sfsr_exec_status_check';
+
+  IF v_status_def IS NOT NULL AND v_status_def LIKE '%''excluida''%' THEN
+    RETURN;
+  END IF;
+
+  IF v_status_def IS NOT NULL THEN
+    ALTER TABLE shopee_flash_sale_recorrencia_execucoes
+      DROP CONSTRAINT IF EXISTS sfsr_exec_status_check;
+  END IF;
+
+  ALTER TABLE shopee_flash_sale_recorrencia_execucoes
+    ADD CONSTRAINT sfsr_exec_status_check CHECK (status IN (
+      'pendente', 'criando', 'criada', 'parcial', 'sem_itens',
+      'itens_pendentes', 'incerta', 'reconciliada', 'falhou', 'pulada', 'excluida'
+    ));
 END
 $$;
