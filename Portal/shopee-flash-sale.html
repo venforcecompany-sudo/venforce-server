@@ -196,13 +196,27 @@
     <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-fechar-drawer aria-label="Fechar">Fechar</button>
   </header>
   <div class="vf-drawer__body sfs-drawer__body">
-    <div class="sfs-intervalo">
-      <label class="vf-field"><span class="vf-field__label">De</span><input type="datetime-local" id="novoInicio" class="vf-input vf-input--sm"></label>
-      <label class="vf-field"><span class="vf-field__label">Até</span><input type="datetime-local" id="novoFim" class="vf-input vf-input--sm"></label>
-      <button id="btnBuscarHorarios" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Buscar horários</button>
+    <div class="sfs-agenda">
+      <div class="sfs-agenda__topo">
+        <div>
+          <h3 class="sfs-card-titulo">Próximos 7 dias</h3>
+          <p class="sfs-hint" id="agendaInfo">Carregando agenda da loja…</p>
+        </div>
+        <button id="btnAtualizarAgenda" type="button" class="vf-btn vf-btn--secondary vf-btn--sm">Atualizar agenda</button>
+      </div>
+      <div id="avisoHorarios" class="sfs-avisos" aria-live="polite"></div>
+      <div id="listaHorarios" class="sfs-agenda__dias" role="group" aria-label="Agenda dos próximos 7 dias"></div>
+      <div id="agendaDetalhe" class="sfs-agenda__detalhe"></div>
     </div>
-    <div id="avisoHorarios" class="sfs-avisos"></div>
-    <div id="listaHorarios" class="sfs-horarios"></div>
+    <details class="sfs-periodo" id="periodoCriar">
+      <summary>Escolher outro período (America/Sao_Paulo)</summary>
+      <div class="sfs-intervalo">
+        <label class="vf-field"><span class="vf-field__label">De</span><input type="date" id="novoInicio" class="vf-input vf-input--sm"></label>
+        <label class="vf-field"><span class="vf-field__label">Até</span><input type="date" id="novoFim" class="vf-input vf-input--sm"></label>
+        <button id="btnBuscarHorarios" type="button" class="vf-btn vf-btn--primary vf-btn--sm">Buscar horários</button>
+      </div>
+      <p class="sfs-hint">O período usa dias inteiros no fuso de America/Sao_Paulo e aceita no máximo 7 dias.</p>
+    </details>
   </div>
 </aside>
 

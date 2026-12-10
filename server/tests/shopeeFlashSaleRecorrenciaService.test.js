@@ -11,6 +11,9 @@ const {
   ShopeeFlashSaleRecorrenciaError,
 } = require("../services/shopee/shopeeFlashSaleRecorrenciaService");
 const {
+  createShopeeFlashSaleRecorrenciaWorker,
+} = require("../services/shopee/shopeeFlashSaleRecorrenciaWorker");
+const {
   fingerprintDaBase,
   normalizarBase,
   diaLocal,
@@ -26,6 +29,12 @@ const SHOP_ID = 555;
 const AGORA = Date.parse("2026-12-08T11:00:00Z"); // 08:00 em America/Sao_Paulo
 const AMANHA = "2026-12-09";
 const DEPOIS_DE_AMANHA = "2026-12-10";
+const AGORA_TARDE = Date.parse("2026-12-10T16:44:00Z"); // 13:44 em America/Sao_Paulo
+const HOJE_10 = "2026-12-10";
+const AMANHA_11 = "2026-12-11";
+const DEPOIS_12 = "2026-12-12";
+const ABERTURA_HOJE_ISO = "2026-12-10T12:00:00.000Z"; // 09:00 em America/Sao_Paulo
+const ABERTURA_AMANHA_ISO = "2026-12-11T12:00:00.000Z"; // 09:00 de 11/12 em America/Sao_Paulo
 
 function seg(iso) {
   return Math.floor(new Date(iso).getTime() / 1000);
@@ -289,8 +298,9 @@ function criarServico(over = {}) {
     flashSaleService: shopee.service,
     validarConta,
     ensureSchema: over.ensureSchema || (async () => {}),
-    now: () => (over.agora == null ? AGORA : over.agora),
+    now: typeof over.now === "function" ? over.now : () => (over.agora == null ? AGORA : over.agora),
     timeZone: TZ,
+    env: over.env || {},
     workerHabilitado: over.workerHabilitado || (() => true),
     logger: over.logger || { log() {}, error() {}, warn() {} },
   });
@@ -366,6 +376,147 @@ test("obterConfig devolve config, worker desligado por padrão e última execuç
   assert.equal(r.recorrencia.base.snapshotVersao, 1);
   assert.equal(r.recorrencia.ultimaExecucao.status, "criada");
   assert.equal(r.recorrencia.ultimaExecucao.flashSaleId, "777");
+});
+
+test("status após a hora, ligado e sem tentativa hoje: aguarda tentativa e não promete horário de tick", async () => {
+  const repo = criarRepositorio({ configs: [configPadrao()] });
+  const { service } = criarServico({ repo, agora: AGORA_TARDE });
+  const r = await service.obterConfig(CONTA_ID);
+  assert.equal(r.recorrencia.worker.habilitado, true);
+  assert.equal(r.recorrencia.worker.aguardandoTentativaHoje, true);
+  assert.equal(r.recorrencia.worker.proximaExecucaoEm, null);
+  const consulta = repo.chamadas.find((c) => c.metodo === "obterExecucaoDoDiaExecucao");
+  assert.ok(consulta, "deve consultar a tentativa pela chave do worker");
+  assert.deepEqual(consulta.args, [1, HOJE_10], "a chave é a recorrência + dia local");
+});
+
+test("status após a hora com tentativa do dia: informa a próxima abertura, não um tick", async () => {
+  const repo = criarRepositorio({
+    configs: [configPadrao()],
+    execucoes: [{
+      id: 9,
+      recorrencia_id: 1,
+      cliente_conta_id: CONTA_ID,
+      dia: AMANHA_11,
+      dia_execucao: HOJE_10,
+      status: "criada",
+      flash_sale_id: "777",
+      criado_em: new Date(AGORA_TARDE).toISOString(),
+    }],
+  });
+  const { service } = criarServico({ repo, agora: AGORA_TARDE });
+  const r = await service.obterConfig(CONTA_ID);
+  assert.equal(r.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r.recorrencia.worker.proximaExecucaoEm, ABERTURA_AMANHA_ISO);
+});
+
+test("status antes da hora: não consulta tentativa e aponta a abertura de hoje no fuso", async () => {
+  const repo = criarRepositorio({ configs: [configPadrao()] });
+  const { service } = criarServico({ repo, agora: Date.parse("2026-12-10T11:00:00Z") }); // 08:00 local
+  const r = await service.obterConfig(CONTA_ID);
+  assert.equal(r.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r.recorrencia.worker.proximaExecucaoEm, ABERTURA_HOJE_ISO);
+  assert.equal(repo.chamadas.filter((c) => c.metodo === "obterExecucaoDoDiaExecucao").length, 0);
+});
+
+test("status exatamente na hora já está aberto, como o worker", async () => {
+  const agoraNaHora = Date.parse("2026-12-10T12:00:00Z"); // 09:00:00 local
+  const semTentativa = criarRepositorio({ configs: [configPadrao()] });
+  const r1 = await criarServico({ repo: semTentativa, agora: agoraNaHora }).service.obterConfig(CONTA_ID);
+  assert.equal(r1.recorrencia.worker.aguardandoTentativaHoje, true);
+  assert.equal(r1.recorrencia.worker.proximaExecucaoEm, null);
+  assert.deepEqual(
+    semTentativa.chamadas.find((c) => c.metodo === "obterExecucaoDoDiaExecucao").args,
+    [1, HOJE_10],
+  );
+
+  const comTentativa = criarRepositorio({
+    configs: [configPadrao()],
+    execucoes: [{
+      id: 9, recorrencia_id: 1, cliente_conta_id: CONTA_ID,
+      dia: AMANHA_11, dia_execucao: HOJE_10, status: "criada",
+    }],
+  });
+  const r2 = await criarServico({ repo: comTentativa, agora: agoraNaHora }).service.obterConfig(CONTA_ID);
+  assert.equal(r2.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r2.recorrencia.worker.proximaExecucaoEm, ABERTURA_AMANHA_ISO);
+});
+
+test("status desativado ou worker desligado: sem sinal de janela e sem consulta de tentativa", async () => {
+  const pausada = criarRepositorio({ configs: [configPadrao({ ativa: false })] });
+  const r1 = await criarServico({ repo: pausada, agora: AGORA_TARDE }).service.obterConfig(CONTA_ID);
+  assert.equal(r1.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r1.recorrencia.worker.proximaExecucaoEm, null);
+  assert.equal(pausada.chamadas.filter((c) => c.metodo === "obterExecucaoDoDiaExecucao").length, 0);
+
+  const desligado = criarRepositorio({ configs: [configPadrao()] });
+  const r2 = await criarServico({
+    repo: desligado,
+    agora: AGORA_TARDE,
+    workerHabilitado: () => false,
+  }).service.obterConfig(CONTA_ID);
+  assert.equal(r2.recorrencia.worker.habilitado, false);
+  assert.equal(r2.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r2.recorrencia.worker.proximaExecucaoEm, null);
+  assert.equal(desligado.chamadas.filter((c) => c.metodo === "obterExecucaoDoDiaExecucao").length, 0);
+});
+
+test("status usa o dia local do fuso, mesmo quando o UTC já virou o dia", async () => {
+  const agoraLocal22h = Date.parse("2026-12-11T01:00:00Z"); // 10/12 22:00 em America/Sao_Paulo
+  const semTentativa = criarRepositorio({ configs: [configPadrao()] });
+  const r1 = await criarServico({ repo: semTentativa, agora: agoraLocal22h }).service.obterConfig(CONTA_ID);
+  assert.equal(r1.recorrencia.worker.aguardandoTentativaHoje, true);
+  assert.equal(r1.recorrencia.worker.proximaExecucaoEm, null);
+  assert.deepEqual(
+    semTentativa.chamadas.find((c) => c.metodo === "obterExecucaoDoDiaExecucao").args,
+    [1, HOJE_10],
+    "não pode usar o dia UTC (2026-12-11)",
+  );
+
+  const comTentativa = criarRepositorio({
+    configs: [configPadrao()],
+    execucoes: [{
+      id: 9, recorrencia_id: 1, cliente_conta_id: CONTA_ID,
+      dia: AMANHA_11, dia_execucao: HOJE_10, status: "criada",
+    }],
+  });
+  const r2 = await criarServico({ repo: comTentativa, agora: agoraLocal22h }).service.obterConfig(CONTA_ID);
+  assert.equal(r2.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(r2.recorrencia.worker.proximaExecucaoEm, ABERTURA_AMANHA_ISO);
+});
+
+test("fronteira da hora é a mesma do worker: 08:59:59 fora e 09:00:00 aberto", async () => {
+  let executou = false;
+  async function workerNoInstante(ms) {
+    const worker = createShopeeFlashSaleRecorrenciaWorker({
+      env: { SHOPEE_FLASH_SALE_RECORRENCIA_WORKER_ENABLED: "true", SHOPEE_FLASH_SALE_RECORRENCIA_HORA: "09:00" },
+      agora: () => ms,
+      timeZone: TZ,
+      getService: () => ({
+        executarRecorrencias: async () => { executou = true; return { executado: true }; },
+      }),
+      logger: { log() {}, error() {}, warn() {} },
+    });
+    return worker.dispararTick();
+  }
+
+  executou = false;
+  const antes = await workerNoInstante(Date.parse("2026-12-10T11:59:59Z"));
+  assert.equal(antes.motivo, "FORA_DO_HORARIO");
+  assert.equal(executou, false);
+  const repoAntes = criarRepositorio({ configs: [configPadrao()] });
+  const rAntes = await criarServico({ repo: repoAntes, agora: Date.parse("2026-12-10T11:59:59Z") }).service.obterConfig(CONTA_ID);
+  assert.equal(rAntes.recorrencia.worker.aguardandoTentativaHoje, false);
+  assert.equal(rAntes.recorrencia.worker.proximaExecucaoEm, ABERTURA_HOJE_ISO);
+
+  executou = false;
+  const naHora = await workerNoInstante(Date.parse("2026-12-10T12:00:00Z"));
+  assert.equal(naHora.executado, true);
+  assert.equal(executou, true);
+  const repoNaHora = criarRepositorio({ configs: [configPadrao()] });
+  const rNaHora = await criarServico({ repo: repoNaHora, agora: Date.parse("2026-12-10T12:00:00Z") }).service.obterConfig(CONTA_ID);
+  assert.equal(rNaHora.recorrencia.worker.aguardandoTentativaHoje, true);
+  assert.equal(rNaHora.recorrencia.worker.proximaExecucaoEm, null);
 });
 
 test("salvarConfig lê a base na Shopee, cria snapshot versionado e grava por tenant/conta", async () => {
@@ -632,6 +783,43 @@ test("execução cria no próximo dia livre, monta itens (% floor) e não cancel
   assert.equal(exec.status, "criada");
   assert.equal(String(exec.flash_sale_id), "802078102721101");
   assert.equal(shopee.chamadas.filter((c) => ["excluirOferta", "excluirItens", "atualizarStatusOferta", "atualizarItens"].includes(c.metodo)).length, 0);
+});
+
+test("execução às 13:44 escolhe D+1 integral mesmo com janela integral hoje (nunca D0)", async () => {
+  const { repo, shopee, service } = simularCenarioFeliz({
+    opcoes: { agora: AGORA_TARDE },
+    shopee: {
+      listarHorarios: async () => ({ dados: [slotCheio(HOJE_10), slotCheio(AMANHA_11), slotCheio(DEPOIS_12)] }),
+      listarOfertas: async () => ({ dados: { total_count: 0, flash_sale_list: [] } }),
+    },
+  });
+  await service.executarRecorrencias({ agoraMs: AGORA_TARDE });
+  const criar = shopee.chamadas.filter((c) => c.metodo === "criarOferta");
+  assert.equal(criar.length, 1);
+  assert.equal(criar[0].args[1].timeslotId, Number(AMANHA_11.replace(/-/g, "")), "D+1, nunca o dia corrente");
+  assert.equal(execucoesDo(repo)[0].dia, AMANHA_11);
+  assert.equal(execucoesDo(repo)[0].dia_execucao, HOJE_10);
+});
+
+test("execução às 13:44 preserva D+2 quando D+1 está ocupado", async () => {
+  const manual = {
+    flash_sale_id: 900,
+    status: 1,
+    start_time: janelaDoDia(AMANHA_11, TZ).inicio,
+    end_time: janelaDoDia(AMANHA_11, TZ).fim,
+  };
+  const { repo, shopee, service } = simularCenarioFeliz({
+    opcoes: { agora: AGORA_TARDE },
+    shopee: {
+      listarHorarios: async () => ({ dados: [slotCheio(HOJE_10), slotCheio(AMANHA_11), slotCheio(DEPOIS_12)] }),
+      listarOfertas: async () => ({ dados: { total_count: 1, flash_sale_list: [manual] } }),
+    },
+  });
+  await service.executarRecorrencias({ agoraMs: AGORA_TARDE });
+  const criar = shopee.chamadas.filter((c) => c.metodo === "criarOferta");
+  assert.equal(criar.length, 1);
+  assert.equal(criar[0].args[1].timeslotId, Number(DEPOIS_12.replace(/-/g, "")));
+  assert.equal(execucoesDo(repo)[0].dia, DEPOIS_12);
 });
 
 test("execução respeita dia ocupado e escolhe o próximo dia livre; sem dia livre vira pulada", async () => {

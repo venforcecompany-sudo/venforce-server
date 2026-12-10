@@ -20,6 +20,7 @@ const {
   MAX_ANUNCIOS,
   diaLocal,
   parseHora,
+  partesNoFuso,
   proximoDisparoMs,
   inicioDoDiaLocalMs,
   adicionarDiasLocaisMs,
@@ -100,6 +101,14 @@ function workerHabilitadoDoEnv(env = process.env) {
 function horaDoEnv(env = process.env) {
   const bruto = env.SHOPEE_FLASH_SALE_RECORRENCIA_HORA;
   return parseHora(bruto) ? String(bruto).trim() : HORA_PADRAO;
+}
+
+// Mesma fronteira do worker (ShopeeFlashSaleRecorrenciaWorker.dentroDaHora):
+// a janela abre no minuto configurado, inclusive, e segue aberta até 23:59.
+function horaAtingida(agoraMs, hora, timeZone = TZ_PADRAO) {
+  const alvo = parseHora(hora) || parseHora(HORA_PADRAO);
+  const p = partesNoFuso(agoraMs, timeZone);
+  return p.hora > alvo.hora || (p.hora === alvo.hora && p.minuto >= alvo.minuto);
 }
 
 function iso(valor) {
@@ -378,11 +387,27 @@ function createShopeeFlashSaleRecorrenciaService({
     if (Number(row.cliente_id) !== Number(conta.cliente_id)) {
       throw erroRecorrencia("CONTA_DIVERGENTE");
     }
+    const agoraMs = now();
+    const habilitadoAgora = habilitado();
+    const hora = horaLocal();
     const ultima = await repo().obterUltimaExecucao(Number(row.cliente_conta_id));
     let proxima = null;
-    if (row.ativa === true && habilitado()) {
-      const ms = proximoDisparoMs(now(), horaLocal(), timeZone);
-      proxima = ms == null ? null : new Date(ms).toISOString();
+    let aguardandoTentativaHoje = false;
+    if (row.ativa === true && habilitadoAgora) {
+      if (horaAtingida(agoraMs, hora, timeZone)) {
+        // O worker ainda está elegível hoje; o status só pode prometer a
+        // próxima abertura depois de existir a tentativa do dia local.
+        const tentativaHoje = await repo().obterExecucaoDoDiaExecucao(Number(row.id), diaLocal(agoraMs, timeZone));
+        if (tentativaHoje) {
+          const ms = proximoDisparoMs(agoraMs, hora, timeZone);
+          proxima = ms == null ? null : new Date(ms).toISOString();
+        } else {
+          aguardandoTentativaHoje = true;
+        }
+      } else {
+        const ms = proximoDisparoMs(agoraMs, hora, timeZone);
+        proxima = ms == null ? null : new Date(ms).toISOString();
+      }
     }
     return {
       id: Number(row.id),
@@ -399,9 +424,10 @@ function createShopeeFlashSaleRecorrenciaService({
         snapshotCriadoEm: iso(row.snapshot_criado_em),
       },
       worker: {
-        habilitado: habilitado(),
+        habilitado: habilitadoAgora,
         timezone: timeZone,
-        horaLocal: horaLocal(),
+        horaLocal: hora,
+        aguardandoTentativaHoje,
         proximaExecucaoEm: proxima,
       },
       ultimaExecucao: resumoExecucao(ultima),

@@ -71,15 +71,95 @@ const CONTAS_LIVE = {
     { clienteContaId: 48, cliente: "Casa Aurora", conta: "Shopee", grant: { status: "active", shopId: 4801 } },
     { clienteContaId: 49, cliente: "Bella Têxtil", conta: "Shopee", grant: { status: "active", shopId: 4901 } },
     { clienteContaId: 50, cliente: "Sem grant", conta: "Shopee", grant: null },
+    { clienteContaId: 51, cliente: "Janela aberta", conta: "Shopee", grant: { status: "active", shopId: 5101 } },
+    { clienteContaId: 52, cliente: "Agenda 52", conta: "Shopee", grant: { status: "active", shopId: 5201 } },
   ],
 };
 const OFERTAS_49 = [
   { flash_sale_id: 777, timeslot_id: 70, status: 2, start_time: inicioDia(-3), end_time: inicioDia(-3, 23, 59), type: 3, enabled_item_count: 1, item_count: 1 },
 ];
 
+// ---------- agenda da Nova oferta (conta 52), sempre em America/Sao_Paulo ----------
+const TZ_BR = "America/Sao_Paulo";
+const FMT_BR = new Intl.DateTimeFormat("en-US", {
+  timeZone: TZ_BR, hourCycle: "h23",
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+function partesBr(ms) {
+  const p = {};
+  FMT_BR.formatToParts(new Date(ms)).forEach((x) => { if (x.type !== "literal") p[x.type] = Number(x.value); });
+  return { ano: p.year, mes: p.month, dia: p.day, hora: p.hour, minuto: p.minute, segundo: p.second };
+}
+function offsetBr(ms) {
+  const p = partesBr(ms);
+  return Date.UTC(p.ano, p.mes - 1, p.dia, p.hora, p.minuto, p.segundo) - Math.floor(ms / 1000) * 1000;
+}
+function instanteBr(ano, mes, dia, hora, minuto, segundo) {
+  const palpite = Date.UTC(ano, mes - 1, dia, hora, minuto, segundo);
+  const primeiro = palpite - offsetBr(palpite);
+  return palpite - offsetBr(primeiro);
+}
+function diaBrOff(off) {
+  const p = partesBr(Date.now());
+  const d = new Date(Date.UTC(p.ano, p.mes - 1, p.dia + off));
+  return { ano: d.getUTCFullYear(), mes: d.getUTCMonth() + 1, dia: d.getUTCDate() };
+}
+function segBr(off, h, m, s) {
+  const d = diaBrOff(off);
+  return Math.floor(instanteBr(d.ano, d.mes, d.dia, h || 0, m || 0, s || 0) / 1000);
+}
+const AGENDA = { cenario: "base", falharOfertas: false, falharHorarios: false, atraso: 0, atrasoPost: 0, falharPost: false, criados: {} };
+function ofertasAgenda52() {
+  const agoraSeg = Math.floor(Date.now() / 1000);
+  const iniHoje = segBr(0, 0, 0, 0);
+  const fimHoje = segBr(0, 23, 59, 59);
+  const passadoIni = Math.max(iniHoje, agoraSeg - 7200);
+  const passadoFim = Math.max(passadoIni + 60, agoraSeg - 3600);
+  const liveIni = Math.max(iniHoje, agoraSeg - 3600);
+  const liveFim = Math.min(fimHoje, Math.max(liveIni + 60, agoraSeg + 3600));
+  const atual = {
+    flash_sale_id: 9101, timeslot_id: 9204, status: 1, type: 2,
+    start_time: liveIni, end_time: liveFim,
+  };
+  if (AGENDA.cenario === "encerrada") {
+    atual.start_time = passadoIni;
+    atual.end_time = Math.min(passadoFim, agoraSeg - 30);
+  }
+  if (AGENDA.cenario === "desabilitada") atual.status = 2;
+  return [
+    // começou ontem e terminou hoje de madrugada: prova o complemento type=2
+    { flash_sale_id: 9100, timeslot_id: 9200, status: 1, type: 3, start_time: segBr(-1, 22, 0, 0), end_time: segBr(0, 1, 0, 0) },
+    atual,
+    { flash_sale_id: 9102, timeslot_id: 9204, status: 1, type: 1, start_time: segBr(1, 8, 0, 0), end_time: segBr(1, 12, 0, 0) },
+  ];
+}
+function horariosAgenda52() {
+  const agoraSeg = Math.floor(Date.now() / 1000);
+  const iniHoje = segBr(0, 0, 0, 0);
+  const passadoIni = Math.max(iniHoje, agoraSeg - 7200);
+  const passadoFim = Math.max(passadoIni + 60, agoraSeg - 3600);
+  return [
+    { timeslot_id: 9201, start_time: passadoIni, end_time: Math.min(passadoFim, agoraSeg - 30) },
+    { timeslot_id: 9204, start_time: segBr(1, 8, 0, 0), end_time: segBr(1, 12, 0, 0) },
+    { timeslot_id: 9205, start_time: segBr(1, 18, 0, 0), end_time: segBr(1, 23, 59, 59) },
+    { timeslot_id: 9206, start_time: segBr(2, 0, 0, 0), end_time: segBr(2, 23, 59, 59) },
+  ].filter((h) => !AGENDA.criados[h.timeslot_id]);
+}
+
+
 // ---------- recorrência (contrato do backend, mock em memória por conta) ----------
 function diaLocal(off) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + off); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
 const REC = { 48: null };
+const REC_51 = {
+  id: 41, ativa: true,
+  regra: { modo: "pct", valor: 50 }, excecoes: {},
+  base: { flashSaleId: "901", timeslotId: "5", startTime: 0, endTime: 0, snapshotVersao: 1, snapshotFingerprint: "sha256:x", snapshotCriadoEm: new Date().toISOString() },
+  worker: { habilitado: true, timezone: "America/Sao_Paulo", horaLocal: "09:00", aguardandoTentativaHoje: true, proximaExecucaoEm: null },
+  ultimaExecucao: null,
+  criadoEm: new Date().toISOString(), atualizadoEm: new Date().toISOString(),
+};
+REC[51] = REC_51;
 const WORKER = { habilitado: false, timezone: "America/Sao_Paulo", horaLocal: "09:00", proximaExecucaoEm: null };
 function getRec(conta) { return { ok: true, clienteContaId: conta, shopId: String(conta * 100 + 1), recorrencia: REC[conta] || null }; }
 const AVISO_CRITERIO = "Critério de desconto aplicado pelo mínimo global: a Shopee revalida por categoria.";
@@ -208,6 +288,14 @@ async function waitFor(cdp, expression, message) {
   throw new Error(message || `Timeout: ${expression}`);
 }
 
+async function esperarChamada(desde, re, message) {
+  for (let i = 0; i < 200; i++) {
+    if (CHAMADAS.slice(desde).some((c) => re.test(c))) return;
+    await sleep(25);
+  }
+  throw new Error(message || `Timeout aguardando chamada ${re}`);
+}
+
 async function foto(cdp, nome) {
   if (!process.env.SFS_SHOT) return;
   const r = await cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
@@ -264,6 +352,23 @@ function wire(cdp) {
     const q = u.searchParams;
     if (params.request.method === "GET" && resto === "/ofertas") {
       if (conta === 49 && atrasoOfertas49) await sleep(atrasoOfertas49);
+      if (conta === 52) {
+        if (AGENDA.atraso) await sleep(AGENDA.atraso);
+        if (AGENDA.falharOfertas) { await json({ ok: false, code: "FALHA_LEITURA", erro: "Falha simulada ao listar ofertas." }, 503); return; }
+        const tipo = Number(q.get("type") || 0);
+        let agenda = ofertasAgenda52();
+        // type=0 filtra pelo INÍCIO da oferta (como uma API sem garantia de sobreposição);
+        // type=2 (sem janela) complementa ofertas que começaram antes e atravessam o dia.
+        if (tipo === 0 && q.get("startTime")) {
+          const de = Number(q.get("startTime")), ate = Number(q.get("endTime"));
+          agenda = agenda.filter((o) => o.start_time >= de && o.start_time < ate);
+        }
+        const off = Math.max(0, Number(q.get("offset")) || 0);
+        const lim = Math.max(1, Number(q.get("limit")) || 100);
+        const pagina = agenda.slice(off, off + lim);
+        await ok({ flash_sale_list: pagina, total_count: agenda.length }, conta);
+        return;
+      }
       let lista = conta === 48 ? OFERTAS_48 : conta === 49 ? OFERTAS_49 : [];
       if (q.get("startTime")) {
         const a = Number(q.get("startTime")), b = Number(q.get("endTime"));
@@ -272,7 +377,16 @@ function wire(cdp) {
       await ok({ flash_sale_list: lista, total_count: lista.length }, conta);
       return;
     }
-    if (params.request.method === "GET" && resto === "/horarios") { await ok(conta === 48 || conta === 49 ? HORARIOS : [], conta); return; }
+    if (params.request.method === "GET" && resto === "/horarios") {
+      if (conta === 52) {
+        if (AGENDA.atraso) await sleep(AGENDA.atraso);
+        if (AGENDA.falharHorarios) { await json({ ok: false, code: "FALHA_LEITURA", erro: "Falha simulada ao listar horários." }, 503); return; }
+        await ok(horariosAgenda52(), conta);
+        return;
+      }
+      await ok(conta === 48 || conta === 49 ? HORARIOS : [], conta);
+      return;
+    }
     if (resto === "/recorrencia" || resto.startsWith("/recorrencia/")) {
       const body = ESCRITAS.length && ESCRITAS[ESCRITAS.length - 1].path === u.pathname ? ESCRITAS[ESCRITAS.length - 1].body : null;
       if (conta === 49) {
@@ -314,7 +428,17 @@ function wire(cdp) {
       await ok(of, conta);
       return;
     }
-    if (params.request.method === "POST" && resto === "/ofertas") { await ok({ flash_sale_id: conta === 49 ? 6666 : 5555 }, conta); return; }
+    if (params.request.method === "POST" && resto === "/ofertas") {
+      if (conta === 52) {
+        if (AGENDA.atrasoPost) await sleep(AGENDA.atrasoPost);
+        if (AGENDA.falharPost) { await json({ ok: false, code: "FALHA_POST", erro: "Falha simulada ao criar oferta." }, 503); return; }
+        const corpoPost = ESCRITAS[ESCRITAS.length - 1] && ESCRITAS[ESCRITAS.length - 1].body;
+        const criado = Number(corpoPost && corpoPost.timeslotId);
+        if (criado) AGENDA.criados[criado] = true;
+      }
+      await ok({ flash_sale_id: conta === 49 ? 6666 : 5555 }, conta);
+      return;
+    }
     if (params.request.method === "POST" && /^\/ofertas\/5555\/itens$/.test(resto)) { await ok({ failed_items: [] }, conta); return; }
     if (params.request.method === "POST" && /^\/ofertas\/6666\/itens$/.test(resto)) {
       await ok({ failed_items: [{ item_id: 7003, model_id: 0, err_msg: "Preço promocional fora do permitido" }] }, conta);
@@ -440,6 +564,276 @@ async function run() {
       assert.match(await $t("#recMotivos"), /Revalidar desconto · 1/);
       assert.match(await $t("#recMotivos"), /Saldo 0 · 1/);
       assert.match(await cdp.evaluate("document.querySelector('#corpoOfertas tr[data-fs=\"901\"]').textContent"), /Oferta-base/);
+    });
+
+    await check("status real da janela: aguarda tentativa hoje e mostra a próxima abertura no fuso do servidor", async () => {
+      await cdp.evaluate("window.__setCtx(51)");
+      await waitFor(cdp, "/Aguardando tentativa de agendamento hoje, para um dia futuro/.test(document.getElementById('recServidor').textContent)", "estado aberto (sem tentativa hoje) não apareceu");
+      const aberto = await $t("#recServidor");
+      assert.doesNotMatch(aberto, /—/, "proximaExecucaoEm null não pode virar traço solto");
+      assert.doesNotMatch(aberto, /Próxima janela de agendamento/, "janela aberta não pode prometer a próxima abertura");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('recSwitch').getAttribute('aria-checked')"), "true");
+      const resumo = await $t("#recResumo");
+      assert.match(resumo, /Agendamento/);
+      assert.match(resumo, /a partir das 09:00 \(America\/Sao_Paulo\)/);
+      assert.match(resumo, /Vigência da oferta/);
+      assert.match(resumo, /00:00 às 23:59/);
+      assert.doesNotMatch(resumo, /automática às/, "o par antigo Execução/automática às não pode duplicar o Agendamento");
+      assert.strictEqual((resumo.match(/09:00/g) || []).length, 1, "o horário do agendamento aparece uma vez só");
+
+      REC[51].worker = {
+        habilitado: true, timezone: "America/Sao_Paulo", horaLocal: "09:00",
+        aguardandoTentativaHoje: false, proximaExecucaoEm: "2026-12-11T12:00:00.000Z",
+      };
+      const fusoOriginal = await cdp.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone");
+      await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+      try {
+        await cdp.evaluate("window.__setCtx(48)");
+        await cdp.evaluate("window.__setCtx(51)");
+        await waitFor(cdp, "/Próxima janela de agendamento/.test(document.getElementById('recServidor').textContent)", "próxima janela de agendamento não apareceu");
+        const tentado = await $t("#recServidor");
+        assert.match(tentado, /Próxima janela de agendamento: 11\/12\/2026 09:00 \(America\/Sao_Paulo\)/, "a hora deve sair no fuso do servidor");
+        assert.doesNotMatch(tentado, /12:00/, "não pode formatar no fuso do navegador (UTC)");
+
+        REC[51].worker = {
+          habilitado: true, timezone: "Fuso/Invalido", horaLocal: "09:00",
+          aguardandoTentativaHoje: false, proximaExecucaoEm: "2026-12-11T12:00:00.000Z",
+        };
+        await cdp.evaluate("window.__setCtx(48)");
+        await cdp.evaluate("window.__setCtx(51)");
+        await waitFor(cdp, "/Não foi possível exibir a próxima janela de agendamento no fuso configurado/.test(document.getElementById('recServidor').textContent)", "fuso inválido deveria virar aviso neutro");
+        const semFuso = await $t("#recServidor");
+        assert.doesNotMatch(semFuso, /Janela de agendamento aberta/, "status desconhecido não pode afirmar janela aberta");
+        assert.doesNotMatch(semFuso, /11\/12\/2026/, "sem fallback para o relógio do navegador");
+        assert.doesNotMatch(semFuso, /12:00/, "não pode formatar no fuso do navegador (UTC)");
+      } finally {
+        await cdp.send("Emulation.setTimezoneOverride", { timezoneId: fusoOriginal });
+      }
+      await cdp.evaluate("window.__setCtx(48)");
+      await waitFor(cdp, "/2 \\/ 20/.test((document.getElementById('recKpiAnuncios')||{}).textContent||'')", "conta 48 não voltou ao estado da base");
+    });
+
+    await check("Nova oferta: agenda automática de 7 dias, sem Buscar e sem POST", async () => {
+      await cdp.evaluate("window.__setCtx(52)");
+      await waitFor(cdp, "/Agenda 52/.test(document.getElementById('lojaRotulo').textContent)", "conta 52 não carregou");
+      await sleep(120);
+      const escritasAntes = ESCRITAS.length;
+      const chamadasAntes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await waitFor(cdp, "!document.getElementById('cardCriar').hidden && document.querySelectorAll('#listaHorarios [data-agenda-dia]').length === 7 && Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status!=='carregando')", "agenda automática não materializou os 7 dias");
+      assert.strictEqual(ESCRITAS.length, escritasAntes, "abrir a agenda não pode escrever (POST/PUT/DELETE)");
+      await esperarChamada(chamadasAntes, /^GET .*\/contas\/52\/horarios\?startTime=\d+&endTime=\d+$/, "GET automático de horários ausente");
+      await esperarChamada(chamadasAntes, /^GET .*\/contas\/52\/ofertas\?type=0&offset=0&limit=100&startTime=\d+&endTime=\d+$/, "GET automático de ofertas (type=0) ausente");
+      await esperarChamada(chamadasAntes, /^GET .*\/contas\/52\/ofertas\?type=2&offset=0&limit=100$/, "complemento type=2 ausente");
+      await foto(cdp, "desktop-nova-oferta-agenda");
+
+      const status = await cdp.evaluate("Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).map(b=>b.dataset.status)");
+      assert.deepStrictEqual(status, ["em_andamento", "agendada", "disponivel", "sem_horarios", "sem_horarios", "sem_horarios", "sem_horarios"]);
+      const rotulos = await cdp.evaluate("Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).map(b=>b.textContent.replace(/\\s+/g,' ').trim())");
+      assert.match(rotulos[0], /Em andamento/);
+      assert.match(rotulos[1], /Agendada/);
+      assert.match(rotulos[2], /Disponível/);
+      assert.match(rotulos[3], /Sem horários liberados/);
+
+      await sleep(200);
+      const chamadasAntesCliques = CHAMADAS.length;
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"0\"]').click()");
+      await waitFor(cdp, "/9100/.test(document.getElementById('agendaDetalhe').textContent)", "oferta que atravessou a virada não apareceu em hoje");
+      const dia0 = await $t("#agendaDetalhe");
+      assert.match(dia0, /Encerrada/);
+      assert.match(dia0, /9100/);
+      assert.match(dia0, /Em andamento/);
+      assert.ok(!(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9201\"]'))")), "slot já iniciado não pode ter botão");
+
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "/9102/.test(document.getElementById('agendaDetalhe').textContent)", "oferta futura de amanhã não apareceu");
+      const dia1 = await $t("#agendaDetalhe");
+      assert.match(dia1, /08:00/);
+      assert.match(dia1, /12:00/);
+      assert.ok(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))"), "slot futuro não sobreposto deveria ter botão");
+      assert.ok(!(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9204\"]'))")), "slot simultâneo à oferta não pode ter botão");
+
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"2\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9206\"]'))", "slot de D+2 deveria ter botão");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"3\"]').click()");
+      await waitFor(cdp, "/Nenhuma oferta e nenhum horário/.test(document.getElementById('agendaDetalhe').textContent)", "dia sem slots confirmados deveria explicar o vazio");
+      assert.strictEqual(CHAMADAS.length, chamadasAntesCliques, "clique em dia não pode chamar a API");
+      assert.strictEqual(ESCRITAS.length, escritasAntes, "clique em dia não pode escrever");
+    });
+
+    await check("Nova oferta: slot expirado, dupla tentativa e retorno obsoleto são bloqueados", async () => {
+      const posts52 = () => ESCRITAS.filter((e) => e.method === "POST" && /\/contas\/52\/ofertas$/.test(e.path)).length;
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "slot livre não apareceu para o teste de guarda");
+
+      const postsAntesExpiracao = posts52();
+      await cdp.evaluate("window.__nowOriginal = Date.now; Date.now = function(){ return window.__nowOriginal() + 48*60*60*1000; }");
+      try {
+        await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').click()");
+        await waitFor(cdp, "/já começou/.test(document.getElementById('avisoHorarios').textContent)", "slot expirado deveria ser recusado no clique");
+        assert.strictEqual(posts52(), postsAntesExpiracao, "slot expirado não pode disparar POST");
+        assert.ok(!(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))")), "slot expirado deve sair da agenda");
+      } finally {
+        await cdp.evaluate("Date.now = window.__nowOriginal");
+      }
+
+      let antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?/, "atualização após expiração não recarregou");
+      await waitFor(cdp, "document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').dataset.status === 'agendada'", "agenda não voltou após expiração");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "slot não voltou depois da atualização");
+
+      AGENDA.atrasoPost = 700;
+      AGENDA.falharPost = true;
+      const postsAntesDupla = posts52();
+      await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').click()");
+      await sleep(60);
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"2\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9206\"]'))", "botão do outro dia não apareceu");
+      await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9206\"]').click()");
+      await waitFor(cdp, "/Já existe uma criação em andamento/.test(document.getElementById('avisoHorarios').textContent)", "segundo POST durante voo deveria ser bloqueado");
+      await sleep(900);
+      assert.strictEqual(posts52(), postsAntesDupla + 1, "só o primeiro POST pode sair enquanto ele está em voo");
+      assert.match(await $t("#avisoHorarios"), /Falha simulada ao criar oferta/, "resposta do primeiro POST deveria chegar");
+
+      const postsAntesObsoleto = posts52();
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "slot não voltou para o teste de retorno obsoleto");
+      await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').click()");
+      await sleep(60);
+      await cdp.evaluate("document.querySelector('#cardCriar [data-fechar-drawer]').click()");
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await waitFor(cdp, "document.querySelectorAll('#listaHorarios [data-agenda-dia]').length === 7 && Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status!=='carregando')", "drawer reaberto não carregou a agenda");
+      await sleep(900);
+      assert.strictEqual(posts52(), postsAntesObsoleto + 1, "reabrir não pode duplicar o POST em voo");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('cardCriar').hidden"), false, "drawer novo deve continuar aberto");
+      assert.doesNotMatch(await $t("#avisoHorarios"), /Falha simulada ao criar oferta/, "retorno do POST antigo não pode escrever no drawer novo");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('cardDetalhe').hidden"), true, "retorno antigo não pode abrir detalhe");
+
+      // Agora um POST OK que resolve só depois de fechar/reabrir: o slot criado
+      // fica inválido na busca atual; o clique nele apenas relê a agenda.
+      AGENDA.falharPost = false;
+      AGENDA.criados = {};
+      const postsAntesOkObsoleto = posts52();
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "slot não voltou para o POST OK obsoleto");
+      await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').click()");
+      await sleep(60);
+      await cdp.evaluate("document.querySelector('#cardCriar [data-fechar-drawer]').click()");
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await waitFor(cdp, "document.querySelectorAll('#listaHorarios [data-agenda-dia]').length === 7 && Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status!=='carregando')", "drawer reaberto não carregou a agenda (POST OK pendente)");
+      await sleep(900);
+      assert.strictEqual(posts52(), postsAntesOkObsoleto + 1, "só o POST que estava em voo pode ter saído");
+      assert.doesNotMatch(await $t("#avisoHorarios"), /Operação concluída/, "feedback do POST OK antigo não pode voltar");
+      assert.strictEqual(await cdp.evaluate("document.getElementById('cardDetalhe').hidden"), true, "POST OK antigo não pode abrir detalhe");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "slot criado deveria continuar visível até atualizar");
+      assert.strictEqual(await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').getAttribute('data-slot-concluido')"), "true", "slot criado deveria estar invalidado");
+      await cdp.evaluate("document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]').click()");
+      await waitFor(cdp, "!document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]') && document.querySelectorAll('#listaHorarios [data-agenda-dia]').length === 7 && Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status!=='carregando')", "clique no slot inválido deveria reler a agenda");
+      assert.strictEqual(posts52(), postsAntesOkObsoleto + 1, "clique no slot inválido não pode disparar outro POST");
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#agendaDetalhe [data-criar-timeslot=\"9205\"]').length"), 0, "slot criado não pode voltar após a releitura");
+
+      AGENDA.criados = {};
+      AGENDA.atrasoPost = 0;
+      AGENDA.falharPost = false;
+    });
+
+    await check("Nova oferta: agenda e horários no fuso America/Sao_Paulo com navegador em UTC", async () => {
+      const fusoOriginal = await cdp.evaluate("Intl.DateTimeFormat().resolvedOptions().timeZone");
+      await cdp.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+      try {
+        const antes = CHAMADAS.length;
+        await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+        await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?startTime=\d+&endTime=\d+$/, "atualização não refez a leitura de horários");
+        await waitFor(cdp, "document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').dataset.status === 'agendada'", "atualização não voltou ao estado agendado");
+        await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+        await waitFor(cdp, "/08:00/.test(document.getElementById('agendaDetalhe').textContent)", "horário não saiu em America/Sao_Paulo");
+        const txt = await $t("#agendaDetalhe");
+        assert.match(txt, /08:00–12:00/, "oferta deve aparecer às 08:00 de Brasília");
+        assert.match(txt, /18:00–23:59/, "slot livre deve aparecer às 18:00 de Brasília");
+        assert.doesNotMatch(txt, /11:00–15:00/, "não pode usar o fuso UTC do navegador");
+        assert.doesNotMatch(txt, /21:00/, "não pode usar o fuso UTC do navegador");
+      } finally {
+        await cdp.send("Emulation.setTimezoneOverride", { timezoneId: fusoOriginal });
+      }
+    });
+
+    await check("Nova oferta: Encerrada hoje e oferta desabilitada não vira Em andamento", async () => {
+      AGENDA.cenario = "encerrada";
+      let antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?/, "atualização (encerrada) não chamou horários");
+      await waitFor(cdp, "document.querySelector('#listaHorarios [data-agenda-dia=\"0\"]').dataset.status === 'encerrada'", "hoje com oferta encerrada não ficou Encerrada");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"0\"]').click()");
+      await waitFor(cdp, "/9101/.test(document.getElementById('agendaDetalhe').textContent)", "oferta encerrada de hoje não apareceu");
+      assert.match(await $t("#agendaDetalhe"), /Encerrada/);
+
+      AGENDA.cenario = "desabilitada";
+      antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?/, "atualização (desabilitada) não chamou horários");
+      await waitFor(cdp, "document.querySelector('#listaHorarios [data-agenda-dia=\"0\"]').dataset.status !== 'em_andamento'", "desabilitada não pode rotular Em andamento");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"0\"]').click()");
+      await waitFor(cdp, "/Desabilitada/.test(document.getElementById('agendaDetalhe').textContent)", "status Shopee Desabilitada não apareceu");
+      const detalhe = await $t("#agendaDetalhe");
+      assert.doesNotMatch(detalhe, /Em andamento/, "status Shopee não pode virar fase Em andamento");
+      assert.doesNotMatch(await $t("#listaHorarios [data-agenda-dia=\"0\"]"), /Em andamento/);
+      AGENDA.cenario = "base";
+    });
+
+    await check("Nova oferta: leitura falha/incompleta não oferece criação e permite atualizar", async () => {
+      AGENDA.falharOfertas = true;
+      let antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/ofertas\?type=0/, "falha simulada de ofertas não foi chamada");
+      await waitFor(cdp, "Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status==='indisponivel')", "falha de ofertas deveria deixar todos os dias indisponíveis");
+      assert.ok(!(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot]'))")), "leitura com falha não pode oferecer criação");
+      assert.match(await $t("#avisoHorarios"), /Falha simulada ao listar ofertas/);
+
+      AGENDA.falharOfertas = false;
+      AGENDA.falharHorarios = true;
+      antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?/, "falha simulada de horários não foi chamada");
+      await waitFor(cdp, "Array.from(document.querySelectorAll('#listaHorarios [data-agenda-dia]')).every(b=>b.dataset.status==='indisponivel')", "falha de horários deveria deixar todos os dias indisponíveis");
+      assert.match(await $t("#avisoHorarios"), /Falha simulada ao listar horários/);
+      assert.ok(!(await cdp.evaluate("Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot]'))")), "horários com falha não podem habilitar criação");
+
+      AGENDA.falharHorarios = false;
+      antes = CHAMADAS.length;
+      await cdp.evaluate("document.getElementById('btnAtualizarAgenda').click()");
+      await esperarChamada(antes, /^GET .*\/contas\/52\/horarios\?/, "retentativa não refez a leitura");
+      await waitFor(cdp, "document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').dataset.status === 'agendada'", "retentativa não recuperou a agenda");
+      await cdp.evaluate("document.querySelector('#listaHorarios [data-agenda-dia=\"1\"]').click()");
+      await waitFor(cdp, "Boolean(document.querySelector('#agendaDetalhe [data-criar-timeslot=\"9205\"]'))", "retentativa não devolveu o botão do slot livre");
+    });
+
+    await check("Nova oferta: troca de conta/fechar com GET pendente descarta estado e botões antigos", async () => {
+      AGENDA.atraso = 700;
+      await cdp.evaluate("window.__setCtx(52)");
+      await waitFor(cdp, "/Agenda 52/.test(document.getElementById('lojaRotulo').textContent)", "conta 52 não voltou");
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await sleep(100);
+      await cdp.evaluate("window.__setCtx(48)");
+      await sleep(1000);
+      assert.strictEqual(await cdp.evaluate("document.getElementById('cardCriar').hidden"), true, "troca de conta deve fechar o drawer");
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#listaHorarios [data-agenda-dia]').length"), 0, "estado antigo não pode permanecer após troca de conta");
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#agendaDetalhe [data-criar-timeslot]').length"), 0, "nenhum botão antigo pode sobrar");
+
+      await cdp.evaluate("window.__setCtx(52)");
+      await waitFor(cdp, "/Agenda 52/.test(document.getElementById('lojaRotulo').textContent)", "conta 52 não voltou para o teste de fechamento");
+      await cdp.evaluate("document.getElementById('btnNovaOferta').click()");
+      await sleep(100);
+      await cdp.evaluate("document.querySelector('#cardCriar [data-fechar-drawer]').click()");
+      await sleep(1000);
+      assert.strictEqual(await cdp.evaluate("document.getElementById('cardCriar').hidden"), true, "fechar durante GET pendente deve fechar");
+      assert.strictEqual(await cdp.evaluate("document.querySelectorAll('#listaHorarios [data-agenda-dia]').length"), 0, "resposta pendente não pode repovoar o drawer fechado");
+
+      AGENDA.atraso = 0;
+      await cdp.evaluate("window.__setCtx(48)");
+      await waitFor(cdp, "/2 \\/ 20/.test((document.getElementById('recKpiAnuncios')||{}).textContent||'')", "conta 48 não voltou ao estado da base");
     });
 
     await check("fixo é teto total por anúncio e exceção 'Excluir' tira o anúncio", async () => {
