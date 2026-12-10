@@ -233,7 +233,7 @@ class Cdp {
   }
   async evaluate(expression) {
     const result = await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || "Falha na avaliação do navegador");
+    if (result.exceptionDetails) throw new Error((result.exceptionDetails.text || "Falha") + " " + JSON.stringify(result.exceptionDetails.exception && result.exceptionDetails.exception.description || "").slice(0, 300));
     return result.result.value;
   }
   close() { this.socket.close(); }
@@ -499,7 +499,7 @@ async function run() {
       await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
       assert.strictEqual(await cdp.evaluate(menuAberto), false, "Esc não fechou o menu");
       await cdp.evaluate(`${q('[data-custos-acao="menu"]')}.click()`);
-      await cdp.evaluate(`document.querySelector(".am-filtro-busca").click()`);
+      await cdp.evaluate(`document.getElementById("am-busca").click()`);
       assert.strictEqual(await cdp.evaluate(menuAberto), false, "clique fora não fechou o menu");
     });
 
@@ -715,28 +715,33 @@ async function run() {
     await foto(cdp, "07b-importar-base-custo");
 
     // ── Expandir agrupadores ─────────────────────────────────────────────────
-    await check("X1 — 'Expandir todos' no cabeçalho abre todas as famílias; depois vira 'Recolher todos' e fecha todas", async () => {
+    await check("X1 — 'Abrir os grupos' na faixa de ferramentas abre todas as famílias; depois vira 'Recolher os grupos' e fecha todas", async () => {
       const grupos = `Array.from(document.querySelectorAll("#am-catalogo-container .am-row--grupo[data-familia]"))`;
       assert.ok(await cdp.evaluate(`${grupos}.length >= 2`), "a página do teste tem 2 famílias");
-      // O botão não pode mudar a contagem de colunas do cabeçalho: os testes
-      // de alinhamento leem ".am-listagem__head span" por posição.
-      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".am-listagem__head span").length`), 11);
-      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".am-listagem__head > span").length`), 11);
-      assert.ok(await cdp.evaluate(`!!document.querySelector(".am-listagem__head-anuncio #am-expandir-todos")`), "botão fica ao lado de 'Anúncio'");
+      // O botão não pode mudar a contagem de colunas: cada célula do
+      // cabeçalho (.am-c) casa por posição com uma célula da linha.
+      const colunas = `(() => { const r = document.querySelector("#am-catalogo-container .am-row--grupo[data-familia]");
+        return { cab: document.querySelectorAll(".am-listagem__head > .am-c").length, linha: r ? r.querySelectorAll(":scope > .am-c").length : -1 }; })()`;
+      const colunasAntes = await cdp.evaluate(colunas);
+      assert.ok(colunasAntes.cab >= 12, "cabeçalho com as colunas da tabela: " + JSON.stringify(colunasAntes));
+      assert.strictEqual(colunasAntes.cab, colunasAntes.linha, "cabeçalho e linha com o mesmo número de células");
+      assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".am-listagem__head #am-expandir-todos")`), false, "botão não entra no cabeçalho");
+      assert.ok(await cdp.evaluate(`!!document.querySelector(".am-ferramentas__esquerda #am-expandir-todos")`), "botão fica na faixa de ferramentas, à esquerda");
       assert.strictEqual(await cdp.evaluate(`document.getElementById("am-expandir-todos").hidden`), false);
       // Começa com tudo recolhido (checks anteriores podem ter aberto famílias).
       for (let i = 0; i < 2 && await cdp.evaluate(`${grupos}.some(g => g.getAttribute("aria-expanded") === "true")`); i += 1) {
         await cdp.evaluate(`document.getElementById("am-expandir-todos").click()`);
       }
       await cdp.evaluate(`document.querySelector('.am-row--grupo[data-familia="FAM-1"]').click()`); // uma aberta, outra fechada
-      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Expandir todos");
+      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Abrir os grupos");
       await cdp.evaluate(`document.getElementById("am-expandir-todos").click()`);
       await waitFor(cdp, `${grupos}.every(g => g.getAttribute("aria-expanded") === "true" && !g.nextElementSibling.hidden)`, "nem todas abriram");
-      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Recolher todos");
+      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Recolher os grupos");
+      assert.deepStrictEqual(await cdp.evaluate(colunas), colunasAntes, "abrir não muda as colunas");
       assert.strictEqual(await cdp.evaluate(`!!document.getElementById("am-det-modal")`), false);
       await cdp.evaluate(`document.getElementById("am-expandir-todos").click()`);
       assert.strictEqual(await cdp.evaluate(`${grupos}.every(g => g.getAttribute("aria-expanded") === "false" && g.nextElementSibling.hidden)`), true);
-      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Expandir todos");
+      assert.strictEqual(await cdp.evaluate(texto("#am-expandir-todos")), "Abrir os grupos");
     });
 
     await check("X2 — 'N sem custo nesta página' reconta ao expandir/recolher, mesmo com o custo dos filhos já no cache", async () => {

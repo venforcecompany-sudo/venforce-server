@@ -367,7 +367,7 @@ async function run() {
       // Botão compacto do grupo de ações da tabela, com a altura de controle.
       assert.ok(await cdp.evaluate(`(() => { const b = document.querySelector("#am-reb-abrir").getBoundingClientRect();
         return b.height >= 32 && b.height <= 44; })()`), "botão fora da altura de controle");
-      assert.ok(await cdp.evaluate(`!!document.querySelector(".am-filtros .vf-toolbar__actions #am-reb-abrir")`), "fica nas ações da barra da lista");
+      assert.ok(await cdp.evaluate(`!!document.querySelector(".am-ferramentas .am-ferramentas__direita > #am-reb-abrir.am-botao")`), "fica nas ações da barra da lista");
     });
     await check("P2 — fica desabilitado no modo 'Editar custos' e volta ao sair", async () => {
       await waitFor(cdp, q('[data-custos-acao="entrar"]'), "Editar custos ausente");

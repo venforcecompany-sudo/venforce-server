@@ -6252,3 +6252,737 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
     justify-content: flex-start;
   }
 }
+
+/* ============================================================
+ * LISTA NO MOLDE DO LUCRATTO 360 — etapa 2 (10/12/2026)
+ *
+ * Igual à tela de Anúncios do Lucratto: topo do card com a engrenagem
+ * das colunas, "Anúncios N", busca, Filtros e limpar; a faixa de
+ * ferramentas; a tabela com divisórias entre as colunas e a ordenação
+ * no cabeçalho; o rodapé com "Resultados por página" e as páginas.
+ * Cores e fontes continuam os tokens do VenForce (roxo, modo escuro).
+ * Fica no FIM do arquivo de propósito: vence por ordem as regras da
+ * grade antiga (--am-cols de 11 colunas) e da etapa 1.
+ * ============================================================ */
+
+.vf-page-anuncios-meli .am-tabela-card {
+  --am-l-fs: 13px;
+  --am-l-borda: var(--vf-border);
+  --am-l-linha: color-mix(in srgb, var(--vf-border) 60%, transparent);
+  display: block;
+  padding: 0;
+  overflow: visible;
+}
+
+/* ---------- Topo ---------- */
+.vf-page-anuncios-meli .am-lista-topo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vf-sp-3);
+  padding: var(--vf-sp-4) var(--vf-sp-5);
+  border-bottom: 1px solid var(--am-l-borda);
+}
+
+.vf-page-anuncios-meli .am-lista-topo .am-tabela-card__titulo {
+  padding: 0;
+  font-size: var(--vf-fs-lg);
+}
+
+.vf-page-anuncios-meli .am-lista-topo .am-tabela-card__contagem {
+  height: auto;
+  padding: 1px 8px;
+  font-family: var(--vf-font-body);
+  font-size: var(--vf-fs-xs);
+  border-radius: var(--vf-radius-sm);
+}
+
+.vf-page-anuncios-meli .am-lista-icone {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--vf-text-secondary);
+  background: none;
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+  cursor: pointer;
+}
+
+.vf-page-anuncios-meli .am-lista-icone:hover { color: var(--vf-text); border-color: var(--vf-border-strong); }
+
+.vf-page-anuncios-meli .am-lista-ferramentas {
+  display: flex;
+  flex: 1 1 520px;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--vf-sp-2);
+  min-width: 0;
+}
+
+.vf-page-anuncios-meli .am-busca {
+  position: relative;
+  display: flex;
+  flex: 0 1 300px;
+  align-items: center;
+  min-width: 200px;
+}
+
+.vf-page-anuncios-meli .am-busca > svg {
+  position: absolute;
+  left: 11px;
+  z-index: 1;
+  color: var(--vf-text-secondary);
+  pointer-events: none;
+}
+
+.vf-page-anuncios-meli .am-busca input {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 var(--vf-sp-3) 0 34px;
+  font: inherit;
+  font-size: var(--am-l-fs);
+  color: var(--vf-text);
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+}
+
+.vf-page-anuncios-meli .am-busca input::placeholder { color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-busca input:hover { border-color: var(--vf-border-strong); }
+.vf-page-anuncios-meli .am-busca input:focus-visible { outline: 2px solid transparent; border-color: var(--vf-primary); box-shadow: var(--vf-focus-ring); }
+
+.vf-page-anuncios-meli .am-filtros-lista { display: contents; }
+.vf-page-anuncios-meli .am-filtros-lista[hidden] { display: none; }
+
+/* Botão de filtro: ícone, rótulo, contagem e seta, como o vp-filtro. */
+.vf-page-anuncios-meli .am-filtro {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 0 var(--vf-sp-3);
+  font: inherit;
+  font-size: var(--am-l-fs);
+  color: var(--vf-text);
+  white-space: nowrap;
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+  cursor: pointer;
+}
+
+.vf-page-anuncios-meli .am-filtro:hover { border-color: var(--vf-border-strong); }
+.vf-page-anuncios-meli .am-filtro > svg { color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-filtro > svg:last-child:not(:only-of-type) { transform: rotate(90deg); }
+.vf-page-anuncios-meli .am-filtro small {
+  min-width: 18px;
+  padding: 1px 5px;
+  font-size: 11px;
+  text-align: center;
+  color: var(--vf-text-secondary);
+  background: var(--vf-surface-2);
+  border: 1px solid var(--am-l-borda);
+  border-radius: 4px;
+}
+.vf-page-anuncios-meli .am-filtro--ligado { border-color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-filtro--ligado small { color: var(--vf-text-on-primary); background: var(--vf-primary); border-color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-filtros-botao--aberto { background: var(--vf-surface-2); border-color: var(--vf-border-strong); }
+
+.vf-page-anuncios-meli .am-icone-botao {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--vf-text-secondary);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--vf-radius);
+  cursor: pointer;
+}
+.vf-page-anuncios-meli .am-icone-botao:hover:not(:disabled) { color: var(--vf-text); background: var(--vf-surface-hover); }
+.vf-page-anuncios-meli .am-icone-botao:disabled { opacity: 0.45; cursor: default; }
+.vf-page-anuncios-meli .am-icone-botao--borda { width: 38px; height: 38px; border-color: var(--am-l-borda); }
+
+/* Popover (colunas, filtros): caixinhas empilhadas. */
+.vf-page-anuncios-meli .am-pop { position: relative; display: inline-flex; }
+.vf-page-anuncios-meli .am-pop__painel {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: var(--vf-z-dropdown, 50);
+  display: grid;
+  gap: var(--vf-sp-2);
+  min-width: 220px;
+  padding: var(--vf-sp-3);
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+  box-shadow: var(--vf-shadow-popover);
+}
+.vf-page-anuncios-meli .am-filtros-lista .am-pop:last-child .am-pop__painel { left: auto; right: 0; }
+.vf-page-anuncios-meli .am-pop__painel[hidden] { display: none; }
+.vf-page-anuncios-meli .am-pop__opcao { display: flex; align-items: center; gap: var(--vf-sp-2); font-size: var(--am-l-fs); color: var(--vf-text); white-space: nowrap; cursor: pointer; }
+.vf-page-anuncios-meli .am-pop__opcao input { width: 16px; height: 16px; margin: 0; accent-color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-pop__opcao small { color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-pop__titulo { margin-top: var(--vf-sp-1); font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-medium); color: var(--vf-text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+
+/* ---------- Faixa de ferramentas ---------- */
+.vf-page-anuncios-meli .am-ferramentas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vf-sp-2) var(--vf-sp-4);
+  padding: var(--vf-sp-3) var(--vf-sp-5);
+  border-bottom: 1px solid var(--am-l-linha);
+}
+
+.vf-page-anuncios-meli .am-ferramentas__esquerda,
+.vf-page-anuncios-meli .am-ferramentas__direita {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vf-sp-2);
+  min-width: 0;
+}
+
+.vf-page-anuncios-meli .am-botao {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 var(--vf-sp-3);
+  font: inherit;
+  font-size: var(--am-l-fs);
+  font-weight: var(--vf-fw-medium);
+  color: var(--vf-text);
+  white-space: nowrap;
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+  cursor: pointer;
+}
+.vf-page-anuncios-meli .am-botao > svg { flex: none; color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-botao:hover:not(:disabled) { border-color: var(--vf-border-strong); background: var(--vf-surface-hover); }
+.vf-page-anuncios-meli .am-botao:disabled { opacity: 0.5; cursor: not-allowed; }
+.vf-page-anuncios-meli .am-botao--discreto { border-color: transparent; background: none; color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-botao--discreto[hidden] { display: none; }
+.vf-page-anuncios-meli .am-botao--primario { color: var(--vf-text-on-primary); background: var(--vf-primary); border-color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-botao--primario > svg { color: currentColor; }
+.vf-page-anuncios-meli .am-botao--primario:hover:not(:disabled) { background: var(--vf-primary-hover); border-color: var(--vf-primary-hover); }
+
+/* O Radar e o Editar custos entram na faixa com a cara dos outros botões. */
+.vf-page-anuncios-meli .am-ferramentas .am-reb-abrir.am-botao { width: auto; min-height: 34px; height: 34px; padding: 0 var(--vf-sp-3); border-radius: var(--vf-radius); }
+.vf-page-anuncios-meli .am-ferramentas .am-reb-abrir .am-reb-abrir__titulo { font-size: var(--am-l-fs); font-weight: var(--vf-fw-medium); color: inherit; }
+.vf-page-anuncios-meli .am-ferramentas .am-custos-split { height: 34px; border-radius: var(--vf-radius); }
+.vf-page-anuncios-meli .am-ferramentas .am-custos-split__main,
+.vf-page-anuncios-meli .am-ferramentas .am-custos-split__seta { min-height: 32px; font-size: var(--am-l-fs); }
+
+/* Chips de filtros ativos. */
+.vf-page-anuncios-meli .am-filtros-ativos { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.vf-page-anuncios-meli .am-filtros-ativos[hidden] { display: none; }
+.vf-page-anuncios-meli .am-filtro-ativo {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px 2px 9px;
+  font-size: 12px;
+  color: var(--vf-text);
+  background: var(--vf-surface-2);
+  border: 1px solid var(--am-l-borda);
+  border-radius: 999px;
+}
+.vf-page-anuncios-meli .am-filtro-ativo button { display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; color: var(--vf-text-secondary); background: none; border: 0; border-radius: 50%; cursor: pointer; }
+.vf-page-anuncios-meli .am-filtro-ativo button:hover { color: var(--vf-text); background: var(--vf-surface-hover); }
+.vf-page-anuncios-meli .am-link { padding: 0 4px; font: inherit; font-size: 12px; color: var(--vf-primary); background: none; border: 0; cursor: pointer; }
+.vf-page-anuncios-meli .am-link:hover { text-decoration: underline; }
+.vf-page-anuncios-meli #am-filtros-ativos { display: none; }
+
+/* ---------- Avisos e seleção ---------- */
+.vf-page-anuncios-meli .am-avisos { display: grid; gap: var(--vf-sp-2); padding: 0 var(--vf-sp-5); }
+.vf-page-anuncios-meli .am-avisos > :not([hidden]):not(:empty):first-child,
+.vf-page-anuncios-meli .am-avisos:has(> :not([hidden]):not(:empty)) { padding-top: var(--vf-sp-3); }
+.vf-page-anuncios-meli .am-avisos > * { margin: 0; }
+.vf-page-anuncios-meli .am-selecao[hidden] { display: none; }
+.vf-page-anuncios-meli .am-selecao {
+  display: grid;
+  gap: var(--vf-sp-2);
+  padding: var(--vf-sp-2) var(--vf-sp-3);
+  font-size: var(--am-l-fs);
+  background: var(--vf-primary-soft);
+  border: 1px solid var(--vf-primary-border);
+  border-radius: var(--vf-radius);
+}
+.vf-page-anuncios-meli .am-selecao p, .vf-page-anuncios-meli .am-selecao ul { margin: 0; }
+.vf-page-anuncios-meli .am-selecao__acoes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vf-sp-2); }
+.vf-page-anuncios-meli .am-selecao__acoes > span { margin-right: var(--vf-sp-2); font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+
+/* ---------- Tabela ---------- */
+.vf-page-anuncios-meli #am-catalogo-container { padding: var(--vf-sp-3) var(--vf-sp-3) 0; }
+.vf-page-anuncios-meli #am-catalogo-container > .vf-empty-state,
+.vf-page-anuncios-meli #am-catalogo-container > .am-estado { margin-bottom: var(--vf-sp-3); }
+
+.vf-page-anuncios-meli .am-listagem.am-listagem--lucratto {
+  font-size: var(--am-l-fs);
+  color: var(--vf-text);
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: var(--vf-radius);
+  overflow-x: auto;
+}
+
+.vf-page-anuncios-meli .am-listagem--lucratto > *,
+.vf-page-anuncios-meli .am-listagem--lucratto.is-modo-custos > * {
+  --am-cols: var(--am-cols-lista);
+  --am-min-w: var(--am-min-lista);
+  min-width: var(--am-min-lista);
+}
+
+.vf-page-anuncios-meli .am-listagem--lucratto .am-listagem__head,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb {
+  display: grid;
+  grid-template-columns: var(--am-cols-lista);
+  align-items: stretch;
+  gap: 0;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  background: var(--vf-surface);
+  border: 0;
+  border-bottom: 1px solid var(--am-l-linha);
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.vf-page-anuncios-meli .am-listagem--lucratto .am-listagem__head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  font-size: var(--am-l-fs);
+  font-weight: var(--vf-fw-medium);
+  line-height: 1.25;
+  color: var(--vf-text-secondary);
+  text-transform: none;
+  letter-spacing: 0;
+  border-bottom-color: var(--am-l-borda);
+}
+
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 9px 6px;
+  overflow: hidden;
+  text-align: center;
+  border-left: 1px solid var(--am-l-linha);
+}
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c:first-child { border-left: 0; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio { justify-content: flex-start; text-align: left; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--preco,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--margem { overflow: visible; }
+
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb { cursor: pointer; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row:hover,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb:hover { background: var(--vf-surface-hover); transform: none; box-shadow: none; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row:focus-visible,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb:focus-visible { outline: 2px solid var(--vf-primary); outline-offset: -2px; }
+.vf-page-anuncios-meli .am-listagem--lucratto .is-selecionada { background: var(--vf-primary-soft); }
+.vf-page-anuncios-meli .am-listagem--lucratto > :last-child { border-bottom: 0; }
+
+/* Anúncio dentro da família: fundo levemente cinza e recuo na célula Anúncio. */
+.vf-page-anuncios-meli .am-listagem--lucratto .am-grupo-painel { padding: 0; margin: 0; background: none; border: 0; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-grupo-painel > .am-variacao,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-grupo-painel .am-variacao { display: contents; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb { background: color-mix(in srgb, var(--vf-surface-2) 55%, var(--vf-surface)); }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb .am-anuncio { padding-left: 32px; }
+
+/* Ordenar pelo cabeçalho. */
+.vf-page-anuncios-meli .am-ordenar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.vf-page-anuncios-meli .am-ordenar:hover { color: var(--vf-text); }
+.vf-page-anuncios-meli .am-ordenar:focus-visible { outline: 2px solid var(--vf-primary); outline-offset: 2px; border-radius: 4px; }
+.vf-page-anuncios-meli [aria-sort="ascending"] .am-ordenar,
+.vf-page-anuncios-meli [aria-sort="descending"] .am-ordenar { color: var(--vf-text); }
+
+/* Caixa de seleção. */
+.vf-page-anuncios-meli .am-sel { display: inline-flex; align-items: center; justify-content: center; margin: 0; cursor: pointer; }
+.vf-page-anuncios-meli .am-sel input { width: 16px; height: 16px; margin: 0; accent-color: var(--vf-primary); cursor: pointer; }
+.vf-page-anuncios-meli .is-modo-custos .am-c--sel .am-sel { display: none; }
+
+/* Célula Anúncio: chevron, foto 32px, título numa linha e o "tipo · SKU". */
+.vf-page-anuncios-meli .am-anuncio { display: flex; align-items: center; gap: var(--vf-sp-2); min-width: 0; width: 100%; }
+.vf-page-anuncios-meli .am-foto {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-linha);
+  border-radius: 6px;
+}
+.vf-page-anuncios-meli .am-foto--vazia { display: inline-block; background: var(--vf-surface-2); }
+.vf-page-anuncios-meli .am-anuncio__texto { display: grid; min-width: 0; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-anuncio__titulo {
+  display: block;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--vf-font-body);
+  font-size: var(--am-l-fs);
+  font-weight: var(--vf-fw-medium);
+  line-height: 1.35;
+  color: var(--vf-text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-line-clamp: unset;
+}
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row:hover .am-anuncio__titulo,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb:hover .am-anuncio__titulo { color: var(--vf-primary-strong); text-decoration: underline; }
+.vf-page-anuncios-meli .am-anuncio__texto small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--vf-text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.vf-page-anuncios-meli .am-anuncio__texto .am-selo-full { height: 12px; width: auto; }
+.vf-page-anuncios-meli .am-revisado { padding: 0 5px; font-size: 10px; color: var(--vf-success-strong); background: var(--vf-success-bg); border-radius: 4px; }
+
+.vf-page-anuncios-meli .am-expandir {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--vf-text-secondary);
+  background: none;
+  border: 1px solid var(--am-l-borda);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vf-page-anuncios-meli .am-expandir > svg { transition: transform var(--vf-duration-fast, 120ms) ease; }
+.vf-page-anuncios-meli .am-expandir[aria-expanded="true"] > svg { transform: rotate(90deg); }
+.vf-page-anuncios-meli .am-expandir:hover { color: var(--vf-text); border-color: var(--vf-border-strong); }
+
+/* ID, copiar. */
+.vf-page-anuncios-meli .am-id { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.vf-page-anuncios-meli .am-id__valor { font-weight: var(--vf-fw-medium); color: var(--vf-text); }
+.vf-page-anuncios-meli .am-copiar { display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--vf-text-secondary); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.vf-page-anuncios-meli .am-copiar:hover { color: var(--vf-text); background: var(--vf-surface-hover); }
+
+/* Status com ponto, Tipo e Canal em chip. */
+.vf-page-anuncios-meli .am-situacao {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 7px 1px 5px;
+  font-size: 12px;
+  font-weight: var(--vf-fw-medium);
+  white-space: nowrap;
+  border: 1px solid var(--am-l-borda);
+  border-radius: 6px;
+}
+.vf-page-anuncios-meli .am-situacao i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.vf-page-anuncios-meli .am-situacao--ok { color: var(--vf-success-strong); background: var(--vf-success-bg); border-color: var(--vf-success-border); }
+.vf-page-anuncios-meli .am-situacao--atencao { color: var(--vf-warning-strong); background: var(--vf-warning-bg); border-color: var(--vf-warning-border); }
+.vf-page-anuncios-meli .am-situacao--erro { color: var(--vf-danger-strong); background: var(--vf-danger-bg); border-color: var(--vf-danger-border); }
+.vf-page-anuncios-meli .am-situacao--neutro { color: var(--vf-text-secondary); background: var(--vf-surface-2); }
+
+.vf-page-anuncios-meli .am-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px 1px 5px;
+  font-size: 12px;
+  font-weight: var(--vf-fw-medium);
+  color: var(--vf-text);
+  white-space: nowrap;
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: 6px;
+}
+.vf-page-anuncios-meli .am-chip > svg { color: var(--vf-text-secondary); }
+
+/* Números. */
+.vf-page-anuncios-meli .am-num { font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; }
+.vf-page-anuncios-meli .am-c--preco > span,
+.vf-page-anuncios-meli .am-preco { display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-weight: var(--vf-fw-medium); white-space: nowrap; }
+.vf-page-anuncios-meli .am-promo { display: inline-grid; place-items: center; padding: 2px; color: var(--vf-text-secondary); border-radius: 4px; cursor: help; }
+.vf-page-anuncios-meli .am-promo:focus-visible,
+.vf-page-anuncios-meli .am-preco__media:focus-visible { outline: 2px solid var(--vf-primary); outline-offset: 1px; }
+.vf-page-anuncios-meli .am-preco__media { cursor: help; }
+.vf-page-anuncios-meli .am-unidades small { font-size: 11px; color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-sem-venda { display: inline-flex; padding: 1px 8px; font-size: 11px; color: var(--vf-text-secondary); white-space: nowrap; border: 1px solid var(--am-l-borda); border-radius: 6px; }
+.vf-page-anuncios-meli .am-falta { color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-faturamento-lucratto { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.vf-page-anuncios-meli .am-c--faturamento.am-faturamento { display: flex; flex-direction: row; }
+.vf-page-anuncios-meli .am-abc { display: inline-grid; place-items: center; min-width: 18px; height: 18px; font-size: 10px; font-weight: var(--vf-fw-bold); border-radius: 4px; cursor: help; }
+.vf-page-anuncios-meli .am-abc--A { color: var(--vf-success-strong); background: var(--vf-success-bg); }
+.vf-page-anuncios-meli .am-abc--B { color: var(--vf-warning-strong); background: var(--vf-warning-bg); }
+.vf-page-anuncios-meli .am-abc--C { color: var(--vf-text-secondary); background: var(--vf-surface-2); border: 1px solid var(--am-l-borda); }
+.vf-page-anuncios-meli .am-selo { display: inline-flex; align-items: center; padding: 2px 7px; font-size: var(--am-l-fs); font-weight: var(--vf-fw-medium); border: 1px solid transparent; border-radius: 6px; letter-spacing: -0.02em; }
+.vf-page-anuncios-meli .am-selo--ok { color: var(--vf-success-strong); background: var(--vf-success-bg); border-color: var(--vf-success-border); }
+.vf-page-anuncios-meli .am-selo--negativa { color: var(--vf-danger-strong); background: var(--vf-danger-bg); border-color: var(--vf-danger-border); }
+.vf-page-anuncios-meli .am-selo--vazio { font-size: 11px; color: var(--vf-text-secondary); background: none; border: 1px dashed var(--vf-border-strong); }
+.vf-page-anuncios-meli .am-data { display: inline-flex; align-items: center; gap: 6px; }
+.vf-page-anuncios-meli .am-data > svg { color: var(--vf-text-secondary); }
+
+/* Margem, estoque e score dentro da célula: centralizados e compactos. */
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--margem .am-margem { align-items: center; text-align: center; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--score .am-gauge { margin: 0 auto; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--estoque .am-estoque { justify-content: center; }
+
+/* Menu "⋯" da linha. */
+.vf-page-anuncios-meli .am-menu-linha { display: inline-flex; }
+.am-menu-linha__menu {
+  position: absolute;
+  z-index: 1200;
+  display: grid;
+  min-width: 240px;
+  padding: 4px;
+  background: var(--vf-surface);
+  border: 1px solid var(--vf-border);
+  border-radius: var(--vf-radius);
+  box-shadow: var(--vf-shadow-popover);
+}
+.am-menu-linha__menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--vf-text);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.am-menu-linha__menu button > svg { color: var(--vf-text-secondary); }
+.am-menu-linha__menu button:hover, .am-menu-linha__menu button:focus-visible { background: var(--vf-surface-hover); outline: none; }
+
+/* Dica escura, embaixo do elemento e sem seta (a mesma do Lucratto). */
+.am-dica-escura {
+  position: absolute;
+  z-index: 1500;
+  max-width: 280px;
+  padding: 6px 10px;
+  font-family: var(--vf-font-body);
+  font-size: 12px;
+  font-weight: var(--vf-fw-medium);
+  line-height: 1.4;
+  color: #fff;
+  background: #171717;
+  border-radius: 5px;
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+:root[data-theme="dark"] .am-dica-escura { background: #2a2a2a; }
+
+/* ---------- Rodapé ---------- */
+.vf-page-anuncios-meli .am-lista-rodape.vf-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vf-sp-3);
+  margin: var(--vf-sp-3) calc(-1 * var(--vf-sp-3)) 0;
+  padding: var(--vf-sp-4) var(--vf-sp-5);
+  font-size: var(--am-l-fs);
+  color: var(--vf-text-secondary);
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--am-l-borda);
+}
+.vf-page-anuncios-meli .am-lista-rodape .vf-pagination__info { font-size: var(--am-l-fs); color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-lista-rodape__paginas { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vf-sp-4); }
+.vf-page-anuncios-meli .am-por-pagina { display: inline-flex; align-items: center; gap: var(--vf-sp-2); }
+.vf-page-anuncios-meli .am-por-pagina select {
+  height: 26px;
+  padding: 0 22px 0 8px;
+  font: inherit;
+  font-size: var(--am-l-fs);
+  color: var(--vf-text);
+  background: var(--vf-surface);
+  border: 1px solid var(--am-l-borda);
+  border-radius: 6px;
+}
+.vf-page-anuncios-meli .am-paginas { display: inline-flex; align-items: center; gap: 2px; }
+.vf-page-anuncios-meli .am-pagina {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: var(--am-l-fs);
+  color: var(--vf-text);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.vf-page-anuncios-meli .am-pagina:hover:not(:disabled):not(.is-atual) { background: var(--vf-surface-hover); }
+.vf-page-anuncios-meli .am-pagina.is-atual { color: var(--vf-primary); border-color: var(--vf-primary); font-weight: var(--vf-fw-medium); }
+.vf-page-anuncios-meli .am-pagina:disabled { color: var(--vf-text-secondary); opacity: 0.5; cursor: default; }
+.vf-page-anuncios-meli .am-pagina--reticencias { cursor: default; color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-pagina__voltar { display: inline-flex; }
+.vf-page-anuncios-meli .am-pagina__voltar svg { transform: rotate(180deg); }
+
+@media (max-width: 760px) {
+  .vf-page-anuncios-meli .am-lista-topo,
+  .vf-page-anuncios-meli .am-ferramentas,
+  .vf-page-anuncios-meli .am-lista-rodape.vf-pagination { padding-inline: var(--vf-sp-4); }
+  .vf-page-anuncios-meli .am-lista-ferramentas { flex-basis: 100%; justify-content: flex-start; }
+  .vf-page-anuncios-meli .am-busca { flex: 1 1 100%; min-width: 0; }
+}
+
+/* ---------- Acertos da comparação lado a lado com o Lucratto ---------- */
+/* A tabela tem respiro dentro do card e borda própria; o rodapé volta à borda do card. */
+.vf-page-anuncios-meli .am-tabela-card > #am-catalogo-container { padding: var(--vf-sp-3) var(--vf-sp-3) 0; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-listagem__head { min-height: 52px; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-row,
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb { min-height: 68px; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-mlb .am-anuncio { padding-left: 0; }
+
+/* "Abrir os grupos": texto escuro, maior. */
+.vf-page-anuncios-meli #am-expandir-todos { font-size: 14px; color: var(--vf-text); }
+.vf-page-anuncios-meli #am-expandir-todos > svg { color: var(--vf-text-secondary); }
+
+/* Status: chip neutro, só o ponto leva a cor. */
+.vf-page-anuncios-meli .am-situacao,
+.vf-page-anuncios-meli .am-situacao--ok,
+.vf-page-anuncios-meli .am-situacao--atencao,
+.vf-page-anuncios-meli .am-situacao--erro,
+.vf-page-anuncios-meli .am-situacao--neutro { color: var(--vf-text); background: var(--vf-surface); border-color: var(--am-l-borda); }
+.vf-page-anuncios-meli .am-situacao i { width: 8px; height: 8px; background: var(--vf-text-muted, var(--vf-text-secondary)); }
+.vf-page-anuncios-meli .am-situacao--ok i { background: var(--vf-success); }
+.vf-page-anuncios-meli .am-situacao--atencao i { background: var(--vf-warning); }
+.vf-page-anuncios-meli .am-situacao--erro i { background: var(--vf-danger); }
+
+/* Margem atual no corpo do texto da tabela, não em destaque. */
+.vf-page-anuncios-meli .am-listagem--lucratto .am-margem__valor { font-size: var(--am-l-fs); font-weight: var(--vf-fw-medium); }
+
+/* Ferramentas da direita num grupo só, emendado, com os ícones na cor da marca. */
+.vf-page-anuncios-meli .am-ferramentas__direita {
+  gap: 0;
+  background: var(--vf-surface);
+  border: 1px solid var(--vf-border-strong);
+  border-radius: var(--vf-radius);
+}
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao,
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao--primario,
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-custos-acoes-slot .am-custos-split,
+.vf-page-anuncios-meli .am-ferramentas .am-ferramentas__direita > .am-reb-abrir.am-botao {
+  color: var(--vf-text);
+  background: none;
+  border: 0;
+  border-left: 1px solid var(--am-l-borda);
+  border-radius: 0;
+  box-shadow: none;
+}
+.vf-page-anuncios-meli .am-ferramentas__direita > :first-child,
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-custos-acoes-slot:empty + * { border-left: 0; }
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-custos-acoes-slot[hidden] { display: none; }
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao > svg,
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao--primario > svg { color: var(--vf-primary); }
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao:disabled > svg { color: currentColor; }
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao:hover:not(:disabled),
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao--primario:hover:not(:disabled) { color: var(--vf-primary-strong); background: var(--vf-primary-soft); border-color: var(--am-l-borda); }
+.vf-page-anuncios-meli .am-ferramentas__direita > :first-child { border-radius: calc(var(--vf-radius) - 1px) 0 0 calc(var(--vf-radius) - 1px); }
+.vf-page-anuncios-meli .am-ferramentas__direita > :last-child { border-radius: 0 calc(var(--vf-radius) - 1px) calc(var(--vf-radius) - 1px) 0; }
+.vf-page-anuncios-meli .am-ferramentas__direita > .am-botao:focus-visible { outline-offset: -3px; }
+
+/* Telas estreitas: cada linha vira um cartão com o nome de cada número; nada rola para o lado. */
+@media (max-width: 1279px) {
+  .vf-page-anuncios-meli .am-listagem.am-listagem--lucratto { overflow: visible; background: none; border: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto > *,
+  .vf-page-anuncios-meli .am-listagem--lucratto.is-modo-custos > * { min-width: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-listagem__head { display: none; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-row,
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-mlb {
+    position: relative;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 4px 12px;
+    min-height: 0;
+    margin-bottom: var(--vf-sp-3);
+    padding: var(--vf-sp-3);
+    border: 1px solid var(--am-l-borda);
+    border-radius: var(--vf-radius);
+  }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-mlb { margin-left: var(--vf-sp-4); }
+  .vf-page-anuncios-meli .am-listagem--lucratto > :last-child { border-bottom: 1px solid var(--am-l-borda); }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c {
+    justify-content: space-between;
+    gap: var(--vf-sp-2);
+    padding: 4px 0;
+    text-align: left;
+    border: 0;
+    border-bottom: 1px dashed var(--am-l-linha);
+  }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c[data-rotulo]::before {
+    content: attr(data-rotulo);
+    flex: none;
+    font-size: 12px;
+    color: var(--vf-text-secondary);
+  }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio { grid-column: 1 / -1; order: -1; padding-right: 36px; border-bottom: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio::before { content: none; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--sel { position: absolute; top: var(--vf-sp-3); right: var(--vf-sp-3); padding: 0; border: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--acoes { justify-content: flex-end; border-bottom: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--margem { grid-column: span 2; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-anuncio__titulo { white-space: normal; }
+  .vf-page-anuncios-meli .am-ferramentas__direita { width: 100%; }
+  .vf-page-anuncios-meli .am-ferramentas__direita > * { flex: 1 1 auto; justify-content: center; }
+}
+@media (max-width: 620px) {
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-row,
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-mlb { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 10px; }
+}
+
+/* A etapa 1 desenhava as divisórias com border-image esticado 400px; aqui a divisória é a borda da célula. */
+.vf-page-anuncios-meli .am-tabela-card .am-listagem--lucratto .am-c { border-image: none; }
+@media (max-width: 1279px) {
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio[data-rotulo]::before { content: none; }
+}
+
+/* Quando as colunas não cabem (1280–1700px), a tabela rola para o lado com a seleção e o Anúncio presos à esquerda. */
+@media (min-width: 1280px) {
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--sel,
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio { position: sticky; z-index: 1; background: inherit; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--sel { left: 0; }
+  .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio { left: 36px; box-shadow: 1px 0 0 var(--am-l-linha); }
+}
+
+/* O menu "Importar base de custo" se ancora no split também na faixa nova. */
+.vf-page-anuncios-meli .am-ferramentas .am-custos-acoes { position: relative; }
+.vf-page-anuncios-meli .am-listagem--lucratto .am-custo-oculta { display: none; }
+.vf-page-anuncios-meli .am-foto--variacao { display: inline-grid; place-items: center; overflow: hidden; color: var(--vf-text-secondary); }
+.vf-page-anuncios-meli .am-foto--variacao img { width: 100%; height: 100%; object-fit: contain; }
+.vf-page-anuncios-meli .am-foto--variacao svg { width: 16px; height: 16px; }

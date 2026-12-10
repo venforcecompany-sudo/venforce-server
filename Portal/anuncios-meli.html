@@ -18,7 +18,9 @@
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="css/vf-tokens-v2.css" />
   <link rel="stylesheet" href="css/vf-components-v2.css" />
-  <link rel="stylesheet" href="css/pages/anuncios-meli-v2.css?v=20261210-1" />
+  <link rel="stylesheet" href="css/pages/anuncios-meli-v2.css?v=20261210-3" />
+  <link rel="stylesheet" href="css/pages/anuncios-meli-seo-lote.css?v=20261210-1" />
+  <link rel="stylesheet" href="css/pages/anuncios-meli-envio-promocao.css?v=20261210-1" />
   <link rel="stylesheet" href="css/vf-shell.css">
 </head>
 <body class="vf-page vf-page-anuncios-meli" data-vf-scope="account" data-vf-module="anuncios">
@@ -46,62 +48,45 @@
             <div class="am-hud-top" id="am-hud-top" aria-live="polite"></div>
             <div class="vf-metric-row am-resumo" id="am-resumo" aria-label="Resumo dos anúncios"></div>
 
-            <!-- Tabela no estilo do Lucratto 360: UM card com título + contagem,
-                 busca e ordenação no topo, as ações numa faixa logo abaixo,
-                 a tabela e o rodapé com a paginação. -->
+            <!-- Lista no molde do Lucratto 360: topo (colunas, título, busca,
+                 Filtros, limpar), faixa de ferramentas, avisos, a tabela (com a
+                 ordenação no cabeçalho) e o rodapé com a paginação. Ver
+                 anuncios-meli.js, "LISTA NO MOLDE DO LUCRATTO 360". -->
             <section class="vf-section am-catalogo-section am-tabela-card" aria-labelledby="am-catalogo-titulo">
-              <div class="vf-toolbar am-filtros">
-                <h2 class="am-tabela-card__titulo" id="am-catalogo-titulo"
-                    title="Busque por título, MLB ou SKU. Clique num indicador acima para filtrar por status ou qualidade.">Anúncios
-                  <span class="am-tabela-card__contagem" id="am-catalogo-contagem" hidden></span></h2>
-                <div class="vf-toolbar__filters">
-                  <div class="vf-field am-filtro-busca">
-                    <label class="vf-field__label" for="am-busca">Buscar anúncios</label>
-                    <input type="search" id="am-busca" class="vf-input vf-search"
-                           placeholder="Buscar anúncio, MLB ou SKU" autocomplete="off" />
-                  </div>
-                  <div class="vf-field am-filtro-ordenacao">
-                    <label class="vf-field__label" id="am-ordenacao-label">Ordenar por</label>
-                    <!-- Fonte da verdade continua sendo este <select> — só oculto
-                         visualmente. O combo abaixo só o pilota (seta .value e
-                         dispara "change"); aplicarOrdenacaoPerformance nem sabe
-                         que a UI mudou. Ver anuncios-meli.js (bindEventosFixos /
-                         sincronizarComboOrdenacao). -->
-                    <select id="am-ordenacao" class="vf-select" aria-hidden="true" hidden>
-                      <option value="">Padrão</option>
-                      <option value="margem_asc">Margem: menor → maior</option>
-                      <option value="margem_desc">Margem: maior → menor</option>
-                      <option value="faturamento_asc">% Faturamento: menor → maior</option>
-                      <option value="faturamento_desc">% Faturamento: maior → menor</option>
-                      <option value="unidades_asc">Unidades vendidas 7d: menor → maior</option>
-                      <option value="unidades_desc">Unidades vendidas 7d: maior → menor</option>
-                      <option value="curvaAbc_asc">Curva ABC: A → C</option>
-                      <option value="curvaAbc_desc">Curva ABC: C → A</option>
-                    </select>
-                    <div class="am-ordenacao-combo vf-input-group" id="am-ordenacao-combo">
-                      <button type="button" class="vf-input am-ordenacao-trigger" id="am-ordenacao-trigger"
-                              aria-haspopup="listbox" aria-expanded="false" aria-labelledby="am-ordenacao-label">
-                        <span id="am-ordenacao-trigger-label">Padrão</span>
-                        <svg class="am-ordenacao-trigger__chev" width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                          <path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-                        </svg>
-                      </button>
-                      <button type="button" class="vf-input-suffix am-ordenacao-dir" id="am-ordenacao-dir" disabled aria-label="—">
-                        <svg class="am-ordenacao-dir__icone" width="10" height="13" viewBox="0 0 10 13" fill="none" aria-hidden="true">
-                          <path class="am-ordenacao-dir__seta am-ordenacao-dir__seta--asc" d="M5 0L9.33 5H0.67L5 0Z" />
-                          <path class="am-ordenacao-dir__seta am-ordenacao-dir__seta--desc" d="M5 13L0.67 8H9.33L5 13Z" />
-                        </svg>
-                      </button>
-                      <div class="am-ordenacao-menu vf-menu" id="am-ordenacao-menu" role="listbox" aria-label="Ordenar por" hidden></div>
-                    </div>
-                  </div>
+              <header class="am-lista-topo">
+                <div class="am-pop" data-pop="colunas">
+                  <button type="button" class="am-lista-icone" data-pop-botao aria-haspopup="true" aria-expanded="false"
+                          aria-label="Escolher colunas" title="Escolher colunas">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/></svg>
+                  </button>
+                  <div class="am-pop__painel" id="am-colunas-painel" role="group" aria-label="Colunas da lista" hidden></div>
                 </div>
-                <div class="vf-toolbar__actions">
+                <h2 class="am-tabela-card__titulo" id="am-catalogo-titulo">Anúncios</h2>
+                <small class="am-tabela-card__contagem am-num" id="am-catalogo-contagem" hidden></small>
+                <div class="am-lista-ferramentas">
+                  <div class="am-busca">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                    <label class="vf-visually-hidden" for="am-busca">Buscar anúncios</label>
+                    <input type="search" id="am-busca" placeholder="Buscar por título, MLB ou SKU" autocomplete="off" />
+                  </div>
+                  <div class="am-filtros-lista" id="am-filtros-lista" role="group" aria-label="Filtros da lista" hidden></div>
+                  <button type="button" class="am-filtro am-filtros-botao" id="am-filtros-botao" aria-expanded="false" aria-controls="am-filtros-lista"><span>Filtros</span></button>
+                  <button type="button" class="am-icone-botao am-icone-botao--borda" id="am-limpar-filtros" aria-label="Limpar filtros e busca" title="Limpar filtros e busca" disabled>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+                  </button>
+                </div>
+              </header>
+
+              <div class="am-ferramentas" role="group" aria-label="Ferramentas da lista">
+                <div class="am-ferramentas__esquerda">
+                  <button type="button" class="am-botao am-botao--discreto" id="am-expandir-todos" hidden>Abrir os grupos</button>
+                  <div class="am-filtros-ativos" id="am-filtros-chips" role="group" aria-label="Filtros ativos" hidden></div>
                   <span class="vf-tag is-primary am-hidden" id="am-filtros-ativos">Filtros ativos</span>
-                  <!-- Ações de custo fora do modo de edição: split "Editar custos"
-                       + menu "Importar base de custo", na mesma linha da busca e
-                       antes do Radar. O aviso sem Base e a faixa do modo ficam em
-                       #am-custos-barra. -->
+                </div>
+                <div class="am-ferramentas__direita">
+                  <button type="button" class="am-botao" id="am-exportar-csv" disabled>
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>Exportar CSV
+                  </button>
                   <div id="am-custos-acoes-slot" class="am-custos-acoes-slot">
                     <!-- Visível mesmo antes de baixar/executar o JS; a Base habilita a edição. -->
                     <div class="am-custos-acoes">
@@ -119,40 +104,29 @@
                       <div class="am-custos-menu vf-menu" id="am-custos-menu" role="menu" hidden></div>
                     </div>
                   </div>
-                  <!-- Radar de subsídios (Promoções com rebate): só com cliente+conta
-                       e fora do modo "Editar custos". Ocupa a altura inteira da
-                       barra. Ver anuncios-meli.js, "PROMOÇÕES COM REBATE". -->
-                  <button type="button" class="am-reb-abrir" id="am-reb-abrir" disabled
-                          title="Escolha um cliente e uma conta para analisar">
-                    <span class="am-reb-abrir__ico" aria-hidden="true">
-                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M2.5 10.2V3.5a1 1 0 0 1 1-1h6.7a1 1 0 0 1 .7.3l6.6 6.6a1 1 0 0 1 0 1.4l-6.7 6.7a1 1 0 0 1-1.4 0l-6.6-6.6a1 1 0 0 1-.3-.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><circle cx="6.5" cy="6.5" r="1.3" fill="currentColor" /><path d="M8.5 13.5l4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-                    </span>
-                    <span class="am-reb-abrir__txt">
-                      <span class="am-reb-abrir__titulo">Radar de subsídios</span>
-                      <span class="am-reb-abrir__sub">Promoções com rebate do ML</span>
-                    </span>
-                    <svg class="am-reb-abrir__seta" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h9M8.5 4.5L12 8l-3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  <button type="button" class="am-botao" id="am-seo-lote" disabled title="Escolha um cliente e uma conta">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5 13.6 8a2 2 0 0 0 1.3 1.3l4.6 1.7-4.6 1.6a2 2 0 0 0-1.3 1.3L12 18.5l-1.6-4.6a2 2 0 0 0-1.3-1.3L4.5 11l4.6-1.7A2 2 0 0 0 10.4 8zM19 3v4M21 5h-4M5 17v3M6.5 18.5h-3"/></svg>SEO em lote
                   </button>
-                  <!-- Transferir promoção: move anúncios de uma promoção para outra
-                       (virada de mês). Mesmo formato do Radar, na cor de informação.
-                       Ver anuncios-meli.js, "TRANSFERIR PROMOÇÃO". -->
-                  <button type="button" class="am-reb-abrir am-transf-abrir" id="am-transf-abrir" disabled
-                          title="Escolha um cliente e uma conta para transferir">
-                    <span class="am-reb-abrir__ico" aria-hidden="true">
-                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M3 6.5h12M12 3.5l3 3-3 3M17 13.5H5M8 10.5l-3 3 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                    </span>
-                    <span class="am-reb-abrir__txt">
-                      <span class="am-reb-abrir__titulo">Transferir promoção</span>
-                    </span>
-                    <svg class="am-reb-abrir__seta" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h9M8.5 4.5L12 8l-3.5 3.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  <!-- Radar de subsídios (Promoções com rebate). Ver anuncios-meli.js, "PROMOÇÕES COM REBATE". -->
+                  <button type="button" class="am-botao am-reb-abrir" id="am-reb-abrir" disabled
+                          title="Escolha um cliente e uma conta para analisar">
+                    <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M2.5 10.2V3.5a1 1 0 0 1 1-1h6.7a1 1 0 0 1 .7.3l6.6 6.6a1 1 0 0 1 0 1.4l-6.7 6.7a1 1 0 0 1-1.4 0l-6.6-6.6a1 1 0 0 1-.3-.7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><circle cx="6.5" cy="6.5" r="1.3" fill="currentColor" /></svg><span class="am-reb-abrir__titulo">Radar de subsídios</span>
+                  </button>
+                  <!-- Enviar para promoção (inclui transferir de uma promoção para outra).
+                       Ver anuncios-meli-envio-promocao.js. -->
+                  <button type="button" class="am-botao am-botao--primario" id="am-envio-promo" disabled title="Escolha um cliente e uma conta">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.3"/></svg>Enviar para promoção
                   </button>
                 </div>
               </div>
-              <div id="am-ordenacao-aviso" class="vf-alert is-warning" role="status" hidden></div>
-              <!-- Custo do produto na lista: "Editar custos" (modo massa) ou o
-                   aviso de Base não vinculada. A edição pontual mora na própria
-                   célula Margem. Ver anuncios-meli.js, "CUSTO DO PRODUTO NA LISTA". -->
-              <div id="am-custos-barra" class="am-custos-barra"></div>
+
+              <div class="am-avisos">
+                <div class="am-selecao" id="am-selecao" hidden></div>
+                <div id="am-ordenacao-aviso" class="vf-alert is-warning" role="status" hidden></div>
+                <!-- Custo do produto na lista: "Editar custos" (modo massa) ou o
+                     aviso de Base não vinculada. Ver anuncios-meli.js, "CUSTO DO PRODUTO NA LISTA". -->
+                <div id="am-custos-barra" class="am-custos-barra"></div>
+              </div>
 
               <!-- UMA lista. Havia aqui um seletor de modo ("Famílias" /
                    "Sem agrupamento") e dois containers irmãos alternados por
@@ -175,6 +149,8 @@
   <div class="vf-toast-stack" id="am-toast-stack" role="status" aria-live="polite" aria-atomic="false"></div>
 
   <script type="module" src="vf-shell.js"></script>
-  <script src="anuncios-meli.js?v=20261210-1"></script>
+  <script src="anuncios-meli-seo-lote.js?v=20261210-1"></script>
+  <script src="anuncios-meli-envio-promocao.js?v=20261210-1"></script>
+  <script src="anuncios-meli.js?v=20261210-3"></script>
 </body>
 </html>

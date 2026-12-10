@@ -129,9 +129,19 @@
       faturamentoValorPorFamiliaCache: {},
       faturamentoUnidadesPorFamiliaCache: {},
       faturamentoPrecoMedioPorFamiliaCache: {},
+      // Lucro do período (mesmo porMlb do faturamento): R$, null sem venda ou sem cálculo.
+      lucroCache: {},
+      lucroSemCalculoCache: {},
+      margemPeriodoCache: {},
+      lucroPorFamiliaCache: {},
+      lucroSemCalculoPorFamiliaCache: {},
+      margemPeriodoPorFamiliaCache: {},
       // Período (dias) que a resposta do faturamento disse — o cabeçalho mostra.
       faturamentoPeriodoDias: null,
       faturamentoFamiliaEmVoo: {},
+      // "item:ID"/"familia:ID" cuja leitura do período falhou (a célula diz
+      // isso em vez de ficar "carregando" para sempre ou fingir "Sem venda").
+      periodoFalhou: {},
       curvaAbcCache: {},
       curvaAbcEmVoo: {},
       curvaAbcPorFamiliaCache: {},
@@ -399,6 +409,9 @@
       if (def.tipo === "status") status.push(def.valor);
       else if (def.tipo === "filtro") filtros.push(def.valor);
     });
+    var fl = AM.filtrosLista || { canal: [], status: [], tipo: [], extras: [] };
+    fl.status.forEach(function (v) { if (status.indexOf(v) < 0) status.push(v); });
+    fl.canal.concat(fl.tipo, fl.extras).forEach(function (v) { if (filtros.indexOf(v) < 0) filtros.push(v); });
     AM.filtros.status = status.join(",");
     AM.filtros.filtro = filtros.join(",");
   }
@@ -465,7 +478,10 @@
   function atualizarIndicadorFiltros() {
     var indicador = el("am-filtros-ativos");
     if (!indicador) return;
-    var total = (AM.filtros.q ? 1 : 0) + AM.kpisAtivos.length;
+    var total = (AM.filtros.q ? 1 : 0) + AM.kpisAtivos.length + filtrosListaLigados();
+    var limpar = el("am-limpar-filtros");
+    if (limpar) limpar.disabled = total === 0;
+    renderChipsFiltros();
     indicador.textContent = total === 1 ? "1 filtro ativo" : total + " filtros ativos";
     indicador.classList.toggle("am-hidden", total === 0);
   }
@@ -597,9 +613,15 @@
     AM.state.familyFetchFalhou = {};
     AM.state.faturamentoPorFamiliaCache = {};
     AM.state.faturamentoFamiliaEmVoo = {};
+    AM.state.periodoFalhou = {};
     AM.state.faturamentoUnidadesPorFamiliaCache = {};
     AM.state.faturamentoPrecoMedioPorFamiliaCache = {};
+    AM.state.lucroPorFamiliaCache = {};
+    AM.state.lucroSemCalculoPorFamiliaCache = {};
+    AM.state.margemPeriodoPorFamiliaCache = {};
     AM.state.precoAoVivoCache = {};
+    AM.selecao = {};
+    AM.revisaoLote = null;
     AM.familiaEpoca++;
   }
 
@@ -609,11 +631,7 @@
     bindCustos(el("am-catalogo-container"));
     bindBarrasCustos();
     if (el("am-reb-abrir")) el("am-reb-abrir").addEventListener("click", abrirRebate);
-    if (el("am-transf-abrir")) el("am-transf-abrir").addEventListener("click", abrirTransf);
-    // O botão mora no cabeçalho da lista, que é recriado a cada render.
-    el("am-catalogo-container").addEventListener("click", function (e) {
-      if (e.target.closest("#am-expandir-todos")) alternarTodosGrupos();
-    });
+    bindListaLucratto();
     el("am-busca").addEventListener("input", function (e) {
       AM.filtros.q = e.target.value;
       atualizarIndicadorFiltros();
@@ -623,68 +641,16 @@
         // SKU, MLBU ou nome da família) e devolve o GRUPO inteiro de quem
         // casou — um anúncio nunca aparece órfão do seu agrupador.
         AM.paginacao.page = 1;
-        // Uma busca nova é um contexto novo — nenhuma ordenação (local ou
-        // global) sobrevive a ela (comportamento de sempre, de quando os 4
-        // critérios eram locais). Zerar aqui garante que carregarAnuncios()
-        // caia no branch que reseta o combo pra "Padrão" (ver o `else` logo
-        // abaixo de `if (AM.ordenarPor)`).
-        AM.ordenarPor = null;
+        // A ordem escolhida no cabeçalho continua valendo (como no Lucratto).
+        renderFiltrosLista();
         carregarAnuncios();
       }, 350);
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         fecharDetalhe();
-        fecharMenuOrdenacao();
       }
     });
-    if (el("am-ordenacao")) {
-      el("am-ordenacao").addEventListener("change", function (e) {
-        var criterio = e.target.value;
-        if (!criterio) {
-          // Se o critério anterior era GLOBAL (faturamento/Curva ABC), voltar
-          // a "Padrão" precisa reconsultar o backend (a ordem padrão nunca
-          // existiu em memória — AM_ordemOriginalAnuncios fica null durante
-          // ordenação global, de propósito, ver carregarAnuncios) — nunca
-          // restaurar um snapshot local (que ou é a própria ordem global, ou
-          // é uma ordem local antiga já obsoleta). Se era LOCAL (Margem/
-          // Unidades) ou nenhum, o restore em memória de sempre continua.
-          var eraGlobal = !!AM.ordenarPor;
-          AM.ordenarPor = null;
-          if (eraGlobal) {
-            AM.paginacao.page = 1;
-            carregarAnuncios();
-            return;
-          }
-          aplicarOrdenacaoPerformance(null);
-          return;
-        }
-        if (ORDENACOES_GLOBAIS[criterio]) {
-          AM.ordenarPor = criterio;
-          AM.paginacao.page = 1;
-          carregarAnuncios();
-          return;
-        }
-        // Margem/Unidades: ordenação LOCAL de sempre, nunca junto com uma
-        // ordenação global ativa — as duas são mutuamente exclusivas no
-        // mesmo <select>.
-        AM.ordenarPor = null;
-        aplicarOrdenacaoPerformance(criterio);
-      });
-    }
-    if (el("am-ordenacao-trigger")) {
-      montarMenuOrdenacao();
-      sincronizarComboOrdenacao();
-      el("am-ordenacao-trigger").addEventListener("click", function (e) {
-        e.stopPropagation();
-        alternarMenuOrdenacao();
-      });
-      el("am-ordenacao-dir").addEventListener("click", alternarDirecaoOrdenacao);
-      document.addEventListener("click", function (e) {
-        var combo = el("am-ordenacao-combo");
-        if (combo && !combo.contains(e.target)) fecharMenuOrdenacao();
-      });
-    }
   }
 
   // ===========================================================================
@@ -842,7 +808,6 @@
         // ordenarPor" abaixo): sem isso, uma sequência local -> global ->
         // "Padrão" restauraria o snapshot congelado do momento da ordenação
         // LOCAL, mostrando itens que não batem com a paginação global atual.
-        AM_ordemOriginalAnuncios = null;
         AM.anuncios.forEach(function (linha) {
           if (linha.faturamentoPercentual === undefined && linha.curvaAbc === undefined) return;
           var cacheItem = linha.tipo === "familia" ? AM.state.faturamentoPorFamiliaCache : AM.state.faturamentoCache;
@@ -858,6 +823,13 @@
             (linha.tipo === "familia" ? AM.state.faturamentoPrecoMedioPorFamiliaCache : AM.state.faturamentoPrecoMedioCache)[chave] = linha.faturamentoPrecoMedio;
           }
           if (linha.faturamentoPeriodoDias != null) registrarPeriodoFaturamento({ periodoDias: linha.faturamentoPeriodoDias });
+          if (linha.faturamentoLucro !== undefined) {
+            var fam = linha.tipo === "familia";
+            (fam ? AM.state.lucroPorFamiliaCache : AM.state.lucroCache)[chave] = linha.faturamentoLucro;
+            (fam ? AM.state.lucroSemCalculoPorFamiliaCache : AM.state.lucroSemCalculoCache)[chave] = !!linha.faturamentoLucroSemCalculo;
+            (fam ? AM.state.margemPeriodoPorFamiliaCache : AM.state.margemPeriodoCache)[chave] =
+              linha.faturamentoMargemPeriodo != null ? linha.faturamentoMargemPeriodo : null;
+          }
           if (linha.curvaAbc !== undefined) cacheAbc[chave] = linha.curvaAbc;
         });
         var aviso = el("am-ordenacao-aviso");
@@ -870,18 +842,1088 @@
           }
         }
       } else {
-        // Nova busca no backend já vem na ordem padrão — a ordem "original"
-        // capturada por aplicarOrdenacaoPerformance para a página anterior não
-        // serve mais, e qualquer ordenação LOCAL ativa deixa de fazer sentido
-        // até o operador escolher de novo.
-        AM_ordemOriginalAnuncios = null;
-        if (el("am-ordenacao")) el("am-ordenacao").value = "";
-        sincronizarComboOrdenacao();
         var avisoLimpo = el("am-ordenacao-aviso");
         if (avisoLimpo) avisoLimpo.hidden = true;
       }
       renderCatalogo();
     });
+  }
+
+  // ===========================================================================
+  // LISTA NO MOLDE DO LUCRATTO 360 (10/12/2026)
+  //
+  // A tabela copia a da tela de Anúncios do Lucratto: seleção | Anúncio | ID do
+  // anúncio | Status | Tipo | Canal | Preço | Vendidos | Faturamento | Lucro |
+  // Margem atual | (Estoque) | (Score) | Criado em | ⋯. Vendidos, Faturamento e
+  // Lucro são do período do Motor de Margem (a janela de faturamentoPeriodoDias).
+  // Ordena clicando no cabeçalho (ordenação GLOBAL do backend, `ordenarPor`):
+  // o primeiro clique vai na direção mais útil (maior primeiro; data, mais nova).
+  // Margem atual, Estoque e Score são colunas que o operador liga e desliga
+  // (engrenagem do topo); a escolha fica neste navegador.
+  //
+  // Toda célula é um `.am-c` dentro da linha. Linha de anúncio (.am-row),
+  // de agrupador (.am-row--grupo) e de anúncio dentro do agrupador (.am-mlb)
+  // usam a MESMA lista de colunas — é o que mantém a expansão alinhada.
+  // ===========================================================================
+
+  var LISTA_OPCIONAIS = [
+    { id: "margem", rotulo: "Margem atual e custo" },
+    { id: "estoque", rotulo: "Estoque" },
+    { id: "score", rotulo: "Score" },
+  ];
+  var CHAVE_COLUNAS = "venforce.anuncios.colunas.v1";
+  var POR_PAGINA = [10, 25, 50, 100];
+
+  // Largura de cada coluna: mínimo e peso da sobra. O Anúncio é a única que
+  // cresce de verdade; as outras ficam no tamanho do conteúdo, como no Lucratto.
+  var LISTA_COLUNAS = {
+    sel:         { min: 36,  fr: 0,   rotulo: "" },
+    anuncio:     { min: 220, fr: 1,   rotulo: "Anúncio" },
+    id:          { min: 112, fr: 0,   rotulo: "ID do anúncio" },
+    status:      { min: 86,  fr: 0,   rotulo: "Status" },
+    tipo:        { min: 100, fr: 0,   rotulo: "Tipo" },
+    canal:       { min: 116, fr: 0,   rotulo: "Canal" },
+    preco:       { min: 112, fr: 0,   rotulo: "Preço", ordem: "preco" },
+    vendidos:    { min: 84,  fr: 0,   rotulo: "Vendidos", ordem: "vendidos" },
+    faturamento: { min: 116, fr: 0,   rotulo: "Faturamento", ordem: "faturamento" },
+    lucro:       { min: 104, fr: 0,   rotulo: "Lucro", ordem: "lucro" },
+    margem:      { min: 124, fr: 0,   rotulo: "Margem atual", ordem: "margem" },
+    estoque:     { min: 84,  fr: 0,   rotulo: "Estoque" },
+    score:       { min: 96,  fr: 0,   rotulo: "Score" },
+    criado:      { min: 112, fr: 0,   rotulo: "Criado em", ordem: "criado" },
+    acoes:       { min: 44,  fr: 0,   rotulo: "" },
+  };
+
+  function lerColunasLigadas() {
+    try {
+      var lidas = JSON.parse(localStorage.getItem(CHAVE_COLUNAS) || "null");
+      if (Array.isArray(lidas)) {
+        return LISTA_OPCIONAIS.map(function (o) { return o.id; }).filter(function (id) { return lidas.indexOf(id) >= 0; });
+      }
+    } catch (e) { /* sem armazenamento */ }
+    return ["margem"];
+  }
+  AM.colunas = lerColunasLigadas();
+
+  function colunaLigada(id) { return AM.colunas.indexOf(id) >= 0; }
+
+  function mudarColuna(id, ligada) {
+    var nova = AM.colunas.filter(function (c) { return c !== id; });
+    if (ligada) nova.push(id);
+    AM.colunas = LISTA_OPCIONAIS.map(function (o) { return o.id; }).filter(function (c) { return nova.indexOf(c) >= 0; });
+    try { localStorage.setItem(CHAVE_COLUNAS, JSON.stringify(AM.colunas)); } catch (e) { /* sem armazenamento */ }
+    renderCatalogo();
+  }
+
+  // As colunas na ordem da tela. A de seleção some no modo "Editar custos":
+  // ali a caixinha da linha é a do custo (ver aplicarModoNaLista).
+  function colunasDaLista() {
+    var c = ["sel", "anuncio", "id", "status", "tipo", "canal", "preco", "vendidos", "faturamento", "lucro"];
+    if (colunaLigada("margem")) c.push("margem");
+    if (colunaLigada("estoque")) c.push("estoque");
+    if (colunaLigada("score")) c.push("score");
+    c.push("criado", "acoes");
+    return c;
+  }
+
+  function gradeDaLista(cols) {
+    var partes = cols.map(function (k) {
+      var d = LISTA_COLUNAS[k];
+      // Largura exata: cada linha é uma grade própria, e "auto" deixaria o
+      // conteúdo de uma linha alargar a coluna só nela (desalinha do cabeçalho).
+      return d.fr ? "minmax(" + d.min + "px, " + d.fr + "fr)" : d.min + "px";
+    });
+    var minimo = cols.reduce(function (t, k) { return t + LISTA_COLUNAS[k].min; }, 0);
+    return "--am-cols-lista:" + partes.join(" ") + ";--am-min-lista:" + minimo + "px";
+  }
+
+  // ---------- Ícones (traço de 1.8, 16px, como os do Lucratto) ----------
+  function svgIcone(d, tamanho) {
+    var t = tamanho || 16;
+    return '<svg width="' + t + '" height="' + t + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+      'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + "</svg>";
+  }
+  var IC = {
+    chevron: '<path d="m9 18 6-6-6-6"/>',
+    copiar: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+    calendario: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
+    etiqueta: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
+    grupo: '<path d="M4 7.5 12 4l8 3.5v9L12 20l-8-3.5zM4 7.5l8 3.5 8-3.5M12 11v9"/>',
+    unitario: '<path d="M3.5 7.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2zM3.5 10h17M7 15h3"/>',
+    loja: '<path d="M3.5 12.6 11.4 4.7a2 2 0 0 1 1.4-.6H19a1 1 0 0 1 1 1v6.2a2 2 0 0 1-.6 1.4l-7.9 7.9a1.5 1.5 0 0 1-2.1 0l-5.9-5.9a1.5 1.5 0 0 1 0-2.1zM15.5 8.5h.01"/>',
+    brilho: '<path d="M12 3.5 13.6 8a2 2 0 0 0 1.3 1.3l4.6 1.7-4.6 1.6a2 2 0 0 0-1.3 1.3L12 18.5l-1.6-4.6a2 2 0 0 0-1.3-1.3L4.5 11l4.6-1.7A2 2 0 0 0 10.4 8zM19 3v4M21 5h-4M5 17v3M6.5 18.5h-3"/>',
+    lupa: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+    externo: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    engrenagem: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4"/>',
+    fechar: '<path d="M18 6 6 18M6 6l12 12"/>',
+    historico: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+    mais: '<path d="M12 5v14M5 12h14"/>',
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    baixar: '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/>',
+    expandir: '<path d="m7 15 5 5 5-5M7 9l5-5 5 5"/>',
+    recolher: '<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>',
+  };
+
+  // ---------- Formatos ----------
+  function mlbCurto(mlb) {
+    var s = String(mlb || "");
+    return s.length > 9 ? "MLB…" + s.slice(-3) : s;
+  }
+  function idCurto(id) {
+    var s = String(id || "");
+    return s.length > 8 ? "#…" + s.slice(-4) : "#" + s;
+  }
+  function skuCurto(sku) {
+    return sku.length <= 24 ? sku : sku.slice(0, 14) + "…" + sku.slice(-8);
+  }
+  function dataCurta(iso) {
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric" }).format(d);
+  }
+  function reais(v) { return formatMoeda(v); }
+  function temChave(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+
+  // ---------- Células ----------
+  var TOM_STATUS = { active: "ok", paused: "atencao", under_review: "neutro", closed: "erro" };
+
+  function situacaoHtml(status) {
+    var st = statusInfo(status);
+    return '<span class="am-situacao am-situacao--' + (TOM_STATUS[status] || "neutro") + '"><i aria-hidden="true"></i>' + escapeHtml(st.label) + "</span>";
+  }
+
+  // Família: o status de cada anúncio dela; com status diferentes, "Misto"
+  // e a contagem de cada um no title.
+  function situacaoGrupoHtml(f) {
+    var c = f.status_contagem || {};
+    var total = f.total_itens || 0;
+    if (total && c.ativos === total) return situacaoHtml("active");
+    if (total && c.pausados === total) return situacaoHtml("paused");
+    if (total && c.encerrados === total) return situacaoHtml("closed");
+    var partes = [];
+    if (c.ativos) partes.push(plural(c.ativos, "ativo", "ativos"));
+    if (c.pausados) partes.push(plural(c.pausados, "pausado", "pausados"));
+    if (c.encerrados) partes.push(plural(c.encerrados, "encerrado", "encerrados"));
+    return '<span class="am-situacao am-situacao--neutro" title="' + escapeAttr(partes.join(" · ")) + '"><i aria-hidden="true"></i>Misto' +
+      '<span class="vf-visually-hidden">: ' + escapeHtml(partes.join(", ")) + "</span></span>";
+  }
+
+  function chipHtml(icone, texto, titulo) {
+    return '<span class="am-chip"' + (titulo ? ' title="' + escapeAttr(titulo) + '"' : "") + ">" + svgIcone(icone, 14) + escapeHtml(texto) + "</span>";
+  }
+
+  function tipoHtml(grupo) {
+    return grupo
+      ? chipHtml(IC.grupo, "Grupo", "Família do Mercado Livre com mais de um anúncio")
+      : chipHtml(IC.unitario, "Unitário", "Anúncio sozinho");
+  }
+
+  function canalHtml(catalogo, total) {
+    if (!catalogo) return chipHtml(IC.loja, "Tradicional", "Anúncio próprio: título e fotos são seus");
+    if (catalogo >= total) return chipHtml(IC.brilho, "Catálogo", "Anúncio de catálogo: título e fotos vêm do catálogo do Mercado Livre");
+    return chipHtml(IC.brilho, "Misto", catalogo + " de " + total + " anúncios no catálogo");
+  }
+
+  function botaoCopiarHtml(texto, rotulo) {
+    return '<button type="button" class="am-copiar" data-controle data-copiar="' + escapeAttr(texto) + '" aria-label="' + escapeAttr(rotulo) +
+      '" title="Copiar">' + svgIcone(IC.copiar, 14) + "</button>";
+  }
+
+  function etiquetaPromocaoHtml(texto) {
+    return '<span class="am-promo" tabindex="0" role="img" aria-label="' + escapeAttr("Em promoção. " + texto) + '" data-dica="' +
+      escapeAttr(texto) + '">' + svgIcone(IC.etiqueta, 14) + "</span>";
+  }
+
+  function textoPromocao(cheio, atual) {
+    return "De " + reais(cheio) + " · " + Math.round((1 - atual / cheio) * 100) + "% de desconto";
+  }
+
+  // "—" quando não pedimos o dado; "Sem venda" quando pedimos e o anúncio não vendeu no período.
+  function semVendaHtml() { return '<span class="am-sem-venda">Sem venda</span>'; }
+  function faltaHtml(titulo) { return '<span class="am-falta"' + (titulo ? ' title="' + escapeAttr(titulo) + '"' : "") + ">–</span>"; }
+
+  function dadosPeriodo(tipo, id) {
+    var item = tipo === "item";
+    var s = AM.state;
+    var cacheFat = item ? s.faturamentoCache : s.faturamentoPorFamiliaCache;
+    return {
+      falhou: !temChave(cacheFat, id) && !!s.periodoFalhou[tipo + ":" + id],
+      pedido: temChave(cacheFat, id),
+      valor: (item ? s.faturamentoValorCache : s.faturamentoValorPorFamiliaCache)[id],
+      unidades: (item ? s.faturamentoUnidadesCache : s.faturamentoUnidadesPorFamiliaCache)[id],
+      lucro: (item ? s.lucroCache : s.lucroPorFamiliaCache)[id],
+      margemPeriodo: (item ? s.margemPeriodoCache : s.margemPeriodoPorFamiliaCache)[id],
+      abc: (item ? s.curvaAbcCache : s.curvaAbcPorFamiliaCache)[id],
+    };
+  }
+
+  function vendidosConteudoHtml(p) {
+    if (p.falhou) return faltaHtml("Não deu para ler as vendas do período agora. Atualize a página para tentar de novo.");
+    if (!p.pedido) return faltaHtml("Carregando as vendas do período");
+    if (p.valor == null && !p.unidades) return semVendaHtml();
+    return '<span class="am-num am-unidades">' + Number(p.unidades || 0).toLocaleString("pt-BR") + "<small> un.</small></span>";
+  }
+
+  function abcHtml(classe) {
+    if (!classe) return "";
+    var faixa = classe === "A" ? "até 80%" : classe === "B" ? "de 80% a 95%" : "os últimos 5%";
+    return '<span class="am-abc am-abc--' + escapeAttr(classe) + '" title="' +
+      escapeAttr("Curva ABC " + classe + ": " + faixa + " do faturamento " + periodoFaturamentoTexto()) + '">' + escapeHtml(classe) + "</span>";
+  }
+
+  function faturamentoPeriodoHtml(p) {
+    var valor = p.falhou ? faltaHtml("Não deu para ler as vendas do período agora. Atualize a página para tentar de novo.")
+      : !p.pedido ? faltaHtml("Carregando o faturamento do período")
+      : p.valor == null ? semVendaHtml()
+        : '<span class="am-num">' + reais(p.valor) + "</span>";
+    return '<span class="am-faturamento-lucratto">' + valor + abcHtml(p.abc) + "</span>";
+  }
+
+  function lucroConteudoHtml(p) {
+    if (p.falhou) return faltaHtml("Não deu para ler as vendas do período agora. Atualize a página para tentar de novo.");
+    if (!p.pedido) return faltaHtml("Carregando o lucro do período");
+    if (p.valor == null && !p.unidades) return semVendaHtml();
+    if (p.lucro == null) {
+      return '<span class="am-selo am-selo--vazio" title="Faltou custo, comissão ou frete nas vendas do período">Sem lucro</span>';
+    }
+    var titulo = "Margem de " + (p.margemPeriodo == null ? "–" : Number(p.margemPeriodo).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 })) +
+      "% sobre o faturamento " + periodoFaturamentoTexto() + ".";
+    var neg = p.lucro < 0;
+    return '<span class="am-num am-selo am-selo--' + (neg ? "negativa" : "ok") + '" title="' + escapeAttr(titulo) + '">' +
+      (neg ? "−" + reais(-p.lucro) : reais(p.lucro)) + "</span>";
+  }
+
+  // As três células do período (Vendidos, Faturamento, Lucro): repintadas
+  // juntas quando o faturamento chega (ver repintarPeriodo).
+  function celulasPeriodoHtml(tipo, id) {
+    var p = dadosPeriodo(tipo, id);
+    var attr = tipo === "item" ? 'data-periodo-item="' + escapeAttr(id) + '"' : 'data-periodo-familia="' + escapeAttr(id) + '"';
+    var attrFat = tipo === "item" ? ' data-faturamento-item="' + escapeAttr(id) + '"' : ' data-faturamento-familia="' + escapeAttr(id) + '"';
+    return '<div class="am-c am-c--vendidos" ' + attr + ' data-periodo="vendidos">' + vendidosConteudoHtml(p) + "</div>" +
+      '<div class="am-c am-c--faturamento am-faturamento" ' + attr + attrFat + ' data-periodo="faturamento">' + faturamentoPeriodoHtml(p) + "</div>" +
+      '<div class="am-c am-c--lucro" ' + attr + ' data-periodo="lucro">' + lucroConteudoHtml(p) + "</div>";
+  }
+
+  function repintarPeriodo(ids) {
+    var alvo = {};
+    (ids || []).forEach(function (id) { alvo[id] = true; });
+    document.querySelectorAll("#am-catalogo-container [data-periodo-item]").forEach(function (cel) {
+      var id = cel.getAttribute("data-periodo-item");
+      if (ids && !alvo[id]) return;
+      var p = dadosPeriodo("item", id);
+      var qual = cel.getAttribute("data-periodo");
+      cel.innerHTML = qual === "vendidos" ? vendidosConteudoHtml(p) : qual === "lucro" ? lucroConteudoHtml(p) : faturamentoPeriodoHtml(p);
+    });
+  }
+
+  function criadoEmHtml(iso) {
+    if (!iso) return faltaHtml("Data ainda não lida: a próxima sincronização traz");
+    return '<span class="am-num am-data">' + svgIcone(IC.calendario, 15) + escapeHtml(dataCurta(iso)) + "</span>";
+  }
+
+  function acoesHtml(a) {
+    return '<div class="am-menu-linha">' +
+      '<button type="button" class="am-icone-botao am-menu-linha__botao" data-controle data-menu-linha="' + escapeAttr(a.item_id) + '" ' +
+        'aria-haspopup="menu" aria-expanded="false" aria-label="' + escapeAttr("Ações do anúncio " + (a.titulo || a.item_id)) + '">' +
+        '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></svg>' +
+      "</button></div>";
+  }
+
+  function caixaSelecaoHtml(attr, valor, rotulo, marcada, parcial) {
+    return '<label class="am-sel" data-controle><input type="checkbox" ' + attr + '="' + escapeAttr(valor) + '"' +
+      (marcada ? " checked" : "") + (parcial ? ' data-parcial="1"' : "") + ' aria-label="' + escapeAttr(rotulo) + '" /></label>';
+  }
+
+  function fotoHtml(src) {
+    return src
+      ? '<img class="am-foto" src="' + escapeAttr(src) + '" alt="" loading="lazy" width="32" height="32" />'
+      : '<span class="am-foto am-foto--vazia" aria-hidden="true"></span>';
+  }
+
+  function expandirHtml(aberta, rotulo, extra) {
+    return '<button type="button" class="am-expandir" data-controle ' + (extra || "") + ' aria-expanded="' + (aberta ? "true" : "false") + '" aria-label="' + escapeAttr(rotulo) + '">' +
+      svgIcone(IC.chevron, 14) + "</button>";
+  }
+
+  // Preço no molde do Lucratto: o valor e, em promoção, a etiqueta com o
+  // preço cheio e o desconto na dica. A célula continua com os data-* que
+  // pintarPerformanceEmCelulas usa para trocar pelo preço ao vivo.
+  function precoLucrattoHtml(atual, cheio) {
+    if (atual == null) return faltaHtml();
+    return '<span class="am-num">' + reais(atual) + "</span>" + (cheio ? etiquetaPromocaoHtml(textoPromocao(cheio, atual)) : "");
+  }
+
+  function precoFamiliaHtml(f) {
+    var familia = AM.state.familyCache[f.family_id];
+    var itens = [];
+    if (familia) (familia.user_products || []).forEach(function (up) { itens = itens.concat(up.itens || []); });
+    var pares = itens.map(function (i) { return precoAtualECheioDoItem(i); }).filter(function (p) { return p.atual != null; });
+    if (!pares.length) {
+      var ext = extremosPrecoGrupo(f);
+      if (!ext) return faltaHtml();
+      pares = ext.min === ext.max ? [ext.min] : [ext.min, ext.max];
+    }
+    var precos = pares.map(function (p) { return p.atual; });
+    var min = Math.min.apply(null, precos);
+    var max = Math.max.apply(null, precos);
+    var emPromo = pares.filter(function (p) { return p.cheio; });
+    var promo = emPromo.length
+      ? etiquetaPromocaoHtml(emPromo.length === 1 && pares.length === 1 ? textoPromocao(emPromo[0].cheio, emPromo[0].atual)
+        : plural(emPromo.length, "anúncio", "anúncios") + " do grupo em promoção")
+      : "";
+    if (min === max) return '<span class="am-num">' + reais(min) + "</span>" + promo;
+    var media = precos.reduce(function (t, p) { return t + p; }, 0) / precos.length;
+    var faixa = "De " + reais(min) + " a " + reais(max) + (itens.length ? " · média de " + plural(itens.length, "anúncio", "anúncios") : "");
+    return '<span class="am-num am-preco__media" tabindex="0" data-dica="' + escapeAttr(faixa) + '" aria-label="' +
+      escapeAttr("Preço médio " + reais(media) + ". " + faixa) + '">≈ ' + reais(media) + "</span>" + promo;
+  }
+
+  // ---------- Linhas ----------
+  function filhosDaFamilia(familyId) {
+    var familia = AM.state.familyCache[familyId];
+    var itens = [];
+    if (familia) (familia.user_products || []).forEach(function (up) { itens = itens.concat(up.itens || []); });
+    return itens;
+  }
+
+  // Uma linha da tabela. `nivel`: "item" (anúncio avulso), "grupo" (família) ou
+  // "filho" (anúncio dentro da família aberta).
+  function celulasHtml(nivel, x, extras) {
+    var ex = extras || {};
+    var grupo = nivel === "grupo";
+    var a = grupo ? null : x;
+    var f = grupo ? x : null;
+    var html = "";
+    colunasDaLista().forEach(function (col) {
+      switch (col) {
+        case "sel": {
+          var cel;
+          if (grupo) {
+            var filhos = filhosDaFamilia(f.family_id).map(function (i) { return i.item_id; });
+            var n = filhos.filter(function (id) { return AM.selecao[id]; }).length;
+            cel = caixaSelecaoHtml("data-sel-familia", f.family_id, "Selecionar os anúncios de " + (f.family_name || "família"),
+              filhos.length > 0 && n === filhos.length, n > 0 && n < filhos.length);
+          } else {
+            cel = caixaSelecaoHtml("data-sel-item", a.item_id, "Selecionar " + (a.titulo || a.item_id), !!AM.selecao[a.item_id], false);
+          }
+          html += '<div class="am-c am-c--sel">' + cel + "</div>";
+          break;
+        }
+        case "anuncio": {
+          if (grupo) {
+            var nomeF = f.family_name || "(família sem nome)";
+            html += '<div class="am-c am-c--anuncio"><div class="am-anuncio">' +
+              expandirHtml(false, "Ver os anúncios de " + nomeF, "data-expandir-familia") +
+              fotoHtml(f.cover && f.cover.thumbnail) +
+              '<div class="am-anuncio__texto"><h3 class="am-row__titulo am-anuncio__titulo" title="' + escapeAttr(nomeF) + '">' + escapeHtml(nomeF) + "</h3>" +
+              "<small>" + escapeHtml(plural(f.total_itens || 0, "anúncio", "anúncios")) + " · família " + escapeHtml(idCurto(f.family_id)) + "</small></div>" +
+              "</div></div>";
+          } else {
+            var tipoL = condicaoComercial(a);
+            var sku = a.sku ? skuCurto(a.sku) : "";
+            var meta = escapeHtml(tipoL) + (tipoL && sku ? " · " : "") +
+              (sku ? '<span title="' + escapeAttr(sku === a.sku ? "" : "SKU " + a.sku) + '">SKU ' + escapeHtml(sku) + "</span>" : "") +
+              (a.is_full ? '<img class="am-selo-full" src="assets/marketplaces/full.png" alt="Full" title="Mercado Envios Full" />' : "") +
+              (a.revisado ? '<span class="am-revisado">Revisado</span>' : "");
+            html += '<div class="am-c am-c--anuncio"><div class="am-anuncio">' + (ex.toggleLegado || "") +
+              fotoHtml(a.thumbnail) +
+              '<div class="am-anuncio__texto"><h3 class="am-row__titulo am-anuncio__titulo" title="' + escapeAttr(a.titulo || "") + '">' +
+                escapeHtml(a.titulo || "(sem título)") + "</h3>" +
+              "<small>" + meta + "</small></div></div></div>";
+          }
+          break;
+        }
+        case "id":
+          html += '<div class="am-c am-c--id">' + (grupo
+            ? '<span class="am-id"><span class="am-num am-id__valor" title="' + escapeAttr("ID da família " + f.family_id) + '">' + escapeHtml(idCurto(f.family_id)) + "</span>" +
+              botaoCopiarHtml(f.family_id, "Copiar o ID da família " + f.family_id) + "</span>"
+            : '<span class="am-id"><span class="am-num am-id__valor" title="' + escapeAttr(a.item_id) + '">' + escapeHtml(mlbCurto(a.item_id)) + "</span>" +
+              botaoCopiarHtml(a.item_id, "Copiar ID do anúncio " + a.item_id) + "</span>") + "</div>";
+          break;
+        case "status":
+          html += '<div class="am-c am-c--status">' + (grupo ? situacaoGrupoHtml(f) : situacaoHtml(a.status)) + "</div>";
+          break;
+        case "tipo":
+          html += '<div class="am-c am-c--tipo">' + tipoHtml(grupo && (f.total_itens || 0) > 1) + "</div>";
+          break;
+        case "canal": {
+          var catalogo, total;
+          if (grupo) {
+            var filhosC = filhosDaFamilia(f.family_id);
+            total = f.total_itens || filhosC.length || 1;
+            catalogo = f.total_catalogo != null ? f.total_catalogo : filhosC.filter(ehCatalogoOficial).length;
+          } else { total = 1; catalogo = ehCatalogoOficial(a) ? 1 : 0; }
+          html += '<div class="am-c am-c--canal">' + canalHtml(catalogo, total) + "</div>";
+          break;
+        }
+        case "preco":
+          html += '<div class="am-c am-c--preco">' + (grupo ? '<span class="am-preco">' + precoFamiliaHtml(f) + "</span>" : celulaPrecoHtml(a, "am-preco")) + "</div>";
+          break;
+        case "vendidos":
+          html += celulasPeriodoHtml(grupo ? "familia" : "item", grupo ? f.family_id : a.item_id);
+          break;
+        case "faturamento":
+        case "lucro":
+          break; // vêm junto com "vendidos"
+        case "margem":
+          html += '<div class="am-c am-c--margem">' + (grupo ? margemFaixaFamiliaHtml(f) : margemCelulaHtml(a)) + "</div>";
+          break;
+        case "estoque":
+          html += '<div class="am-c am-c--estoque">' + (grupo
+            ? '<span class="am-num" title="Soma do estoque das variações">' + (f.estoque_total != null ? Number(f.estoque_total).toLocaleString("pt-BR") + " un" : "–") + "</span>"
+            : (ex.estoqueHtml || celulaEstoqueHtml(a, "am-num"))) + "</div>";
+          break;
+        case "score":
+          html += '<div class="am-c am-c--score">' + scoreGaugeHtml(grupo ? f.score_min : a.score_venforce) + "</div>";
+          break;
+        case "criado":
+          html += '<div class="am-c am-c--criado">' + criadoEmHtml(grupo ? f.criado_em : a.criado_em) + "</div>";
+          break;
+        case "acoes":
+          html += '<div class="am-c am-c--acoes ' + (nivel === "filho" ? "am-mlb__acao" : "am-row__acao") + '">' + (grupo ? "" : acoesHtml(a)) + "</div>";
+          break;
+      }
+    });
+    // Rótulo de cada célula: abaixo de 1280px a linha vira cartão e o nome do número aparece ao lado.
+    return html.replace(/<div class="am-c am-c--([a-z]+)/g, function (m, k) {
+      var c = LISTA_COLUNAS[k];
+      return c && c.rotulo ? '<div data-rotulo="' + c.rotulo + '" class="am-c am-c--' + k : m;
+    });
+  }
+
+  function cabecalhoListaHtml() {
+    var ordem = AM.ordenarPor || "";
+    var idsPagina = idsSelecionaveisDaPagina();
+    var n = idsPagina.filter(function (id) { return AM.selecao[id]; }).length;
+    var html = '<div class="am-listagem__head" role="row">';
+    colunasDaLista().forEach(function (col) {
+      var d = LISTA_COLUNAS[col];
+      var sort = "none";
+      var conteudo;
+      if (col === "sel") {
+        conteudo = '<label class="am-sel"><input type="checkbox" id="am-sel-pagina" aria-label="Selecionar os anúncios da página"' +
+          (idsPagina.length && n === idsPagina.length ? " checked" : "") + (n > 0 && n < idsPagina.length ? ' data-parcial="1"' : "") +
+          (idsPagina.length ? "" : " disabled") + " /></label>";
+      } else if (col === "acoes") {
+        conteudo = '<span class="vf-visually-hidden">Ações</span>';
+      } else if (d.ordem) {
+        var dir = ordem.indexOf(d.ordem + "_") === 0 ? (/_asc$/.test(ordem) ? "asc" : "desc") : "";
+        sort = dir === "asc" ? "ascending" : dir === "desc" ? "descending" : "none";
+        conteudo = '<button type="button" class="am-ordenar" data-ordenar="' + d.ordem + '" title="' + escapeAttr("Ordenar por " + d.rotulo.toLowerCase()) + '">' +
+          "<span>" + d.rotulo + "</span>" + (dir ? '<span aria-hidden="true">' + (dir === "asc" ? "↑" : "↓") + "</span>" : "") + "</button>";
+      } else {
+        conteudo = "<span>" + d.rotulo + "</span>";
+      }
+      html += '<div class="am-c am-c--' + col + '" role="columnheader" aria-sort="' + sort + '">' + conteudo + "</div>";
+    });
+    return html + "</div>";
+  }
+
+  // Primeiro clique: maior primeiro (data: mais nova); depois alterna.
+  function ordenarPelaColuna(base) {
+    var atual = AM.ordenarPor || "";
+    var dirAtual = atual.indexOf(base + "_") === 0 ? (/_asc$/.test(atual) ? "asc" : "desc") : "";
+    AM.ordenarPor = base + "_" + (dirAtual === "desc" ? "asc" : "desc");
+    irParaPaginaComCustos(1, function (p) {
+      AM.paginacao.page = p;
+      carregarAnuncios();
+    });
+  }
+
+  // ---------- Seleção (revisão e promoção em lote) ----------
+  AM.selecao = {};
+
+  function idsSelecionaveisDaPagina() {
+    var ids = [];
+    (AM.anuncios || []).forEach(function (l) {
+      if (l.tipo === "familia") filhosDaFamilia(l.family_id).forEach(function (i) { ids.push(i.item_id); });
+      else ids.push(l.item_id);
+    });
+    return ids;
+  }
+
+  function idsSelecionados() {
+    return Object.keys(AM.selecao).filter(function (id) { return AM.selecao[id]; });
+  }
+
+  function selecionar(ids, marcar) {
+    ids.forEach(function (id) { if (marcar) AM.selecao[id] = true; else delete AM.selecao[id]; });
+    sincronizarCaixasSelecao();
+    renderSelecao();
+  }
+
+  function sincronizarCaixasSelecao() {
+    var box = el("am-catalogo-container");
+    if (!box) return;
+    box.querySelectorAll("input[data-sel-item]").forEach(function (c) { c.checked = !!AM.selecao[c.getAttribute("data-sel-item")]; });
+    box.querySelectorAll("input[data-sel-familia]").forEach(function (c) {
+      var filhos = filhosDaFamilia(c.getAttribute("data-sel-familia")).map(function (i) { return i.item_id; });
+      var n = filhos.filter(function (id) { return AM.selecao[id]; }).length;
+      c.checked = filhos.length > 0 && n === filhos.length;
+      c.indeterminate = n > 0 && n < filhos.length;
+    });
+    var pagina = el("am-sel-pagina");
+    if (pagina) {
+      var ids = idsSelecionaveisDaPagina();
+      var n = ids.filter(function (id) { return AM.selecao[id]; }).length;
+      pagina.disabled = !ids.length;
+      pagina.checked = ids.length > 0 && n === ids.length;
+      pagina.indeterminate = n > 0 && n < ids.length;
+    }
+    box.querySelectorAll("[data-sel-item]").forEach(function (c) {
+      var linha = c.closest("[data-item]");
+      if (linha) linha.classList.toggle("is-selecionada", c.checked);
+    });
+  }
+
+  function renderSelecao() {
+    var alvo = el("am-selecao");
+    if (!alvo) return;
+    var ids = idsSelecionados();
+    var r = AM.revisaoLote || {};
+    if (!ids.length && !r.progresso && !r.resultado) { alvo.hidden = true; alvo.innerHTML = ""; return; }
+    var html = "";
+    if (ids.length) {
+      html += '<div class="am-selecao__acoes" role="group" aria-label="Ações dos anúncios selecionados"' + (r.ocupado ? ' aria-busy="true"' : "") + ">" +
+        "<span>" + escapeHtml(plural(ids.length, "selecionado", "selecionados")) + "</span>" +
+        '<button type="button" class="am-botao" data-selecao="revisar"' + (r.ocupado ? " disabled" : "") + ">Marcar como revisado</button>" +
+        '<button type="button" class="am-botao" data-selecao="desrevisar"' + (r.ocupado ? " disabled" : "") + ">Desmarcar revisão</button>" +
+        '<button type="button" class="am-botao" data-selecao="promocao"' + (r.ocupado || !contaPronta() ? " disabled" : "") + ">Enviar para promoção</button>" +
+        '<button type="button" class="am-botao" data-selecao="limpar"' + (r.ocupado ? " disabled" : "") + ">Limpar seleção</button>" +
+      "</div>";
+    }
+    if (r.progresso) html += '<div role="status">' + r.progresso.feitos + " de " + r.progresso.total + " revisões processadas</div>";
+    if (r.resultado) {
+      html += '<div role="' + (r.resultado.falhas.length ? "alert" : "status") + '"><p>' + r.resultado.sucessos + " revisões atualizadas · " +
+        r.resultado.falhas.length + " falhas.</p>" +
+        (r.resultado.falhas.length ? "<ul>" + r.resultado.falhas.map(function (f) { return "<li>" + escapeHtml(f.mlb + ": " + f.motivo) + "</li>"; }).join("") + "</ul>" : "") +
+        "</div>";
+    }
+    alvo.innerHTML = html;
+    alvo.hidden = false;
+  }
+
+  // Marca/desmarca a revisão dos selecionados, um por vez (mesma rota do modal).
+  function revisarSelecionados(revisado) {
+    var ids = idsSelecionados();
+    if (!ids.length || !AM.clienteAtual) return;
+    var r = AM.revisaoLote = { ocupado: true, progresso: { feitos: 0, total: ids.length }, resultado: null };
+    renderSelecao();
+    var falhas = [];
+    var sucessos = 0;
+    var i = 0;
+    function proximo() {
+      if (i >= ids.length) {
+        r.ocupado = false;
+        r.progresso = null;
+        r.resultado = { sucessos: sucessos, falhas: falhas };
+        if (!falhas.length) AM.selecao = {};
+        renderSelecao();
+        carregarAnuncios();
+        return;
+      }
+      var id = ids[i++];
+      api("/anuncios-meli/" + encodeURIComponent(id) + "/revisao", {
+        method: "PATCH",
+        body: { clienteSlug: AM.clienteAtual.slug, revisado: revisado },
+      }).then(function (resp) {
+        if (resp.data && resp.data.ok) sucessos++;
+        else falhas.push({ mlb: id, motivo: (resp.data && resp.data.motivo) || "não foi possível atualizar" });
+        r.progresso.feitos++;
+        renderSelecao();
+        proximo();
+      });
+    }
+    proximo();
+  }
+
+  function contaPronta() { return !!(AM.clienteAtual && AM.contaMlId); }
+
+  // ---------- Filtros (Canal, Status, Tipo, Mais filtros) ----------
+  // Somam-se aos cards do topo: os mesmos parâmetros `status`/`filtro` do
+  // backend (ver sincronizarFiltrosDosKpis).
+  AM.filtrosLista = { canal: [], status: [], tipo: [], extras: [] };
+  AM.filtrosAbertos = null;
+
+  var OPCOES_FILTRO = {
+    canal: { rotulo: "Canal", icone: IC.loja, opcoes: [{ v: "tradicional", r: "Tradicional" }, { v: "catalogo", r: "Catálogo" }] },
+    status: { rotulo: "Status", icone: IC.check, opcoes: [
+      { v: "active", r: "Ativo" }, { v: "paused", r: "Pausado" }, { v: "under_review", r: "Em revisão" }, { v: "closed", r: "Encerrado" }] },
+    tipo: { rotulo: "Tipo", icone: IC.grupo, opcoes: [{ v: "agrupado", r: "Grupo" }, { v: "sem_agrupamento", r: "Unitário" }] },
+  };
+  var MAIS_FILTROS = [
+    { v: "em_promocao", r: "Em promoção" }, { v: "sem_custo", r: "Sem custo" }, { v: "sem_sku", r: "Sem SKU" }, { v: "mercado_full", r: "Mercado Full" },
+  ];
+  var FAIXAS_SCORE = [
+    { v: "score_baixo", r: "Baixo", meta: "abaixo de 60" }, { v: "score_medio", r: "Médio", meta: "de 60 a 79" }, { v: "score_muito_bom", r: "Muito bom", meta: "80 ou mais" },
+  ];
+
+  function rotuloFiltro(v) {
+    var todos = OPCOES_FILTRO.canal.opcoes.concat(OPCOES_FILTRO.status.opcoes, OPCOES_FILTRO.tipo.opcoes, MAIS_FILTROS);
+    for (var i = 0; i < todos.length; i++) if (todos[i].v === v) return todos[i].r;
+    for (var j = 0; j < FAIXAS_SCORE.length; j++) if (FAIXAS_SCORE[j].v === v) return "Score " + FAIXAS_SCORE[j].r.toLowerCase();
+    return v;
+  }
+
+  function filtrosListaLigados() {
+    var fl = AM.filtrosLista;
+    return fl.canal.length + fl.status.length + fl.tipo.length + fl.extras.length;
+  }
+
+  function aplicarFiltrosLista() {
+    sincronizarFiltrosDosKpis();
+    AM.paginacao.page = 1;
+    atualizarIndicadorFiltros();
+    renderFiltrosLista();
+    carregarAnuncios();
+  }
+
+  function popoverFiltroHtml(chave, rotulo, icone, opcoes, valores, extraHtml) {
+    var n = valores.length;
+    return '<div class="am-pop" data-pop="' + chave + '">' +
+      '<button type="button" class="am-filtro' + (n ? " am-filtro--ligado" : "") + '" data-pop-botao aria-haspopup="true" aria-expanded="false">' +
+        svgIcone(icone, 15) + "<span>" + rotulo + '</span><small class="am-num" aria-label="' + n + (n === 1 ? " escolhido" : " escolhidos") + '">' + n + "</small>" +
+        svgIcone(IC.chevron, 14) +
+      "</button>" +
+      '<div class="am-pop__painel" role="group" aria-label="' + escapeAttr(rotulo) + '" hidden>' +
+        opcoes.map(function (o) {
+          return '<label class="am-pop__opcao"><input type="checkbox" data-filtro-grupo="' + chave + '" value="' + escapeAttr(o.v) + '"' +
+            (valores.indexOf(o.v) >= 0 ? " checked" : "") + " /> <span>" + escapeHtml(o.r) + (o.meta ? " <small>(" + escapeHtml(o.meta) + ")</small>" : "") + "</span></label>";
+        }).join("") + (extraHtml || "") +
+      "</div></div>";
+  }
+
+  function renderFiltrosLista() {
+    var fl = AM.filtrosLista;
+    var aberto = AM.filtrosAbertos != null ? AM.filtrosAbertos : filtrosListaLigados() > 0;
+    var caixa = el("am-filtros-lista");
+    if (caixa) {
+      caixa.hidden = !aberto;
+      if (aberto) {
+        var extrasScore = fl.extras.filter(function (v) { return /^score_/.test(v); });
+        var extrasOutros = fl.extras.filter(function (v) { return !/^score_/.test(v); });
+        caixa.innerHTML =
+          popoverFiltroHtml("canal", "Canal", OPCOES_FILTRO.canal.icone, OPCOES_FILTRO.canal.opcoes, fl.canal) +
+          popoverFiltroHtml("status", "Status", OPCOES_FILTRO.status.icone, OPCOES_FILTRO.status.opcoes, fl.status) +
+          popoverFiltroHtml("tipo", "Tipo", OPCOES_FILTRO.tipo.icone, OPCOES_FILTRO.tipo.opcoes, fl.tipo) +
+          popoverFiltroHtml("extras", "Mais filtros", IC.mais, MAIS_FILTROS, extrasOutros,
+            '<span class="am-pop__titulo">Score</span>' + FAIXAS_SCORE.map(function (o) {
+              return '<label class="am-pop__opcao"><input type="checkbox" data-filtro-grupo="extras" value="' + o.v + '"' +
+                (extrasScore.indexOf(o.v) >= 0 ? " checked" : "") + " /> <span>" + o.r + " <small>(" + o.meta + ")</small></span></label>";
+            }).join(""));
+      } else {
+        caixa.innerHTML = "";
+      }
+    }
+    var botao = el("am-filtros-botao");
+    if (botao) {
+      botao.setAttribute("aria-expanded", aberto ? "true" : "false");
+      botao.classList.toggle("am-filtros-botao--aberto", aberto);
+      botao.innerHTML = svgIcone(aberto ? IC.fechar : IC.engrenagem, 15) + "<span>Filtros</span>";
+    }
+    var limpar = el("am-limpar-filtros");
+    if (limpar) limpar.disabled = !(AM.filtros.q || filtrosListaLigados() || AM.kpisAtivos.length);
+    renderChipsFiltros();
+  }
+
+  function renderChipsFiltros() {
+    var alvo = el("am-filtros-chips");
+    if (!alvo) return;
+    var fl = AM.filtrosLista;
+    var chips = [];
+    ["status", "extras", "canal", "tipo"].forEach(function (g) {
+      fl[g].forEach(function (v) { chips.push({ g: g, v: v, r: rotuloFiltro(v) }); });
+    });
+    if (AM.filtros.q) chips.push({ g: "busca", v: "", r: "Busca “" + AM.filtros.q + "”" });
+    if (!chips.length) { alvo.innerHTML = ""; alvo.hidden = true; return; }
+    alvo.hidden = false;
+    alvo.innerHTML = chips.map(function (c) {
+      return '<span class="am-filtro-ativo"><span>' + escapeHtml(c.r) + '</span><button type="button" data-remover-filtro="' + c.g + '" data-valor="' +
+        escapeAttr(c.v) + '" aria-label="' + escapeAttr("Remover filtro " + c.r) + '">' + svgIcone(IC.fechar, 14) + "</button></span>";
+    }).join("") + '<button type="button" class="am-link" data-limpar-filtros>Limpar filtros</button>';
+  }
+
+  function limparFiltrosLista() {
+    AM.filtrosLista = { canal: [], status: [], tipo: [], extras: [] };
+    AM.kpisAtivos = [];
+    AM.filtros.q = "";
+    var busca = el("am-busca");
+    if (busca) busca.value = "";
+    renderResumo();
+    aplicarFiltrosLista();
+  }
+
+  function renderColunasPop() {
+    var painel = el("am-colunas-painel");
+    if (!painel) return;
+    painel.innerHTML = LISTA_OPCIONAIS.map(function (o) {
+      return '<label class="am-pop__opcao"><input type="checkbox" data-coluna-opcional="' + o.id + '"' + (colunaLigada(o.id) ? " checked" : "") +
+        " /> <span>" + escapeHtml(o.rotulo) + "</span></label>";
+    }).join("");
+  }
+
+  function fecharPopovers(exceto) {
+    document.querySelectorAll(".vf-page-anuncios-meli .am-pop").forEach(function (p) {
+      if (p === exceto) return;
+      var painel = p.querySelector(".am-pop__painel");
+      var botao = p.querySelector("[data-pop-botao]");
+      if (painel) painel.hidden = true;
+      if (botao) botao.setAttribute("aria-expanded", "false");
+    });
+    fecharMenuLinha();
+  }
+
+  // ---------- Menu "⋯" da linha ----------
+  function fecharMenuLinha() {
+    var m = el("am-menu-linha");
+    if (m) m.parentNode.removeChild(m);
+    document.querySelectorAll('[data-menu-linha][aria-expanded="true"]').forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+  }
+
+  function anuncioDaTela(itemId) {
+    for (var i = 0; i < AM.anuncios.length; i++) if (AM.anuncios[i].item_id === itemId) return AM.anuncios[i];
+    var achado = null;
+    Object.keys(AM.state.familyCache).forEach(function (fid) {
+      filhosDaFamilia(fid).forEach(function (it) { if (it.item_id === itemId) achado = it; });
+    });
+    return achado;
+  }
+
+  function abrirMenuLinha(botao) {
+    var aberto = botao.getAttribute("aria-expanded") === "true";
+    fecharPopovers();
+    if (aberto) return;
+    var id = botao.getAttribute("data-menu-linha");
+    var a = anuncioDaTela(id) || { item_id: id };
+    var menu = document.createElement("div");
+    menu.id = "am-menu-linha";
+    menu.className = "am-menu-linha__menu";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML =
+      '<button type="button" role="menuitem" data-menu-acao="detalhe">' + svgIcone(IC.lupa, 15) + "Ver detalhes do anúncio</button>" +
+      '<button type="button" role="menuitem" data-menu-acao="copiar">' + svgIcone(IC.copiar, 15) + "Copiar ID do anúncio</button>" +
+      (a.permalink ? '<button type="button" role="menuitem" data-menu-acao="ml">' + svgIcone(IC.externo, 15) + "Abrir anúncio no Mercado Livre</button>" : "");
+    document.body.appendChild(menu);
+    var r = botao.getBoundingClientRect();
+    menu.style.top = (r.bottom + window.scrollY + 4) + "px";
+    menu.style.left = Math.max(8, r.right + window.scrollX - menu.offsetWidth) + "px";
+    botao.setAttribute("aria-expanded", "true");
+    menu.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-menu-acao]");
+      if (!b) return;
+      var acao = b.getAttribute("data-menu-acao");
+      fecharMenuLinha();
+      if (acao === "detalhe") abrirDetalhe(id, botao.closest("[data-item]") || botao);
+      if (acao === "copiar") copiarTexto(id, "ID do anúncio copiado.");
+      if (acao === "ml" && a.permalink) window.open(a.permalink, "_blank", "noopener,noreferrer");
+    });
+    var primeiro = menu.querySelector("button");
+    if (primeiro) primeiro.focus();
+  }
+
+  // ---------- Dica escura (preço em promoção, faixa do grupo) ----------
+  function mostrarDica(alvo) {
+    esconderDica();
+    var texto = alvo.getAttribute("data-dica");
+    if (!texto) return;
+    var d = document.createElement("div");
+    d.id = "am-dica";
+    d.className = "am-dica-escura";
+    d.setAttribute("role", "tooltip");
+    d.textContent = texto;
+    document.body.appendChild(d);
+    var r = alvo.getBoundingClientRect();
+    d.style.top = (r.bottom + window.scrollY + 6) + "px";
+    d.style.left = Math.max(8, r.left + window.scrollX + r.width / 2 - d.offsetWidth / 2) + "px";
+  }
+  function esconderDica() {
+    var d = el("am-dica");
+    if (d) d.parentNode.removeChild(d);
+  }
+
+  // ---------- Exportar CSV (todas as páginas com os filtros de agora) ----------
+  function csvCampo(v) {
+    var s = v == null ? "" : String(v);
+    return /[";\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+  function numeroCsv(v) { return v == null ? "" : String(Math.round(Number(v) * 100) / 100).replace(".", ","); }
+
+  function exportarCsv(botao) {
+    if (!AM.clienteAtual) return;
+    botao.disabled = true;
+    var rotulo = botao.innerHTML;
+    botao.innerHTML = svgIcone(IC.baixar, 15) + "Exportando…";
+    var linhas = [];
+    function qsPagina(p) {
+      var qs = "clienteSlug=" + encodeURIComponent(AM.clienteAtual.slug) + "&page=" + p + "&limit=100";
+      if (AM.filtros.q) qs += "&q=" + encodeURIComponent(AM.filtros.q);
+      if (AM.filtros.status) qs += "&status=" + encodeURIComponent(AM.filtros.status);
+      if (AM.filtros.filtro) qs += "&filtro=" + encodeURIComponent(AM.filtros.filtro);
+      if (AM.contaMlId) qs += "&clienteContaId=" + encodeURIComponent(AM.contaMlId);
+      if (AM.ordenarPor) qs += "&ordenarPor=" + encodeURIComponent(AM.ordenarPor);
+      return qs;
+    }
+    function fim(ok) {
+      botao.disabled = false;
+      botao.innerHTML = rotulo;
+      if (!ok) { toast("Não conseguimos exportar agora. Tente de novo.", "is-danger"); return; }
+      var cab = ["Tipo", "ID", "Título", "SKU", "Status", "Canal", "Preço", "Vendidos", "Faturamento", "Lucro", "Margem atual (%)", "Estoque", "Score", "Criado em"];
+      var corpo = linhas.map(function (l) {
+        var familia = l.tipo === "familia";
+        var id = familia ? l.family_id : l.item_id;
+        var p = dadosPeriodo(familia ? "familia" : "item", id);
+        return [
+          familia ? "Grupo" : "Unitário", id, familia ? l.family_name : l.titulo, familia ? "" : (l.sku || ""),
+          familia ? "" : statusInfo(l.status).label, familia ? "" : (ehCatalogoOficial(l) ? "Catálogo" : "Tradicional"),
+          numeroCsv(familia ? l.preco_min : l.preco),
+          p.unidades == null ? "" : p.unidades, numeroCsv(p.valor), numeroCsv(p.lucro),
+          numeroCsv(familia ? l.margemProjetadaMinPercent : l.margemProjetadaPercent),
+          familia ? (l.estoque_total == null ? "" : l.estoque_total) : (l.estoque == null ? "" : l.estoque),
+          familia ? (l.score_min == null ? "" : l.score_min) : (l.score_venforce == null ? "" : l.score_venforce),
+          (familia ? l.criado_em : l.criado_em) ? dataCurta(familia ? l.criado_em : l.criado_em) : "",
+        ].map(csvCampo).join(";");
+      });
+      var blob = new Blob(["﻿" + [cab.join(";")].concat(corpo).join("\r\n")], { type: "text/csv;charset=utf-8" });
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = "anuncios-" + (AM.clienteAtual.slug || "cliente") + ".csv";
+      document.body.appendChild(link);
+      link.click();
+      setTimeout(function () { URL.revokeObjectURL(link.href); link.parentNode.removeChild(link); }, 0);
+      toast(plural(linhas.length, "linha exportada", "linhas exportadas") + ".");
+    }
+    function pagina(p) {
+      api("/anuncios-meli/familias?" + qsPagina(p)).then(function (r) {
+        if (!r.data || !r.data.ok) { fim(false); return; }
+        linhas = linhas.concat(r.data.anuncios || []);
+        var pag = r.data.paginacao || {};
+        if (p < (pag.totalPaginas || 1) && p < 50) pagina(p + 1);
+        else fim(true);
+      });
+    }
+    pagina(1);
+  }
+
+  // ---------- Rodapé ----------
+  function rodapeListaHtml(pag) {
+    var p = pag || { page: 1, totalPaginas: 1, total: 0, limit: AM.paginacao.limit };
+    var limite = Number(p.limit) || AM.paginacao.limit;
+    var de = p.total ? (p.page - 1) * limite + 1 : 0;
+    var ate = Math.min(p.total, p.page * limite);
+    var temGrupo = (AM.anuncios || []).some(function (l) { return l.tipo === "familia"; });
+    var paginas = "";
+    if (p.totalPaginas > 1) {
+      var nums = [];
+      for (var i = 1; i <= p.totalPaginas; i++) {
+        if (i === 1 || i === p.totalPaginas || Math.abs(i - p.page) <= 1) nums.push(i);
+        else if (nums[nums.length - 1] !== "…") nums.push("…");
+      }
+      paginas = '<nav class="am-paginas" aria-label="Páginas de anúncios">' +
+        '<button type="button" class="am-pagina am-pagina--seta" id="am-pag-prev"' + (p.page <= 1 ? " disabled" : "") + ' aria-label="Anterior">' +
+          '<span class="am-pagina__voltar" aria-hidden="true">' + svgIcone(IC.chevron, 14) + "</span>Anterior</button>" +
+        nums.map(function (n) {
+          return n === "…" ? '<span class="am-pagina am-pagina--reticencias">…</span>'
+            : '<button type="button" class="am-pagina' + (n === p.page ? " is-atual" : "") + '" data-pagina="' + n + '"' + (n === p.page ? ' aria-current="page"' : "") + ">" + n + "</button>";
+        }).join("") +
+        '<button type="button" class="am-pagina am-pagina--seta" id="am-pag-next"' + (p.page >= p.totalPaginas ? " disabled" : "") + ' aria-label="Próxima">Próxima' +
+          svgIcone(IC.chevron, 14) + "</button>" +
+      "</nav>";
+    }
+    return '<footer class="am-lista-rodape vf-pagination am-paginacao">' +
+      '<span class="vf-pagination__info">Mostrando ' + de + "–" + ate + " de " + plural(p.total, "anúncio", "anúncios") +
+        (temGrupo ? " · cada grupo conta como um" : "") + "</span>" +
+      '<div class="am-lista-rodape__paginas">' +
+        '<label class="am-por-pagina"><span>Resultados por página</span><select id="am-por-pagina" aria-label="Resultados por página">' +
+          POR_PAGINA.map(function (n) { return '<option value="' + n + '"' + (n === limite ? " selected" : "") + ">" + n + "</option>"; }).join("") +
+        "</select></label>" + paginas +
+      "</div></footer>";
+  }
+
+  function bindRodapeLista(box) {
+    function ir(p) {
+      irParaPaginaComCustos(p, function (pp) { AM.paginacao.page = pp; carregarAnuncios(); });
+    }
+    var prev = el("am-pag-prev");
+    var next = el("am-pag-next");
+    if (prev) prev.addEventListener("click", function () { ir(AM.paginacao.page - 1); });
+    if (next) next.addEventListener("click", function () { ir(AM.paginacao.page + 1); });
+    box.querySelectorAll("[data-pagina]").forEach(function (b) {
+      b.addEventListener("click", function () { ir(Number(b.getAttribute("data-pagina"))); });
+    });
+    var por = el("am-por-pagina");
+    if (por) por.addEventListener("change", function () {
+      var n = Number(por.value);
+      irParaPaginaComCustos(1, function () {
+        AM.paginacao.limit = n;
+        AM.paginacao.page = 1;
+        try { localStorage.setItem("venforce.anuncios.porPagina", String(n)); } catch (e) { /* sem armazenamento */ }
+        carregarAnuncios();
+      });
+    });
+  }
+
+  (function () {
+    try {
+      var n = Number(localStorage.getItem("venforce.anuncios.porPagina"));
+      if (POR_PAGINA.indexOf(n) >= 0) AM.paginacao.limit = n;
+    } catch (e) { /* sem armazenamento */ }
+  })();
+
+  // ---------- Eventos fixos do card da lista ----------
+  function bindListaLucratto() {
+    var card = document.querySelector(".am-tabela-card");
+    if (!card) return;
+    renderColunasPop();
+    renderFiltrosLista();
+
+    card.addEventListener("click", function (e) {
+      var popBotao = e.target.closest("[data-pop-botao]");
+      if (popBotao) {
+        var pop = popBotao.closest(".am-pop");
+        var painel = pop.querySelector(".am-pop__painel");
+        var abrir = painel.hidden;
+        fecharPopovers(pop);
+        painel.hidden = !abrir;
+        popBotao.setAttribute("aria-expanded", abrir ? "true" : "false");
+        return;
+      }
+      if (e.target.closest("#am-filtros-botao")) {
+        var aberto = AM.filtrosAbertos != null ? AM.filtrosAbertos : filtrosListaLigados() > 0;
+        AM.filtrosAbertos = !aberto;
+        renderFiltrosLista();
+        return;
+      }
+      if (e.target.closest("#am-limpar-filtros") || e.target.closest("[data-limpar-filtros]")) { limparFiltrosLista(); return; }
+      var rem = e.target.closest("[data-remover-filtro]");
+      if (rem) {
+        var g = rem.getAttribute("data-remover-filtro");
+        var v = rem.getAttribute("data-valor");
+        if (g === "busca") {
+          AM.filtros.q = "";
+          var busca = el("am-busca");
+          if (busca) busca.value = "";
+        } else {
+          AM.filtrosLista[g] = AM.filtrosLista[g].filter(function (x) { return x !== v; });
+        }
+        aplicarFiltrosLista();
+        return;
+      }
+      if (e.target.closest("#am-exportar-csv")) { exportarCsv(e.target.closest("#am-exportar-csv")); return; }
+      if (e.target.closest("#am-expandir-todos")) { alternarTodosGrupos(); return; }
+      var sel = e.target.closest("[data-selecao]");
+      if (sel) {
+        var acao = sel.getAttribute("data-selecao");
+        if (acao === "revisar") revisarSelecionados(true);
+        if (acao === "desrevisar") revisarSelecionados(false);
+        if (acao === "limpar") { AM.selecao = {}; AM.revisaoLote = null; sincronizarCaixasSelecao(); renderSelecao(); }
+        if (acao === "promocao") abrirEnvioPromocao(idsSelecionados());
+        return;
+      }
+      if (e.target.closest("#am-envio-promo")) { abrirEnvioPromocao(null); return; }
+      if (e.target.closest("#am-seo-lote")) { abrirSeoLote(); return; }
+    });
+
+    card.addEventListener("change", function (e) {
+      var t = e.target;
+      if (t.hasAttribute("data-filtro-grupo")) {
+        var g = t.getAttribute("data-filtro-grupo");
+        var lista = AM.filtrosLista[g].filter(function (x) { return x !== t.value; });
+        if (t.checked) lista.push(t.value);
+        AM.filtrosLista[g] = lista;
+        var pop = t.closest(".am-pop");
+        aplicarFiltrosLista();
+        // Mantém o painel aberto depois de repintar, como o popover do Lucratto.
+        var novo = pop && document.querySelector('.am-pop[data-pop="' + pop.getAttribute("data-pop") + '"]');
+        if (novo) {
+          novo.querySelector(".am-pop__painel").hidden = false;
+          novo.querySelector("[data-pop-botao]").setAttribute("aria-expanded", "true");
+        }
+        return;
+      }
+      if (t.hasAttribute("data-coluna-opcional")) { mudarColuna(t.getAttribute("data-coluna-opcional"), t.checked); return; }
+    });
+
+    document.addEventListener("click", function (e) {
+      if (!e.target.closest(".am-pop") && !e.target.closest("#am-menu-linha") && !e.target.closest("[data-menu-linha]")) fecharPopovers();
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") { fecharPopovers(); esconderDica(); }
+    });
+
+    // Controles dentro das linhas (caixa de seleção, copiar, menu, expandir,
+    // ordenar). As linhas ignoram cliques em [data-controle] — quem age é aqui.
+    var lista = el("am-catalogo-container");
+    lista.addEventListener("click", function (e) {
+      var ord = e.target.closest("[data-ordenar]");
+      if (ord) { ordenarPelaColuna(ord.getAttribute("data-ordenar")); return; }
+      var copiar = e.target.closest("[data-copiar]");
+      if (copiar) { copiarTexto(copiar.getAttribute("data-copiar"), "ID copiado."); return; }
+      var menu = e.target.closest("[data-menu-linha]");
+      if (menu) { abrirMenuLinha(menu); return; }
+      var exp = e.target.closest("[data-expandir-familia]");
+      if (exp) { var linha = exp.closest(".am-row--grupo"); if (linha) alternarGrupo(linha); }
+    });
+    lista.addEventListener("change", function (e) {
+      var t = e.target;
+      if (t.id === "am-sel-pagina") { selecionar(idsSelecionaveisDaPagina(), t.checked); return; }
+      if (t.hasAttribute("data-sel-item")) { selecionar([t.getAttribute("data-sel-item")], t.checked); return; }
+      if (t.hasAttribute("data-sel-familia")) {
+        var fid = t.getAttribute("data-sel-familia");
+        var marcar = t.checked;
+        garantirFamiliaDetalhe(fid).then(function () {
+          selecionar(filhosDaFamilia(fid).map(function (i) { return i.item_id; }), marcar);
+        });
+      }
+    });
+    ["mouseover", "focusin"].forEach(function (ev) {
+      document.addEventListener(ev, function (e) {
+        var alvo = e.target.closest && e.target.closest(".vf-page-anuncios-meli [data-dica]");
+        if (alvo) mostrarDica(alvo);
+      });
+    });
+    ["mouseout", "focusout"].forEach(function (ev) {
+      document.addEventListener(ev, function (e) {
+        if (e.target.closest && e.target.closest("[data-dica]")) esconderDica();
+      });
+    });
+  }
+
+  // Assistentes em lote (arquivos próprios). Sem o módulo carregado, cai no
+  // que já existia: a transferência de promoção.
+  function contextoLote(mlbs) {
+    return {
+      api: api,
+      clienteSlug: AM.clienteAtual && AM.clienteAtual.slug,
+      contaMlId: AM.contaMlId,
+      mlbs: mlbs && mlbs.length ? mlbs.slice() : null,
+      anuncios: idsSelecionaveisDaPagina().map(anuncioDaTela).filter(Boolean),
+      toast: toast,
+      aoTerminar: function () { carregarAnuncios(); },
+      abrirTransferencia: abrirTransf,
+    };
+  }
+  function abrirEnvioPromocao(mlbs) {
+    if (!contaPronta()) { toast("Escolha um cliente e uma conta para enviar para promoção.", "is-warning"); return; }
+    if (window.AMEnvioPromocao && window.AMEnvioPromocao.abrir) window.AMEnvioPromocao.abrir(contextoLote(mlbs));
+    else abrirTransf();
+  }
+  function abrirSeoLote() {
+    if (!contaPronta()) { toast("Escolha um cliente e uma conta para gerar SEO.", "is-warning"); return; }
+    if (window.AMSeoLote && window.AMSeoLote.abrir) window.AMSeoLote.abrir(contextoLote(idsSelecionados()));
+    else toast("SEO em lote ainda não está disponível.", "is-warning");
+  }
+
+  // Botões da faixa de ferramentas que dependem de cliente + conta.
+  function atualizarFerramentasLista() {
+    var pronta = contaPronta();
+    ["am-envio-promo", "am-seo-lote"].forEach(function (id) {
+      var b = el(id);
+      if (!b) return;
+      b.disabled = !pronta || CUSTOS.modo;
+      b.title = !pronta ? "Escolha um cliente e uma conta" : CUSTOS.modo ? "Saia da edição de custos primeiro" : "";
+    });
+    var csv = el("am-exportar-csv");
+    if (csv) csv.disabled = !AM.clienteAtual;
   }
 
   function renderCatalogo() {
@@ -891,78 +1933,41 @@
     var contagem = el("am-catalogo-contagem");
     if (contagem) {
       var total = (AM.paginacao && AM.paginacao.total) || AM.anuncios.length;
-      contagem.textContent = String(total);
-      contagem.hidden = !AM.anuncios.length;
+      contagem.textContent = Number(total || 0).toLocaleString("pt-BR");
+      contagem.setAttribute("aria-label", plural(total || 0, "anúncio", "anúncios"));
+      contagem.hidden = false;
     }
+    renderChipsFiltros();
+    atualizarFerramentasLista();
     if (!AM.anuncios.length) {
       var temFiltro = AM.filtros.q || AM.filtros.status || AM.filtros.filtro;
       box.innerHTML = estadoHtml("empty",
-        temFiltro ? "Nenhum anúncio para esse filtro" : "Nenhum anúncio sincronizado",
-        temFiltro ? "Ajuste a busca ou os filtros acima."
-          : 'Use o botão "Sincronização completa" para trazer os anúncios deste cliente.');
+        temFiltro ? "Nenhum anúncio com esses filtros." : "Nenhum anúncio sincronizado ainda.",
+        temFiltro ? (AM.filtros.q ? "Tente buscar pelo MLB ou pelo SKU." : "Tire algum filtro para ver mais anúncios.")
+          : 'Use o botão "Sincronização completa" acima para trazer os anúncios do Mercado Livre.');
+      renderSelecao();
       return;
     }
 
-    // Os rótulos são decorativos (aria-hidden); o botão "Expandir todos" no
-    // cabeçalho, não — por isso o aria-hidden fica em cada rótulo.
-    var temGrupo = AM.anuncios.some(function (l) { return l.tipo === "familia"; });
-    var html = '<div class="am-listagem" aria-label="Lista de anúncios">' +
-      '<div class="am-listagem__head">' +
-        '<span aria-hidden="true"></span>' +
-        '<span class="am-listagem__head-anuncio"><b class="am-listagem__head-rotulo" aria-hidden="true">Anúncio</b>' +
-          (temGrupo ? '<button type="button" class="am-expandir-todos" id="am-expandir-todos" aria-pressed="false">Expandir todos</button>' : "") +
-        "</span>" +
-        // Vendidos, Faturamento e Métricas olham para PERÍODOS diferentes
-        // (desde a criação, a janela do Motor, 7 dias) — sem dizer isso,
-        // "1 vendido" ao lado de "—" de faturamento e "0" vendas em 7d
-        // parecia contradição. O período vai embaixo de cada rótulo; o do
-        // faturamento vem da própria resposta (registrarPeriodoFaturamento).
-        [
-          "Status", "Preço", "Estoque",
-          { r: "Vendidos", p: "total", t: "Total vendido desde a criação do anúncio (Mercado Livre)" },
-          { r: "Faturamento", id: "am-head-fat-periodo",
-            p: AM.state.faturamentoPeriodoDias ? "últ. " + AM.state.faturamentoPeriodoDias + " dias" : "no período",
-            t: "Participação no faturamento e valor faturado na janela de vendas do Motor de Margem" },
-          { r: "Métricas", p: "últ. 7 dias", t: "Visualizações e vendas dos últimos 7 dias" },
-          // "Score" (não "Score VenForce"): a coluna é estreita, de barra +
-          // número; o nome completo fica no title do rótulo.
-          "Margem", { r: "Score", t: "Score VenForce" }, "",
-        ].map(function (c) {
-          if (typeof c === "string") return '<span aria-hidden="true">' + c + "</span>";
-          if (!c.p) return '<span aria-hidden="true" title="' + escapeAttr(c.t) + '">' + c.r + "</span>";
-          // Continua UM span por coluna (os testes de alinhamento leem
-          // ".am-listagem__head > span" por posição): rótulo em <b>, período
-          // em <small>, os dois dentro do mesmo span.
-          return '<span class="am-listagem__head-col" aria-hidden="true" title="' + escapeAttr(c.t) + '">' +
-            '<b class="am-listagem__head-rotulo">' + c.r + "</b>" +
-            '<small class="am-listagem__head-periodo"' + (c.id ? ' id="' + c.id + '"' : "") + ">" + c.p + "</small>" +
-          "</span>";
-        }).join("") +
-      "</div>";
-    // Mesma grade, mesmas colunas, mesma densidade para os dois tipos de
-    // linha. O que muda é só o que existe embaixo: um agrupador abre, um
-    // anúncio individual não tem nada para abrir (no modelo do ML a relação
-    // ali é 1:1). Nenhuma moldura, cor ou seção separa os dois.
+    // Uma tabela, uma grade: cabeçalho, anúncio, agrupador e o anúncio dentro
+    // do agrupador aberto usam as mesmas colunas (ver colunasDaLista).
+    var html = '<div class="am-listagem am-listagem--lucratto' + (CUSTOS.modo ? " is-modo-custos" : "") + '" role="table" aria-label="Tabela de anúncios" style="' +
+      gradeDaLista(colunasDaLista()) + '">' + cabecalhoListaHtml();
     AM.anuncios.forEach(function (linha, idx) {
       html += linha.tipo === "familia" ? rowGrupoHtml(linha, idx) : rowAnuncioHtml(linha, idx);
     });
-    html += "</div>" + paginacaoHtml(AM.paginacao, "am-pag", "anúncio");
+    html += "</div>" + rodapeListaHtml(AM.paginacao);
     box.innerHTML = html;
 
     bindLinhasAnuncio(box);
     bindEstoqueEditavel(box);
-
     box.querySelectorAll(".am-row--grupo[data-familia]").forEach(function (row) {
       bindLinhaGrupo(row);
     });
     atualizarBotaoExpandir();
-
-    bindPaginacao("am-pag", AM.paginacao, function (pagina) {
-      irParaPaginaComCustos(pagina, function (p) {
-        AM.paginacao.page = p;
-        carregarAnuncios();
-      });
-    });
+    bindRodapeLista(box);
+    sincronizarCaixasSelecao();
+    renderSelecao();
 
     // Custo do produto por MLB (célula Margem) — leitura leve da Base, depois
     // do paint, nunca atrasando a lista.
@@ -970,27 +1975,33 @@
     if (CUSTOS.modo) aplicarModoNaLista();
     renderBarraCustos();
 
-    // Métricas últ. 7 dias + margem + % faturamento chegam DEPOIS que a lista
-    // já está na tela — nunca atrasam este render. A CÉLULA de margem
-    // (percentual/status) já chegou PRONTA na própria resposta da listagem
-    // (margemProjetadaPercent, ver anexarMargemProjetadaNaPagina no
-    // controller/margemCelulaHtml) — fonte única, nunca mais lida daqui.
-    // `incluirMargem` continua pedido porque `margem[itemId]` (a resposta
-    // desta chamada) TAMBÉM carrega `precoAtual`/`precoOriginal` (preço AO
-    // VIVO do Motor, ver celulaPrecoHtml) — efeito colateral do mesmo lote,
-    // não uma chamada própria só de preço. Anúncios avulsos (tipo "item")
-    // pedem as três NA MESMA chamada (faturamento reaproveita o mesmo porMlb
-    // do Motor). Agrupadores pedem metricas7d dos filhos em background (ver
-    // carregarMetricasDosGruposVisiveis); o % faturamento CONSOLIDADO da
-    // família é outra chamada, própria (ver
-    // carregarFaturamentoDasFamiliasVisiveis), porque exige `familias=` no
-    // Motor, não os filhos individuais.
+    // Preço ao vivo, margem, faturamento, lucro e Curva ABC chegam DEPOIS que
+    // a lista está na tela (nunca atrasam este render). Métricas de 7 dias
+    // saíram da lista: não são pedidas aqui. Família: o detalhe (filhos) é
+    // lido em background para o preço médio, a seleção e o canal; o período
+    // CONSOLIDADO vem de carregarFaturamentoDasFamiliasVisiveis (familias=).
     carregarPerformance(
       AM.anuncios.filter(function (l) { return l.tipo === "item"; }).map(function (l) { return l.item_id; }),
-      { incluirFaturamento: true, incluirCurvaAbc: true }
+      { incluirMetricas: false, incluirFaturamento: true, incluirCurvaAbc: true }
     );
-    carregarMetricasDosGruposVisiveis();
+    carregarDetalheDosGruposVisiveis();
     carregarFaturamentoDasFamiliasVisiveis();
+  }
+
+  // Detalhe (filhos) das famílias visíveis, em background: o preço médio, a
+  // caixinha de seleção do grupo e o canal precisam saber quem são os filhos.
+  // Mesmo cache/Promise do clique (garantirFamiliaDetalhe) — nunca duas leituras.
+  function carregarDetalheDosGruposVisiveis() {
+    AM.anuncios.forEach(function (l) {
+      if (l.tipo !== "familia") return;
+      var familyId = l.family_id;
+      garantirFamiliaDetalhe(familyId).then(function (familia) {
+        if (!familia) { AM.state.familyFetchFalhou[familyId] = true; return; }
+        carregarPrecosAoVivoDaFamilia(familyId);
+        repintarLinhaDoGrupo(familyId);
+        sincronizarCaixasSelecao();
+      });
+    });
   }
 
   // Linhas de anúncio da lista principal (tipo "item"). As linhas de MLB
@@ -1003,7 +2014,8 @@
       // próprios da linha não podem abrir o modal por cima deles.
       function ehControleProprio(e) {
         return !!(e.target.closest(".am-row__link") || e.target.closest(".am-estoque") ||
-          e.target.closest(".am-row__variacoes-toggle"));
+          e.target.closest(".am-row__variacoes-toggle") || e.target.closest("[data-controle]") ||
+          e.target.closest(".am-margem") || e.target.closest(".am-custo-sel"));
       }
       row.addEventListener("click", function (e) {
         if (ehControleProprio(e)) return; // ação externa não abre o modal
@@ -1228,45 +2240,10 @@
       : "<span>" + plural(nVar, "variação", "variações") + "</span>" +
         "<span>" + plural(nAnun, "anúncio", "anúncios") + "</span>";
 
-    return '<div class="am-row am-row--grupo" data-familia="' + escapeAttr(f.family_id) + '" ' +
-      'tabindex="0" role="button" aria-expanded="false" aria-controls="' + painelId + '" ' +
-      'aria-label="Ver as variações de ' + escapeAttr(rotulo) + '">' +
-      '<div class="am-row__thumb" aria-hidden="true">' + capa + "</div>" +
-      '<div class="am-row__main">' +
-        '<h3 class="am-row__titulo">' + escapeHtml(rotulo) + "</h3>" +
-        '<div class="am-row__ids">' +
-          contagemHtml +
-          // O identificador do AGRUPADOR (family_id), sempre visível e sem
-          // rótulo: só "#<id>". Clicar nele copia o ID (sem expandir a
-          // família). MLBU não aparece em lugar nenhum.
-          '<button type="button" class="am-row__copiar-id" data-copiar-familia="' + escapeAttr(f.family_id) + '" ' +
-            'title="Copiar ID" ' +
-            'aria-label="Copiar o ID da família ' + escapeAttr(f.family_id) + '">#' + escapeHtml(f.family_id) + '</button>' +
-        "</div>" +
-      "</div>" +
-      statusGrupoHtml(f) +
-      precoGrupoHtml(f) +
-      // A soma que dá sentido ao agrupador: estoque por User Product distinto.
-      '<span class="am-row__num" title="Soma do estoque das ' +
-        escapeAttr(plural(nVar, "variação", "variações")) + '">' +
-        (f.estoque_total != null ? f.estoque_total : "—") + "</span>" +
-      '<span class="am-row__num" title="Total vendido desde a criação do anúncio">' + (f.vendidos_total != null ? f.vendidos_total : "—") + "</span>" +
-      // % faturamento CONSOLIDADO da família — vem pronto do backend
-      // (dados.faturamento.porFamilia), mesma regra da Curva ABC acima:
-      // nunca o percentual de um filho isolado.
-      faturamentoAgregadoCelulaHtml(f.family_id) +
-      // Métricas 7d: soma dos filhos, buscada sozinha em BACKGROUND assim
-      // que a família aparece na página — não depende de expandir (ver
-      // carregarMetricasDosGruposVisiveis/metricas7dAgregadoCelulaHtml).
-      // Margem NUNCA agrega num número único (regra do usuário mantida) —
-      // mas a família mostra a FAIXA (mínimo–máximo) de Margem Projetada dos
-      // filhos, quando disponível (ver margemFaixaFamiliaHtml).
-      metricas7dAgregadoCelulaHtml(f.family_id) +
-      margemFaixaFamiliaHtml(f) +
-      scoreGaugeHtml(f.score_min) +
-      '<div class="am-row__acao">' +
-        '<span class="am-row__chevron" aria-hidden="true">' + iconeChevronSvg() + "</span>" +
-      "</div>" +
+    return '<div class="am-row am-row--grupo" role="row" data-familia="' + escapeAttr(f.family_id) + '" ' +
+      'tabindex="0" aria-expanded="false" aria-controls="' + painelId + '" ' +
+      'aria-label="Ver os anúncios de ' + escapeAttr(rotulo) + '">' +
+      celulasHtml("grupo", f) +
     "</div>" +
     '<div class="am-grupo-painel" id="' + painelId + '" hidden></div>';
   }
@@ -1327,7 +2304,10 @@
     // background, incluirMargem=false) continua sem gastar o Motor. A
     // consolidada da família (porFamilia/curvaAbc.porFamilia) não passa por
     // aqui — vem de carregarFaturamentoDasFamiliasVisiveis, sem relação com isto.
-    return carregarPerformance(ids, { incluirMargem: incluirMargem, incluirFaturamento: incluirMargem, incluirCurvaAbc: incluirMargem });
+    // A lista não mostra mais as métricas de 7 dias: sem margem/período não
+    // há o que pedir (o pré-carregamento em background não gasta chamada).
+    if (!incluirMargem) return Promise.resolve();
+    return carregarPerformance(ids, { incluirMetricas: false, incluirMargem: true, incluirFaturamento: true, incluirCurvaAbc: true });
   }
 
   // Depois do primeiro paint (nunca atrasa o render — mesmo padrão da busca
@@ -1406,16 +2386,13 @@
   // escala para a linha (copiar não pode abrir/fechar a família).
   function bindLinhaGrupo(row) {
     row.addEventListener("click", function (e) {
-      var copiar = e.target.closest(".am-row__copiar-id");
-      if (copiar) {
-        e.stopPropagation();
-        copiarTexto(copiar.getAttribute("data-copiar-familia"), "ID da família copiado.");
-        return;
-      }
+      // Caixa de seleção, copiar e o chevron são tratados pela lista
+      // (bindListaLucratto); o resto da linha abre ou recolhe o grupo.
+      if (e.target.closest("[data-controle]") || e.target.closest(".am-margem")) return;
       alternarGrupo(row);
     });
     row.addEventListener("keydown", function (e) {
-      if (e.target.closest(".am-row__copiar-id")) return; // o botão trata o próprio Enter/Espaço
+      if (e.target.closest("[data-controle]")) return; // o controle trata o próprio Enter/Espaço
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); alternarGrupo(row); }
     });
   }
@@ -1430,6 +2407,11 @@
 
     linha.setAttribute("aria-expanded", abrindo ? "true" : "false");
     linha.classList.toggle("is-aberta", abrindo);
+    var chevron = linha.querySelector("[data-expandir-familia]");
+    if (chevron) {
+      chevron.setAttribute("aria-expanded", abrindo ? "true" : "false");
+      chevron.setAttribute("aria-label", (abrindo ? "Recolher" : "Ver") + " os anúncios de " + (linha.querySelector(".am-anuncio__titulo") || {}).textContent);
+    }
     painel.hidden = !abrindo;
     atualizarBotaoExpandir();
     if (!abrindo) { renderBarraCustos(); return; }
@@ -1462,7 +2444,7 @@
     btn.hidden = !grupos.length;
     if (!grupos.length) return;
     var todasAbertas = grupos.every(function (g) { return g.getAttribute("aria-expanded") === "true"; });
-    btn.textContent = todasAbertas ? "Recolher todos" : "Expandir todos";
+    btn.innerHTML = svgIcone(todasAbertas ? IC.recolher : IC.expandir, 16) + (todasAbertas ? "Recolher os grupos" : "Abrir os grupos");
     btn.setAttribute("aria-pressed", todasAbertas ? "true" : "false");
   }
 
@@ -1645,22 +2627,25 @@
     var img = v.image_url
       ? '<img src="' + escapeHtml(v.image_url) + '" alt="" loading="lazy" />'
       : iconeImagemSvg();
-    return '<div class="am-mlb am-mlb--variacao-legado" data-variacao="' + escapeAttr(v.id) + '">' +
-      '<span class="am-mlb__thumb" aria-hidden="true">' + img + "</span>" +
-      '<span class="am-mlb__main">' +
-        '<span class="am-mlb__titulo">' + escapeHtml(rotulo) + "</span>" +
-        '<span class="am-mlb__ids"><span class="vf-mono">Variação ' + escapeHtml(String(v.id)) + "</span></span>" +
-      "</span>" +
-      '<span class="vf-status is-empty" title="O Mercado Livre não reporta status por variação — só por anúncio (MLB)">—</span>' +
-      celulaPrecoVariacaoLegadoHtml(v, itemId, moeda) +
-      celulaEstoqueVariacaoLegadoHtml(v, itemId) +
-      '<span class="am-mlb__num">' + (v.vendidos != null ? v.vendidos : "—") + "</span>" +
-      '<span class="am-faturamento am-faturamento--indisponivel" title="O faturamento é calculado só por anúncio (MLB) — não existe um percentual por variação">—</span>' +
-      '<span class="am-metricas7d am-metricas7d--indisponivel" title="Métricas últ. 7 dias são só por anúncio (MLB) — o Mercado Livre não as reporta por variação"></span>' +
-      '<span class="am-margem am-margem--indisponivel" title="Margem é só por anúncio (MLB) — o Mercado Livre não reporta custo por variação">—</span>' +
-      '<span class="am-mlb__score">—</span>' +
-      '<span class="am-mlb__acao"></span>' +
-    "</div>";
+    // Mesma grade da tabela: uma célula .am-c por coluna ligada. O que o ML só
+    // reporta por anúncio (status, período, margem, score) fica em "–".
+    var so = function (t) { return '<span class="am-falta" title="' + escapeAttr(t) + '">–</span>'; };
+    var porAnuncio = "O Mercado Livre só reporta isso por anúncio (MLB), não por variação";
+    var html = "";
+    colunasDaLista().forEach(function (k) {
+      var conteudo = "";
+      if (k === "anuncio") {
+        conteudo = '<div class="am-anuncio"><span class="am-foto am-foto--variacao" aria-hidden="true">' + img + "</span>" +
+          '<span class="am-anuncio__texto"><span class="am-anuncio__titulo">' + escapeHtml(rotulo) + "</span>" +
+          "<small>Variação " + escapeHtml(String(v.id)) + "</small></span></div>";
+      } else if (k === "preco") conteudo = celulaPrecoVariacaoLegadoHtml(v, itemId, moeda);
+      else if (k === "estoque") conteudo = celulaEstoqueVariacaoLegadoHtml(v, itemId);
+      else if (k === "vendidos") conteudo = v.vendidos != null ? '<span class="am-num">' + v.vendidos + "</span>" : so(porAnuncio);
+      else if (k === "status" || k === "faturamento" || k === "lucro" || k === "margem" || k === "score") conteudo = so(porAnuncio);
+      var c = LISTA_COLUNAS[k];
+      html += '<div' + (c && c.rotulo && k !== "anuncio" ? ' data-rotulo="' + c.rotulo + '"' : "") + ' class="am-c am-c--' + k + '">' + conteudo + "</div>";
+    });
+    return '<div class="am-mlb am-mlb--variacao-legado" role="row" data-variacao="' + escapeAttr(v.id) + '">' + html + "</div>";
   }
 
   // Condição comercial do anúncio: é o que distingue dois MLBs da MESMA
@@ -1772,12 +2757,7 @@
     var v = nomeVariacao(itens, familia && familia.family_name);
 
     var html = '<div class="am-variacao" data-user-product="' +
-      escapeAttr(up.user_product_id) + '" data-nome-origem="' + v.origem + '">' +
-      '<div class="am-variacao__head">' +
-        '<span class="am-variacao__nome">' + escapeHtml(v.nome) + "</span>" +
-        '<span class="am-variacao__id vf-mono" title="User Product — o produto físico do Mercado Livre que reúne estas condições de venda">' +
-          escapeHtml(up.user_product_id) + "</span>" +
-      "</div>";
+      escapeAttr(up.user_product_id) + '" data-nome-origem="' + v.origem + '">';
 
     itens.forEach(function (item, i) {
       html += rowMlbCompactaHtml(item, {
@@ -1846,25 +2826,10 @@
     var badgesHtml = '<span class="am-mlb__badges">' + badges + "</span>";
 
     return '<div class="am-mlb' + (op.irma ? " am-mlb--irma" : "") +
-      '" data-item="' + escapeAttr(a.item_id) + '" tabindex="0" role="button" ' +
+      '" role="row" data-item="' + escapeAttr(a.item_id) + '" tabindex="0" ' +
       'aria-label="Ver detalhes de ' +
       escapeAttr((a.titulo || a.item_id) + (cond ? " — " + cond : "")) + '">' +
-      '<span class="am-mlb__thumb" aria-hidden="true">' + img + "</span>" +
-      '<span class="am-mlb__main">' +
-        tituloHtml +
-        '<span class="am-mlb__ids"><span class="vf-mono">' + escapeHtml(a.item_id) + "</span>" +
-          condHtml + sku + "</span>" +
-        badgesHtml +
-      "</span>" +
-      '<span class="vf-status ' + st.classe + '">' + st.label + "</span>" +
-      celulaPrecoHtml(a, "am-mlb__preco") +
-      celulaEstoqueHtml(a, "am-mlb__num") +
-      '<span class="am-mlb__num" title="Total vendido desde a criação do anúncio">' + (a.vendidos != null ? a.vendidos : "—") + "</span>" +
-      faturamentoCelulaHtml(a.item_id) +
-      metricas7dCelulaHtml(a.item_id) +
-      margemCelulaHtml(a) +
-      score +
-      '<span class="am-mlb__acao">' + linkMl + "</span>" +
+      celulasHtml("filho", a) +
     "</div>";
   }
 
@@ -2450,6 +3415,8 @@
       return Promise.all(lotes).then(function () {});
     }
     var incluirMargem = !opcoes || opcoes.incluirMargem !== false;
+    // Métricas de 7 dias: só o detalhe do anúncio usa (a lista não tem mais a coluna).
+    var incluirMetricas = !opcoes || opcoes.incluirMetricas !== false;
     // Composição é OPT-IN (ao contrário de métricas/margem): só o modal de
     // detalhe pede, explicitamente, ao abrir o modal (seção "Composição da margem").
     var incluirComposicao = !!(opcoes && opcoes.incluirComposicao);
@@ -2476,7 +3443,7 @@
       if (!id || vistos[id]) return;
       vistos[id] = true;
       var cache = AM.state.performanceCache[id];
-      if ((!cache || !cache.temMetricas) && !AM.state.metricasEmVoo[id]) pendentesMetricas.push(id);
+      if (incluirMetricas && (!cache || !cache.temMetricas) && !AM.state.metricasEmVoo[id]) pendentesMetricas.push(id);
       if (incluirMargem && (!cache || !cache.temMargem) && !AM.state.margemEmVoo[id]) pendentesMargem.push(id);
       if (incluirComposicao && (!cache || !cache.temComposicao) && !AM.state.composicaoEmVoo[id]) pendentesComposicao.push(id);
       if (incluirFaturamento && !Object.prototype.hasOwnProperty.call(AM.state.faturamentoCache, id) &&
@@ -2568,12 +3535,18 @@
           var porItemValor = (dados.faturamento && dados.faturamento.porItemValor) || {};
           var porItemUnidades = (dados.faturamento && dados.faturamento.porItemUnidades) || {};
           var porItemPrecoMedio = (dados.faturamento && dados.faturamento.porItemPrecoMedio) || {};
+          var porItemLucro = (dados.faturamento && dados.faturamento.porItemLucro) || {};
+          var porItemLucroSem = (dados.faturamento && dados.faturamento.porItemLucroSemCalculo) || {};
+          var porItemMargemPer = (dados.faturamento && dados.faturamento.porItemMargemPeriodo) || {};
           registrarPeriodoFaturamento(dados.faturamento);
           pendentesFaturamento.forEach(function (id) {
             AM.state.faturamentoCache[id] = porItem[id] != null ? porItem[id] : null;
             AM.state.faturamentoValorCache[id] = porItemValor[id] != null ? porItemValor[id] : null;
             AM.state.faturamentoUnidadesCache[id] = porItemUnidades[id] != null ? porItemUnidades[id] : null;
             AM.state.faturamentoPrecoMedioCache[id] = porItemPrecoMedio[id] != null ? porItemPrecoMedio[id] : null;
+            AM.state.lucroCache[id] = porItemLucro[id] != null ? porItemLucro[id] : null;
+            AM.state.lucroSemCalculoCache[id] = !!porItemLucroSem[id];
+            AM.state.margemPeriodoCache[id] = porItemMargemPer[id] != null ? porItemMargemPer[id] : null;
           });
         }
         if (pendentesCurvaAbc.length) {
@@ -2583,6 +3556,10 @@
           });
         }
       }
+      pendentesFaturamento.forEach(function (id) {
+        if (dados && dados.ok) delete AM.state.periodoFalhou["item:" + id];
+        else AM.state.periodoFalhou["item:" + id] = true;
+      });
       // Falha da chamada inteira: nada é marcado como resolvido (permite
       // uma tentativa futura), e as células pedidas só repintam com o que
       // JÁ está no cache — nunca apagam um aspecto que outra chamada
@@ -2629,13 +3606,30 @@
       var porFamiliaValor = (dados && dados.ok && dados.faturamento && dados.faturamento.porFamiliaValor) || {};
       var porFamiliaUnidades = (dados && dados.ok && dados.faturamento && dados.faturamento.porFamiliaUnidades) || {};
       var porFamiliaPrecoMedio = (dados && dados.ok && dados.faturamento && dados.faturamento.porFamiliaPrecoMedio) || {};
+      var fatF = (dados && dados.ok && dados.faturamento) || {};
+      var porFamiliaLucro = fatF.porFamiliaLucro || {};
+      var porFamiliaLucroSem = fatF.porFamiliaLucroSemCalculo || {};
+      var porFamiliaMargemPer = fatF.porFamiliaMargemPeriodo || {};
       var porFamiliaAbc = (dados && dados.ok && dados.curvaAbc && dados.curvaAbc.porFamilia) || {};
-      if (dados && dados.ok) registrarPeriodoFaturamento(dados.faturamento);
+      if (!(dados && dados.ok)) {
+        // Falha: nada vai para o cache (uma próxima leitura tenta de novo) e a
+        // célula diz que não deu, em vez de "Sem venda".
+        pendentes.forEach(function (familyId) {
+          AM.state.periodoFalhou["familia:" + familyId] = true;
+          repintarLinhaDoGrupo(familyId);
+        });
+        return;
+      }
+      registrarPeriodoFaturamento(dados.faturamento);
       pendentes.forEach(function (familyId) {
+        delete AM.state.periodoFalhou["familia:" + familyId];
         AM.state.faturamentoPorFamiliaCache[familyId] = porFamilia[familyId] != null ? porFamilia[familyId] : null;
         AM.state.faturamentoValorPorFamiliaCache[familyId] = porFamiliaValor[familyId] != null ? porFamiliaValor[familyId] : null;
         AM.state.faturamentoUnidadesPorFamiliaCache[familyId] = porFamiliaUnidades[familyId] != null ? porFamiliaUnidades[familyId] : null;
         AM.state.faturamentoPrecoMedioPorFamiliaCache[familyId] = porFamiliaPrecoMedio[familyId] != null ? porFamiliaPrecoMedio[familyId] : null;
+        AM.state.lucroPorFamiliaCache[familyId] = porFamiliaLucro[familyId] != null ? porFamiliaLucro[familyId] : null;
+        AM.state.lucroSemCalculoPorFamiliaCache[familyId] = !!porFamiliaLucroSem[familyId];
+        AM.state.margemPeriodoPorFamiliaCache[familyId] = porFamiliaMargemPer[familyId] != null ? porFamiliaMargemPer[familyId] : null;
         AM.state.curvaAbcPorFamiliaCache[familyId] = porFamiliaAbc[familyId] || null;
         repintarLinhaDoGrupo(familyId);
       });
@@ -2660,362 +3654,6 @@
     return carregarPerformance([itemId], opcoes);
   }
 
-  // ===========================================================================
-  // Ordenação por performance (margem / % faturamento / unidades vendidas
-  // últ. 7d / Curva ABC últ. 30d) — ver auditoria "Anúncios ML — filtros de
-  // performance". Escopo desta etapa: ordena só a PÁGINA ATUAL (≤24 linhas-
-  // topo, mesmo teto de GET /anuncios-meli/performance) — nenhuma busca em
-  // outras páginas, nenhum filtro de faixa/período.
-  //
-  // Família participa como entidade AGREGADA, nunca herda o valor de 1 filho:
-  // margem/faturamento/Curva ABC vêm prontos do backend (`margemPorFamilia`/
-  // `faturamento.porFamilia`/`curvaAbc.porFamilia` — ver
-  // meliAnunciosController.performance), porque os três dependem do contexto
-  // financeiro inteiro (receita do período/Base de custos). Unidades vendidas
-  // é soma simples e fica só no cliente, a partir dos filhos já conhecidos
-  // via garantirFamiliaDetalhe (mesmo ponto único de sempre — nunca refaz a
-  // busca se a família já está em cache).
-  // ===========================================================================
-
-  // ===========================================================================
-  // Combo de ordenação (filtro + direção) — UI apenas. O <select id="am-
-  // ordenacao"> escondido continua sendo a fonte da verdade: este bloco só
-  // lê/escreve o valor dele e dispara "change", nunca decide ordenação
-  // sozinho. Cada filtro carrega sua direção PADRÃO (decisão aprovada);
-  // trocar de filtro reseta pra ela, reselecionar o filtro já ativo preserva
-  // a direção atual (ver selecionarFiltroOrdenacao).
-  // ===========================================================================
-
-  var ORDENACAO_FILTROS = [
-    { base: "", label: "Padrão", dirType: "none" },
-    { base: "margem", label: "Margem", dirType: "num", dirPadrao: "desc" },
-    { base: "faturamento", label: "% Faturamento", dirType: "num", dirPadrao: "desc" },
-    { base: "unidades", label: "Unidades vendidas 7d", dirType: "num", dirPadrao: "desc" },
-    { base: "curvaAbc", label: "Curva ABC", dirType: "abc", dirPadrao: "asc" },
-  ];
-
-  function filtroOrdenacaoPorBase(base) {
-    for (var i = 0; i < ORDENACAO_FILTROS.length; i++) {
-      if (ORDENACAO_FILTROS[i].base === base) return ORDENACAO_FILTROS[i];
-    }
-    return ORDENACAO_FILTROS[0];
-  }
-
-  // "margem_desc" -> { base: "margem", dir: "desc" }; "" -> { base: "", dir: null }.
-  function parseValorOrdenacao(value) {
-    if (!value) return { base: "", dir: null };
-    var idx = value.lastIndexOf("_");
-    return { base: value.slice(0, idx), dir: value.slice(idx + 1) };
-  }
-
-  function rotuloDirecaoOrdenacao(filtro, dir) {
-    if (filtro.dirType === "none") return "—";
-    if (filtro.dirType === "abc") return dir === "asc" ? "A → C" : "C → A";
-    return dir === "desc" ? "Maior → menor" : "Menor → maior";
-  }
-
-  function montarMenuOrdenacao() {
-    var menu = el("am-ordenacao-menu");
-    if (!menu) return;
-    menu.innerHTML = ORDENACAO_FILTROS.map(function (f) {
-      return '<button type="button" class="am-ordenacao-menu__item vf-menu__item" role="option" data-base="' +
-        f.base + '">' +
-        "<span>" + f.label + "</span>" +
-        '<svg class="am-ordenacao-menu__check" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-        '<path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>' +
-        "</button>";
-    }).join("");
-    menu.querySelectorAll("[data-base]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        selecionarFiltroOrdenacao(btn.getAttribute("data-base"));
-      });
-    });
-  }
-
-  // Repinta o combo a partir do <select> — chamado no boot, depois de
-  // qualquer mudança de valor, e no reset de carregarAnuncios (o "Padrão"
-  // forçado a cada busca/página nova precisa aparecer no combo também).
-  function sincronizarComboOrdenacao() {
-    var select = el("am-ordenacao");
-    var trigger = el("am-ordenacao-trigger");
-    if (!select || !trigger) return;
-
-    var atual = parseValorOrdenacao(select.value);
-    var filtro = filtroOrdenacaoPorBase(atual.base);
-    var dir = atual.dir || filtro.dirPadrao || "desc";
-
-    el("am-ordenacao-trigger-label").textContent = filtro.label;
-
-    var dirBtn = el("am-ordenacao-dir");
-    // Sem texto visível — vira ícone (2 setas, ver CSS). O rótulo continua
-    // existindo, só que como aria-label/title (leitor de tela + tooltip).
-    var rotulo = rotuloDirecaoOrdenacao(filtro, dir);
-    dirBtn.setAttribute("aria-label", rotulo);
-    dirBtn.title = rotulo;
-    dirBtn.disabled = filtro.dirType === "none";
-    if (filtro.dirType === "none") dirBtn.removeAttribute("data-dir");
-    else dirBtn.setAttribute("data-dir", dir);
-
-    var menu = el("am-ordenacao-menu");
-    if (menu) {
-      menu.querySelectorAll("[data-base]").forEach(function (btn) {
-        var ativo = btn.getAttribute("data-base") === filtro.base;
-        btn.classList.toggle("is-active", ativo);
-        btn.setAttribute("aria-selected", ativo ? "true" : "false");
-      });
-    }
-  }
-
-  function aplicarValorOrdenacao(novoValor) {
-    var select = el("am-ordenacao");
-    if (!select) return;
-    if (select.value === novoValor) {
-      sincronizarComboOrdenacao();
-      return;
-    }
-    select.value = novoValor;
-    sincronizarComboOrdenacao();
-    select.dispatchEvent(new Event("change"));
-  }
-
-  function selecionarFiltroOrdenacao(base) {
-    fecharMenuOrdenacao();
-    var select = el("am-ordenacao");
-    if (!select) return;
-    var atual = parseValorOrdenacao(select.value);
-    var filtro = filtroOrdenacaoPorBase(base);
-
-    if (filtro.dirType === "none") {
-      aplicarValorOrdenacao("");
-      return;
-    }
-
-    var dir = (atual.base === base && atual.dir) ? atual.dir : filtro.dirPadrao;
-    aplicarValorOrdenacao(base + "_" + dir);
-  }
-
-  function alternarDirecaoOrdenacao() {
-    var select = el("am-ordenacao");
-    if (!select) return;
-    var atual = parseValorOrdenacao(select.value);
-    var filtro = filtroOrdenacaoPorBase(atual.base);
-    if (filtro.dirType === "none") return;
-    var dirAtual = atual.dir || filtro.dirPadrao;
-    aplicarValorOrdenacao(atual.base + "_" + (dirAtual === "asc" ? "desc" : "asc"));
-  }
-
-  function alternarMenuOrdenacao() {
-    var menu = el("am-ordenacao-menu");
-    var trigger = el("am-ordenacao-trigger");
-    if (!menu || !trigger) return;
-    if (menu.hasAttribute("hidden")) {
-      menu.removeAttribute("hidden");
-      trigger.setAttribute("aria-expanded", "true");
-    } else {
-      fecharMenuOrdenacao();
-    }
-  }
-
-  function fecharMenuOrdenacao() {
-    var menu = el("am-ordenacao-menu");
-    var trigger = el("am-ordenacao-trigger");
-    if (!menu || !trigger) return;
-    menu.setAttribute("hidden", "");
-    trigger.setAttribute("aria-expanded", "false");
-  }
-
-  var CURVA_ABC_ORDEM = { A: 0, B: 1, C: 2 };
-
-  // Critérios GLOBAIS (ordenam o catálogo inteiro no backend via
-  // ordenarPor= na query de /anuncios-meli/familias — ver carregarAnuncios).
-  // Unidades vendidas 7d entrou aqui porque buscarVendas7dPorItens já busca
-  // a CONTA INTEIRA no período (globalizar não custa chamada extra — ver
-  // ORDENACOES_GLOBAIS no controller).
-  //
-  // margem_asc/margem_desc entrou aqui (era ordenação LOCAL de página, via
-  // ORDENACOES_PERFORMANCE/aplicarOrdenacaoPerformance, abaixo) — a leitura
-  // do snapshot de margem projetada (`anuncios_margem_projetada_snapshot`,
-  // fora do request) tornou viável ordenar o catálogo FILTRADO inteiro sem
-  // passar pelo Motor/enrichBatch durante a listagem (ver
-  // meliAnunciosController.listarAgrupadoOrdenadoPorMotor, branch
-  // `margemProjetada`). O VALOR exibido na célula continua vindo de
-  // /performance (live, ver carregarPerformance) — o backend só decide a
-  // ORDEM aqui, nunca escreve no cache que a célula lê (mesma separação que
-  // já existia pros outros 3 critérios: a célula sempre foi pintada por
-  // /performance, o ordenarPor= só decide a posição da linha).
-  var ORDENACOES_GLOBAIS = {
-    faturamento_asc: 1, faturamento_desc: 1,
-    curvaAbc_asc: 1, curvaAbc_desc: 1,
-    unidades_asc: 1, unidades_desc: 1,
-    margem_asc: 1, margem_desc: 1,
-  };
-
-  // Órfão: margem era o ÚLTIMO critério de ORDENACAO_FILTROS (linha ~1966)
-  // que ainda ordenava localmente — com a migração acima, todo critério não-
-  // vazio agora cai em ORDENACOES_GLOBAIS (ver o handler de "change" do
-  // <select id="am-ordenacao">), então este mapa fica vazio e
-  // aplicarOrdenacaoPerformance/valorOrdenacaoDaLinha/AM_ordemOriginalAnuncios
-  // nunca mais são chamados. Não removido nesta missão (não é o escopo pedido
-  // e mexer no fluxo de restauração de "Padrão" é risco desnecessário) — só
-  // documentado, mesmo padrão de dívida registrada usado pra rota /familias
-  // vencida (ver comentário de listarAgrupado no controller).
-  var ORDENACOES_PERFORMANCE = {};
-
-  // Soma unidadesVendidas.porItem dos filhos já conhecidos da família — null
-  // enquanto a família não tem detalhe em cache (chamador garante isso antes
-  // via garantirFamiliaDetalhe), não 0 fingido.
-  function somarUnidadesDaFamilia(familyId, unidadesPorItem) {
-    var familia = AM.state.familyCache[familyId];
-    if (!familia) return null;
-    var soma = null;
-    (familia.user_products || []).forEach(function (up) {
-      (up.itens || []).forEach(function (item) {
-        var v = unidadesPorItem[item.item_id];
-        if (v != null) soma = (soma || 0) + v;
-      });
-    });
-    return soma;
-  }
-
-  // null (nunca 0/menor classe fingidos) sempre que o dado não existe para
-  // esta linha — quem ordena trata null como "vai para o fim", nos dois
-  // sentidos.
-  function valorOrdenacaoDaLinha(linha, campo, dados) {
-    if (linha.tipo === "familia") {
-      var familyId = linha.family_id;
-      if (campo === "margem") return dados.margemPorFamilia ? dados.margemPorFamilia[familyId] : null;
-      if (campo === "faturamento") return dados.faturamento && dados.faturamento.porFamilia ? dados.faturamento.porFamilia[familyId] : null;
-      if (campo === "curvaAbc") {
-        var classeFam = dados.curvaAbc && dados.curvaAbc.porFamilia ? dados.curvaAbc.porFamilia[familyId] : null;
-        return classeFam != null ? CURVA_ABC_ORDEM[classeFam] : null;
-      }
-      if (campo === "unidades") return somarUnidadesDaFamilia(familyId, (dados.unidadesVendidas && dados.unidadesVendidas.porItem) || {});
-      return null;
-    }
-    var itemId = linha.item_id;
-    // marginPercent — o MESMO valor que a coluna Margem mostra
-    // (margemConteudoHtml lê esse campo do idêntico objeto dados.margem[itemId]).
-    // NUNCA `profit` (R$ absoluto): profit não é o que o operador vê na tela,
-    // e ordenar por ele produzia uma lista que parecia fora de ordem (bug
-    // relatado — ver auditoria "Correção — ordenação margem e carregamento
-    // faturamento").
-    if (campo === "margem") return dados.margem && dados.margem[itemId] ? dados.margem[itemId].marginPercent : null;
-    if (campo === "faturamento") return dados.faturamento && dados.faturamento.porItem ? dados.faturamento.porItem[itemId] : null;
-    if (campo === "curvaAbc") {
-      var classeItem = dados.curvaAbc && dados.curvaAbc.porItem ? dados.curvaAbc.porItem[itemId] : null;
-      return classeItem != null ? CURVA_ABC_ORDEM[classeItem] : null;
-    }
-    if (campo === "unidades") return dados.unidadesVendidas && dados.unidadesVendidas.porItem ? dados.unidadesVendidas.porItem[itemId] : null;
-    return null;
-  }
-
-  // Ordem original da página (a que o backend devolveu) — capturada na
-  // primeira vez que o operador ordena, restaurada ao voltar para "Padrão"
-  // sem recarregar do backend. Zerada a cada nova busca de página (ver
-  // carregarAnuncios) — a ordem "original" de uma página velha não serve
-  // para a página nova.
-  var AM_ordemOriginalAnuncios = null;
-
-  function aplicarOrdenacaoPerformance(criterio) {
-    if (!AM.clienteAtual || !AM.anuncios.length) return;
-    if (!AM_ordemOriginalAnuncios) AM_ordemOriginalAnuncios = AM.anuncios.slice();
-
-    if (!criterio) {
-      AM.anuncios = AM_ordemOriginalAnuncios.slice();
-      renderCatalogo();
-      return;
-    }
-
-    var config = ORDENACOES_PERFORMANCE[criterio];
-    if (!config) return;
-
-    var itemIdsIndividuais = [];
-    var familyIds = [];
-    AM.anuncios.forEach(function (l) {
-      if (l.tipo === "familia") familyIds.push(l.family_id);
-      else if (l.item_id) itemIdsIndividuais.push(l.item_id);
-    });
-
-    var qs = "clienteSlug=" + encodeURIComponent(AM.clienteAtual.slug) +
-      "&itemIds=" + encodeURIComponent(itemIdsIndividuais.join(",")) +
-      "&incluirMetricas=0" +
-      "&incluirMargem=" + (config.campo === "margem" ? "1" : "0") +
-      "&incluirFaturamento=" + (config.campo === "faturamento" ? "1" : "0") +
-      "&incluirCurvaAbc=" + (config.campo === "curvaAbc" ? "1" : "0") +
-      "&incluirUnidades=" + (config.campo === "unidades" ? "1" : "0");
-    if (familyIds.length) qs += "&familias=" + encodeURIComponent(familyIds.join("|"));
-    if (AM.contaMlId) qs += "&clienteContaId=" + encodeURIComponent(AM.contaMlId);
-
-    // Unidades por família precisa dos filhos já conhecidos (a única das 4
-    // métricas que agrega no cliente) — garante o detalhe antes de somar.
-    // Nos outros 3 critérios a família já vem agregada pronta do backend.
-    var prontoFilhos = config.campo === "unidades" && familyIds.length
-      ? Promise.all(familyIds.map(garantirFamiliaDetalhe))
-      : Promise.resolve();
-
-    prontoFilhos.then(function () {
-      return api("/anuncios-meli/performance?" + qs);
-    }).then(function (r) {
-      var dados = (r.data && r.data.ok) ? r.data : {};
-
-      // Escreve margem no MESMO cache que a célula da lista já lê — a coluna
-      // Margem repinta com o valor real, sem duplicar estado.
-      if (config.campo === "margem" && dados.margem) {
-        itemIdsIndividuais.forEach(function (itemId) {
-          var atual = AM.state.performanceCache[itemId] || {
-            metricas7d: null, temMetricas: false, margem: null, margemIndisponivel: null, temMargem: false,
-            composicao: null, temComposicao: false,
-          };
-          atual.margem = dados.margem[itemId] || null;
-          atual.margemIndisponivel = dados.margemIndisponivel || null;
-          atual.temMargem = true;
-          AM.state.performanceCache[itemId] = atual;
-        });
-      }
-
-      // Mesma lógica para % faturamento e Curva ABC: escreve no cache que as
-      // CÉLULAS da lista leem (faturamentoCelulaHtml/badgesAnuncioHtml), para
-      // o valor usado na ordenação ficar visível na linha — nunca um número
-      // diferente do que decidiu a posição (ver auditoria "Ajuste visual —
-      // métricas de performance"). Família usa o agregado pronto do backend
-      // (porFamilia), nunca o de um filho isolado.
-      if (config.campo === "faturamento" && dados.faturamento) {
-        itemIdsIndividuais.forEach(function (itemId) {
-          var porItem = dados.faturamento.porItem || {};
-          AM.state.faturamentoCache[itemId] = porItem[itemId] != null ? porItem[itemId] : null;
-        });
-        familyIds.forEach(function (familyId) {
-          var porFamilia = dados.faturamento.porFamilia || {};
-          AM.state.faturamentoPorFamiliaCache[familyId] = porFamilia[familyId] != null ? porFamilia[familyId] : null;
-        });
-      }
-      if (config.campo === "curvaAbc" && dados.curvaAbc) {
-        itemIdsIndividuais.forEach(function (itemId) {
-          var porItem = dados.curvaAbc.porItem || {};
-          AM.state.curvaAbcCache[itemId] = porItem[itemId] || null;
-        });
-        familyIds.forEach(function (familyId) {
-          var porFamilia = dados.curvaAbc.porFamilia || {};
-          AM.state.curvaAbcPorFamiliaCache[familyId] = porFamilia[familyId] || null;
-        });
-      }
-
-      var comValor = AM.anuncios.map(function (linha) {
-        return { linha: linha, valor: valorOrdenacaoDaLinha(linha, config.campo, dados) };
-      });
-      // Sem valor conhecido sempre vai para o fim, nas duas direções — "não
-      // sei" não pode competir com um valor real, em nenhum sentido.
-      comValor.sort(function (a, b) {
-        if (a.valor == null && b.valor == null) return 0;
-        if (a.valor == null) return 1;
-        if (b.valor == null) return -1;
-        return config.direcao === "asc" ? a.valor - b.valor : b.valor - a.valor;
-      });
-
-      AM.anuncios = comValor.map(function (x) { return x.linha; });
-      renderCatalogo();
-    });
-  }
 
   // Repinta SÓ a linha-mãe (nunca o painel, nunca renderCatalogo — fechar
   // todos os agrupadores abertos seria o mesmo bug que atualizarAgregadosDoGrupo
@@ -3034,6 +3672,8 @@
       var aberta = linha.getAttribute("aria-expanded") === "true";
       substituta.setAttribute("aria-expanded", aberta ? "true" : "false");
       if (aberta) substituta.classList.add("is-aberta");
+      var chev = substituta.querySelector("[data-expandir-familia]");
+      if (chev) chev.setAttribute("aria-expanded", aberta ? "true" : "false");
       linha.parentNode.replaceChild(substituta, linha);
       bindLinhaGrupo(substituta);
       return;
@@ -3065,15 +3705,7 @@
       repintarCustoDoItem(id);
     });
     repintarFaixaDasFamilias(ids);
-    document.querySelectorAll(".am-faturamento[data-faturamento-item]").forEach(function (cel) {
-      var id = cel.getAttribute("data-faturamento-item");
-      if (!alvo[id]) return;
-      var v = Object.prototype.hasOwnProperty.call(AM.state.faturamentoCache, id) ? AM.state.faturamentoCache[id] : null;
-      var valor = Object.prototype.hasOwnProperty.call(AM.state.faturamentoValorCache, id) ? AM.state.faturamentoValorCache[id] : null;
-      cel.innerHTML = faturamentoConteudoHtml(v, valor, abcItemHtml(id),
-        Object.prototype.hasOwnProperty.call(AM.state.faturamentoCache, id),
-        AM.state.faturamentoUnidadesCache[id], AM.state.faturamentoPrecoMedioCache[id]);
-    });
+    repintarPeriodo(ids);
     // Curva ABC — tag própria (data-abc-item), separada dos badges estáticos
     // (ver curvaAbcBadgeHtml/badgesAnuncioHtml): chega assíncrona, então
     // precisa deste repaint pontual pra aparecer sem reconstruir a linha.
@@ -3150,6 +3782,7 @@
   }
 
   function precoCelulaConteudoHtml(classe, atual, cheio, moeda) {
+    if (classe === "am-preco") return precoLucrattoHtml(atual, cheio);
     if (!cheio) return formatMoeda(atual, moeda);
     return '<span class="' + classe + '-original">' + formatMoeda(cheio, moeda) + "</span>" +
       '<span class="' + classe + '-atual">' + formatMoeda(atual, moeda) + "</span>";
@@ -3666,7 +4299,8 @@
       // lugar. Nenhum dos dois pode abrir o modal por cima do que o operador
       // estava fazendo.
       function ehControleProprio(e) {
-        return !!(e.target.closest(".am-row__link") || e.target.closest(".am-estoque"));
+        return !!(e.target.closest(".am-row__link") || e.target.closest(".am-estoque") ||
+          e.target.closest("[data-controle]") || e.target.closest(".am-margem") || e.target.closest(".am-custo-sel"));
       }
       row.addEventListener("click", function (e) {
         if (ehControleProprio(e)) return;
@@ -3747,10 +4381,10 @@
     // inteira (que continua abrindo o modal, como sempre) — mesma exceção de
     // .am-row__link/.am-estoque em bindLinhasAnuncio (ehControleProprio).
     var toggleLegado = temVariacoesLegado
-      ? '<button type="button" class="am-row__variacoes-toggle" aria-expanded="false" ' +
+      ? '<button type="button" class="am-expandir am-row__variacoes-toggle" data-controle aria-expanded="false" ' +
         'aria-controls="' + painelLegadoId + '" aria-label="Ver as ' +
         escapeAttr(plural(a.variations_count, "variação", "variações")) + ' deste anúncio no Mercado Livre">' +
-        '<span class="am-row__chevron" aria-hidden="true">' + iconeChevronSvg() + "</span>" +
+        svgIcone(IC.chevron, 14) +
       "</button>"
       : "";
 
@@ -3762,35 +4396,13 @@
     // listener (bindEstoqueEditavel só encontra `.am-estoque`), só o número.
     // Mesma decisão já tomada pra linha do AGRUPADOR (ver comentário abaixo).
     var estoqueItemHtml = temVariacoesLegado
-      ? '<span class="am-row__num" title="O estoque deste anúncio é por variação — abra as variações para editar.">' +
+      ? '<span class="am-num" title="O estoque deste anúncio é por variação — abra as variações para editar.">' +
         (a.estoque != null ? escapeHtml(String(a.estoque)) : "—") + "</span>"
-      : celulaEstoqueHtml(a, "am-row__num");
+      : celulaEstoqueHtml(a, "am-num");
 
-    return '<div class="am-row" data-item="' + escapeHtml(a.item_id) + '" tabindex="0" role="button" ' +
+    return '<div class="am-row" role="row" data-item="' + escapeHtml(a.item_id) + '" tabindex="0" ' +
       'aria-label="Ver detalhes de ' + escapeHtml(a.titulo || a.item_id) + '">' +
-      '<div class="am-row__thumb" aria-hidden="true">' + img + "</div>" +
-      '<div class="am-row__main">' +
-        '<h3 class="am-row__titulo">' + escapeHtml(a.titulo || "(sem título)") + "</h3>" +
-        '<div class="am-row__ids"><span class="vf-mono">' + escapeHtml(a.item_id) + "</span>" +
-          condHtml + skuHtml + variacoesInfoHtml + "</div>" +
-        '<div class="am-row__badges">' + badges +
-        "</div>" +
-      "</div>" +
-      '<span class="vf-status ' + st.classe + '">' + st.label + "</span>" +
-      celulaPrecoHtml(a, "am-row__preco") +
-      // O anúncio individual SEM variações também é um MLB, e o estoque dele
-      // se edita aqui pelo mesmo caminho da linha filha. A linha do
-      // AGRUPADOR não tem esta célula: o estoque dela é soma de variações,
-      // não um número que exista no Mercado Livre para ser escrito (ver
-      // rowGrupoHtml). O item legado COM variações é a mesma exceção, pela
-      // mesma razão de fundo (ver estoqueItemHtml acima).
-      estoqueItemHtml +
-      '<span class="am-row__num" title="Total vendido desde a criação do anúncio">' + (a.vendidos != null ? a.vendidos : "—") + "</span>" +
-      faturamentoCelulaHtml(a.item_id) +
-      metricas7dCelulaHtml(a.item_id) +
-      margemCelulaHtml(a) +
-      scoreGaugeHtml(a.score_venforce) +
-      '<div class="am-row__acao">' + toggleLegado + linkMl + "</div>" +
+      celulasHtml("item", a, { toggleLegado: toggleLegado, estoqueHtml: estoqueItemHtml }) +
     "</div>" +
     (temVariacoesLegado
       ? '<div class="am-grupo-painel" id="' + painelLegadoId + '" hidden></div>'
@@ -4387,9 +4999,10 @@
   function aplicarModoNaLista() {
     var lista = document.querySelector("#am-catalogo-container .am-listagem");
     if (lista) lista.classList.toggle("is-modo-custos", CUSTOS.modo);
+    atualizarFerramentasLista();
     document.querySelectorAll("#am-catalogo-container [data-item]").forEach(function (linha) {
       var id = linha.getAttribute("data-item");
-      var acao = linha.querySelector(".am-row__acao, .am-mlb__acao");
+      var acao = linha.querySelector(".am-c--sel") || linha.querySelector(".am-row__acao, .am-mlb__acao");
       var sel = linha.querySelector(".am-custo-sel");
       if (!linha.querySelector('.am-margem[data-margem-item]')) return;
       if (CUSTOS.modo && !sel && acao) {
@@ -5529,7 +6142,7 @@
   }
 
   function atualizarBotaoRebate() {
-    atualizarBotaoTransf();
+    atualizarFerramentasLista();
     var b = el("am-reb-abrir");
     if (!b) return;
     var semConta = !AM.clienteAtual;

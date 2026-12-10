@@ -95,6 +95,12 @@ function valorAtributo(a) {
 // -----------------------------------------------------------------------------
 // Mapeia o JSON cru de um item do ML para o registro da tabela meli_anuncios.
 // -----------------------------------------------------------------------------
+function dataIsoOuNull(valor) {
+  if (!valor) return null;
+  const d = new Date(valor);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 function mapearItem(body, clienteId, clienteSlug, contaId = null, mlUserId = null) {
   const attrs = Array.isArray(body.attributes) ? body.attributes : [];
 
@@ -173,6 +179,10 @@ function mapearItem(body, clienteId, clienteSlug, contaId = null, mlUserId = nul
     // isso é a leitura agrupada (meliFamiliaService), nunca o mapeamento.
     // Já vem no multiget que esta sincronização já faz: zero chamada extra.
     variations_count: Array.isArray(body.variations) ? body.variations.length : 0,
+
+    // Criação do anúncio no ML (ISO de /items, já vem no multiget, sem filtro
+    // de campos). Valor inválido vira null — nunca uma data inventada.
+    ml_date_created: dataIsoOuNull(body.date_created),
   };
 }
 
