@@ -73,6 +73,16 @@ function linha(over) {
     assert.strictEqual(dados.available_quantity, undefined, "estoque não é copiado");
     assert.deepStrictEqual(dados.variations[0].picture_ids, ["http://img/2.jpg"]);
     assert.strictEqual(dados.variations[0].seller_custom_field, undefined);
+    assert.strictEqual(dados.shipping, undefined, "sem shipping no original, nada inventado");
+  }
+  // 2b) Loja oficial e modo de frete vêm junto (Rikam: marca + me2).
+  {
+    const dados = svc.itemParaDados({
+      id: "MLB2", title: "Meia", category_id: "MLB108791", price: 69.9, official_store_id: 4321,
+      shipping: { mode: "me2", free_shipping: true, local_pick_up: false, logistic_type: "fulfillment", dimensions: "15x15x15,200", tags: ["x"] },
+    });
+    assert.strictEqual(dados.official_store_id, 4321);
+    assert.deepStrictEqual(dados.shipping, { mode: "me2", free_shipping: true, local_pick_up: false });
     console.log("ok — clonar copia o produto e não o SKU/estoque");
   }
 

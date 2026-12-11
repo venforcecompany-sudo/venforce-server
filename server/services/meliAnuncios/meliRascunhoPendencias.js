@@ -24,6 +24,14 @@ const ATRIBUTOS_DO_SELLER = new Set([
   "SELLER_PACKAGE_WEIGHT",
 ]);
 
+// Medidas da caixa que o vendedor despacha (altura, largura, comprimento, peso).
+const ATRIBUTOS_EMBALAGEM = new Set([
+  "SELLER_PACKAGE_HEIGHT",
+  "SELLER_PACKAGE_WIDTH",
+  "SELLER_PACKAGE_LENGTH",
+  "SELLER_PACKAGE_WEIGHT",
+]);
+
 // Atributos que o ML marca como obrigatórios mas que o vendedor não preenche
 // (o ML calcula, ou são só leitura).
 const TAGS_IGNORADAS = ["read_only", "hidden", "fixed", "others"];
@@ -95,9 +103,13 @@ function calcularPendencias(dados, contexto = {}) {
   let obrigatoriosOk = 0;
   if (atributosCategoria) {
     for (const attr of atributosCategoria) {
-      if (!attr || !attr.id || ignorarAtributo(attr)) continue;
+      if (!attr || !attr.id) continue;
       const id = String(attr.id);
-      if (!attr.required) {
+      // Medidas da embalagem: a categoria as traz "hidden" e sem required, mas
+      // o /items recusa sem elas ("seller_package_* are all required").
+      const embalagem = ATRIBUTOS_EMBALAGEM.has(id) && !((attr.tags || {}).read_only);
+      if (!embalagem && ignorarAtributo(attr)) continue;
+      if (!attr.required && !embalagem) {
         if (!preenchidos.has(id)) opcionaisVazios += 1;
         continue;
       }

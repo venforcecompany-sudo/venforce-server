@@ -322,6 +322,19 @@ function itemParaDados(item, descricao) {
     description: texto(descricao) || undefined,
   };
 
+  // Loja oficial: conta de marca é recusada sem official_store_id.
+  if (it.official_store_id != null && texto(it.official_store_id)) {
+    dados.official_store_id = Number(it.official_store_id) || texto(it.official_store_id);
+  }
+  // Frete: só o que o vendedor escolhe (modo, frete grátis, retirada). Medidas,
+  // logística (Full) e tags o ML define sozinho.
+  const envio = it.shipping || {};
+  if (texto(envio.mode)) {
+    dados.shipping = { mode: texto(envio.mode) };
+    if (typeof envio.free_shipping === "boolean") dados.shipping.free_shipping = envio.free_shipping;
+    if (typeof envio.local_pick_up === "boolean") dados.shipping.local_pick_up = envio.local_pick_up;
+  }
+
   const variacoes = (Array.isArray(it.variations) ? it.variations : [])
     .map((v) => {
       if (!v) return null;

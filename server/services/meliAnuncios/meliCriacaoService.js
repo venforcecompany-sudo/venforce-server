@@ -536,8 +536,15 @@ function montarPayloadItem(dados, opcoes = {}) {
     payload.seller_custom_field = String(d.seller_custom_field).trim();
   }
 
-  if (d.shipping && typeof d.shipping === "object") {
-    payload.shipping = d.shipping;
+  // Sem frete informado o ML assume ME1 e recusa conta que não tem
+  // ("User has not mode me1"): o padrão é Mercado Envios (me2).
+  payload.shipping = d.shipping && typeof d.shipping === "object" && d.shipping.mode
+    ? d.shipping
+    : { mode: "me2", ...(d.shipping && typeof d.shipping === "object" ? d.shipping : {}) };
+
+  // Conta de marca (loja oficial) precisa dizer em qual loja o anúncio entra.
+  if (d.official_store_id != null && String(d.official_store_id).trim() !== "") {
+    payload.official_store_id = Number(d.official_store_id) || String(d.official_store_id).trim();
   }
 
   if (modeloUP) {

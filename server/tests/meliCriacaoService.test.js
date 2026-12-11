@@ -96,6 +96,17 @@ function baseDados(overrides) {
   assert.ok(Array.isArray(payload.attributes));
   assert.strictEqual(payload.attributes[0].id, "BRAND");
   console.log("ok — criar anúncio simples (payload)");
+}
+
+// 1b) Frete: sem shipping vai me2 (o ML assume me1 e recusa); loja oficial passa.
+{
+  const padrao = montarPayloadItem(baseDados());
+  assert.deepStrictEqual(padrao.shipping, { mode: "me2" });
+  assert.strictEqual(padrao.official_store_id, undefined);
+  const loja = montarPayloadItem({ ...baseDados(), official_store_id: 4321, shipping: { mode: "me2", free_shipping: true } });
+  assert.strictEqual(loja.official_store_id, 4321);
+  assert.deepStrictEqual(loja.shipping, { mode: "me2", free_shipping: true });
+  console.log("ok — frete me2 por padrão e loja oficial");
 }
 
 // 2) Atributos obrigatórios
