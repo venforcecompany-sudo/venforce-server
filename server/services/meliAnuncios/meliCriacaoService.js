@@ -190,12 +190,39 @@ function inferirCampo(cause) {
 // -----------------------------------------------------------------------------
 // Validações locais (antes de chamar a API)
 // -----------------------------------------------------------------------------
-function validarDadosPublicacao(dados) {
+// Nome genérico do produto no modelo novo do ML (User Products). Sem um
+// family_name explícito, o título digitado serve de nome da família.
+function nomeDaFamilia(d) {
+  return String((d && (d.family_name || d.title)) || "").trim();
+}
+
+// opcoes.modeloUserProducts: a conta tem a tag "user_product_seller". Nesse
+// modelo o ML exige family_name, gera o título sozinho (title NÃO pode ir no
+// POST) e não aceita o array variations: cada variação vira um anúncio. Ver
+// documentacao_api_meli/preco-variacao.md ("Publicar um item").
+function validarDadosPublicacao(dados, opcoes = {}) {
   const erros = [];
   const d = dados || {};
+  const modeloUP = !!(opcoes && opcoes.modeloUserProducts);
 
   const title = String(d.title || "").trim();
-  if (!title) {
+  if (modeloUP) {
+    if (!nomeDaFamilia(d)) {
+      erros.push({
+        campo: "family_name",
+        mensagem: "Nome do produto é obrigatório.",
+        sugestao: "Informe um nome genérico do produto (ex.: Fone JBL Tune 520BT). O Mercado Livre monta o título a partir dele.",
+      });
+    }
+    const variacoes = Array.isArray(d.variations) ? d.variations.filter(Boolean) : [];
+    if (variacoes.length) {
+      erros.push({
+        campo: "variations",
+        mensagem: "Esta conta usa o modelo novo do Mercado Livre, que não aceita variações num mesmo anúncio.",
+        sugestao: "Publique cada variação (cor, tamanho) como um anúncio com o mesmo nome do produto.",
+      });
+    }
+  } else if (!title) {
     erros.push({
       campo: "title",
       mensagem: "Título é obrigatório.",
@@ -466,8 +493,9 @@ function montarVariacao(v) {
   return Object.keys(out).length ? out : null;
 }
 
-function montarPayloadItem(dados) {
+function montarPayloadItem(dados, opcoes = {}) {
   const d = dados || {};
+  const modeloUP = !!(opcoes && opcoes.modeloUserProducts);
   const payload = {
     title: String(d.title || "").trim(),
     category_id: String(d.category_id || "").trim(),
@@ -510,6 +538,14 @@ function montarPayloadItem(dados) {
 
   if (d.shipping && typeof d.shipping === "object") {
     payload.shipping = d.shipping;
+  }
+
+  if (modeloUP) {
+    // Modelo User Products: family_name no lugar do title e sem variations
+    // (a validação já recusa variações nesse modelo).
+    payload.family_name = nomeDaFamilia(d);
+    delete payload.title;
+    delete payload.variations;
   }
 
   return payload;
@@ -603,6 +639,7 @@ async function obterStatusConta(clienteId, clienteContaId = null) {
     listAllow,
     permalink: me.permalink || null,
     precoAtacadoElegivel: tags.includes("business"),
+    modeloUserProducts: tags.includes("user_product_seller"),
   };
 }
 
@@ -1153,7 +1190,8 @@ async function createMercadoLivreItem({
     };
   }
 
-  const errosValidacao = validarDadosPublicacao(dados);
+  const opcoesModelo = { modeloUserProducts: !!statusConta.modeloUserProducts };
+  const errosValidacao = validarDadosPublicacao(dados, opcoesModelo);
   if (errosValidacao.length) {
     return {
       ok: false,
@@ -1169,7 +1207,7 @@ async function createMercadoLivreItem({
     };
   }
 
-  const payload = montarPayloadItem(dados);
+  const payload = montarPayloadItem(dados, opcoesModelo);
   const description = String((dados && dados.description) || "").trim();
 
   // 1) Cria o item (sem descrição)
@@ -1187,7 +1225,7 @@ async function createMercadoLivreItem({
       clienteContaId: statusConta.contaId,
       mlUserId: statusConta.mlUserId,
       status: "error",
-      titulo: payload.title,
+      titulo: payload.title || payload.family_name,
       categoryId: payload.category_id,
       payload,
       erro: { message: err.message },
@@ -1209,7 +1247,7 @@ async function createMercadoLivreItem({
       clienteContaId: statusConta.contaId,
       mlUserId: statusConta.mlUserId,
       status: "error",
-      titulo: payload.title,
+      titulo: payload.title || payload.family_name,
       categoryId: payload.category_id,
       payload,
       erro: mapped,
@@ -1283,7 +1321,7 @@ async function createMercadoLivreItem({
     itemId,
     permalink,
     status: item.status || "active",
-    titulo: item.title || payload.title,
+    titulo: item.title || payload.title || payload.family_name,
     categoryId: item.category_id || payload.category_id,
     payload,
     resposta: item,
@@ -1344,6 +1382,79 @@ async function createMercadoLivreItem({
       : [],
     publicacaoId: registro && registro.id,
     item,
+  };
+}
+
+// Checagem no Mercado Livre SEM publicar: POST /items/validate com o mesmo
+// payload do POST /items. 204 = o ML aceitaria; 400 = lista de causas, já
+// traduzidas por mapearErroMl para o campo do formulário. Não grava nada.
+// Ver documentacao_api_meli/validador-de-publicacoes.md.
+async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }) {
+  const statusConta = await obterStatusConta(clienteId, clienteContaId);
+  if (!statusConta.ok || !statusConta.tokenValido) {
+    return {
+      ok: false,
+      codigo: statusConta.codigo || "NO_TOKEN",
+      motivo: statusConta.motivo || "Conta ML indisponível.",
+      erros: [],
+      http: 400,
+    };
+  }
+  const opcoesModelo = { modeloUserProducts: !!statusConta.modeloUserProducts };
+  const errosLocais = validarDadosPublicacao(dados, opcoesModelo);
+  if (errosLocais.length) {
+    return {
+      ok: true,
+      valido: false,
+      origem: "local",
+      codigo: "VALIDACAO",
+      motivo: errosLocais[0].mensagem,
+      erros: errosLocais.map((e) => ({
+        codigo: "validation", campo: e.campo, mensagem: e.mensagem, sugestao: e.sugestao,
+      })),
+      modeloUserProducts: opcoesModelo.modeloUserProducts,
+    };
+  }
+
+  const payload = montarPayloadItem(dados, opcoesModelo);
+  let resp;
+  try {
+    resp = await mlFetch(clienteId, "/items/validate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      mlUserId: statusConta.mlUserId,
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      codigo: "ML_FETCH_ERROR",
+      motivo: err.message || "Falha de comunicação com o Mercado Livre.",
+      erros: [],
+      http: 502,
+    };
+  }
+  if (resp.ok) {
+    return { ok: true, valido: true, erros: [], modeloUserProducts: opcoesModelo.modeloUserProducts };
+  }
+  if (resp.status >= 500) {
+    return {
+      ok: false,
+      codigo: "ML_INDISPONIVEL",
+      motivo: "O Mercado Livre não respondeu à validação. Tente de novo em instantes.",
+      erros: [],
+      http: 502,
+    };
+  }
+  // A recusa do ML é a resposta esperada desta checagem: ok:true, valido:false.
+  const mapped = mapearErroMl(resp.data, resp.status);
+  return {
+    ok: true,
+    valido: false,
+    origem: "mercado_livre",
+    codigo: mapped.codigo,
+    motivo: mapped.motivo,
+    erros: mapped.erros || [],
+    modeloUserProducts: opcoesModelo.modeloUserProducts,
   };
 }
 
@@ -1459,6 +1570,7 @@ module.exports = {
   cadastrarPrecosAtacado,
   mapearErroMl,
   createMercadoLivreItem,
+  validarNoMercadoLivre,
   retryPrecosAtacado,
   ERROS_CONHECIDOS,
   TITLE_MAX,
