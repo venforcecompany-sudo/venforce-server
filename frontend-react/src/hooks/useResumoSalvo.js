@@ -10,7 +10,7 @@
 import { useEffect, useState } from "react";
 import { buscarEntrega } from "../services/entregasApi.js";
 
-const VAZIO = { carregando: false, summary: null, detailedRows: [], detailedRowsCompletas: false, unmatchedIds: [], erro: null };
+const VAZIO = { carregando: false, summary: null, detailedRows: [], detailedRowsCompletas: false, unmatchedIds: [], metadados: null, erro: null };
 
 export function useResumoSalvo({ entregaId, habilitado = true }) {
   const [estado, setEstado] = useState(VAZIO);
@@ -33,6 +33,8 @@ export function useResumoSalvo({ entregaId, habilitado = true }) {
           detailedRows: Array.isArray(payload.detailedRows) ? payload.detailedRows : [],
           detailedRowsCompletas: payload.detailedRowsCompletas === true,
           unmatchedIds: Array.isArray(payload.unmatchedIds) ? payload.unmatchedIds : [],
+          // De onde saiu o fechamento (ex.: API Shopee → metadados.shopeeApi.calculoId).
+          metadados: payload.metadados && typeof payload.metadados === "object" ? payload.metadados : null,
           erro: null,
         });
       })

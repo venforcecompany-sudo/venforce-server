@@ -25,9 +25,10 @@
 // O que NÃO está aqui: seletor de Cliente/Conta/Período (vêm do Shell) e de
 // marketplace (é o da operação). TikTok segue no legado.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFechamentoNativo } from "../../hooks/useFechamentoNativo.js";
 import { useResumoSalvo } from "../../hooks/useResumoSalvo.js";
+import { useCalculoShopeeSalvo } from "../../hooks/useCalculoShopeeSalvo.js";
 import { ehAdmin } from "../../services/apiClient.js";
 import { formatarDataHora, rotularCompetencia } from "../../utils/dates.js";
 import { normalizarLinhas } from "../../utils/financeiro/produtos.js";
@@ -50,7 +51,7 @@ import { linkPublico } from "./EntregaAcoes.jsx";
 import { ResultadoTab } from "./ResultadoTab.jsx";
 import { ConciliacaoTab } from "./ConciliacaoTab.jsx";
 import { ResultadoDestaque } from "./mesa/ResultadoDestaque.jsx";
-import { ResultadoShopeeApi, StatusShopeeApi } from "./mesa/ResultadoShopeeApi.jsx";
+import { ResultadoShopeeApi, StatusShopeeApi, OrigemExtracaoShopee } from "./mesa/ResultadoShopeeApi.jsx";
 import { ReceitaAoResultado } from "./mesa/ReceitaAoResultado.jsx";
 import { PainelEtapas, AcaoPrincipal, ICONES } from "./mesa/PainelEtapas.jsx";
 import { ProdutosMesa } from "./mesa/ProdutosMesa.jsx";
@@ -163,6 +164,24 @@ export function MesaFechamento({
   const salvoSemProcessar = !p && !!entrega;
   const salvo = useResumoSalvo({ entregaId: entrega?.id ?? null, habilitado: f.marketplaceSuportado && salvoSemProcessar });
 
+  // Fechamento Shopee via API SALVO: reabre o cálculo gravado (mesmos números,
+  // Excel junto, sem Shopee). Falhou → cai no resumo gravado na entrega.
+  const calculoSalvoId =
+    f.marketplace === "shopee" && salvo.metadados?.fonteVendas === "api-shopee" ? salvo.metadados?.shopeeApi?.calculoId ?? null : null;
+  const calculoSalvo = useCalculoShopeeSalvo({ clienteSlug, clienteContaId, periodo, calculoId: calculoSalvoId, habilitado: salvoSemProcessar });
+  const pSalvoShopee = salvoSemProcessar && calculoSalvo.dados ? calculoSalvo.dados : null;
+  // O que a tela mostra como resultado Shopee via API: o processado agora ou o salvo.
+  const pv = p || pSalvoShopee;
+  const definirFonte = f.definirFonte;
+  const origemAutoRef = useRef(null);
+  useEffect(() => {
+    // Fechamento salvo pela API Shopee: a origem da mesa acompanha — uma vez
+    // por fechamento (trocar depois para planilha continua livre).
+    if (!calculoSalvoId || f.marketplace !== "shopee" || origemAutoRef.current === calculoSalvoId) return;
+    origemAutoRef.current = calculoSalvoId;
+    definirFonte("api");
+  }, [calculoSalvoId, f.marketplace, definirFonte]);
+
   const summary = p?.summary || (salvoSemProcessar ? salvo.summary : null);
   // A leitura (GET /financeiro) tem um fechamento gravado da competência —
   // inclusive o legado, do cliente, sem operação registrada.
@@ -170,18 +189,18 @@ export function MesaFechamento({
   // API Shopee: a lista de produtos mostra só as vendas concluídas, com a
   // receita após cupons (a mesma base da MC).
   const linhasMemoria = useMemo(() => {
-    const rows = p?.fonteVendas === "api" && p?.marketplace === "shopee"
-      ? (p.detailedRows || [])
+    const rows = pv?.fonteVendas === "api" && pv?.marketplace === "shopee"
+      ? (pv.detailedRows || [])
           .filter((r) => r["Classificação"] === "Concluída")
           .map((r) => ({ ...r, "ID resolvido pela ponte": r["ID do item"], "Receita bruta": r["Receita após cupons"] }))
-      : p?.detailedRows;
-    return normalizarLinhas(rows, { ambiguousIds: p?.summary?.ambiguousCostIds });
-  }, [p]);
+      : pv?.detailedRows;
+    return normalizarLinhas(rows, { ambiguousIds: pv?.summary?.ambiguousCostIds });
+  }, [pv]);
   const linhasSalvas = useMemo(
     () => normalizarLinhas(salvo.detailedRows, { ambiguousIds: salvo.summary?.ambiguousCostIds }),
     [salvo.detailedRows, salvo.summary]
   );
-  const linhas = p ? linhasMemoria : summary ? linhasSalvas : [];
+  const linhas = pv ? linhasMemoria : summary ? linhasSalvas : [];
   const unmatchedIds = p ? p.unmatchedIds : salvo.unmatchedIds;
   const pend = summary ? resumoDePendencias(summary, { unmatchedIds, unmatchedCosts: p?.unmatchedCosts }) : { produtos: 0, receitaSemCusto: null };
 
@@ -192,6 +211,10 @@ export function MesaFechamento({
   const shopeeApi = f.modoShopeeApi;
   const sincronizadoApi = f.statusApi.sincronizado;
   const shopeeApta = shopeeApi && f.statusShopee.appConfigurado && f.statusShopee.autorizada;
+  // Shopee via API processável: conta apta (nova extração) OU extração gravada (sem Shopee).
+  const shopeeProcessavel = shopeeApi && (shopeeApta || !!f.ultimaExtracaoShopee);
+  // Entrega desta competência é um fechamento Shopee via API (salvo agora ou antes).
+  const entregaShopeeApi = (!!p && shopeeApi) || !!calculoSalvoId;
 
   if (!f.marketplaceSuportado) {
     return (
@@ -228,9 +251,11 @@ export function MesaFechamento({
 
   // ── Ações ───────────────────────────────────────────────────────────
   function baixarPlanilha() {
-    // API Shopee: o Excel veio na resposta do processamento — baixar não extrai de novo.
-    const nome = shopeeApi && p.excelFileName ? p.excelFileName : nomeDaPlanilhaProcessada({ marketplace: f.marketplace, periodo });
-    baixarBlob(base64ParaBlob(p.excelBase64, TIPO_XLSX), nome);
+    // API Shopee: o Excel veio na resposta do servidor (processamento ou
+    // fechamento salvo) — baixar não consulta a Shopee nem recalcula.
+    const fonte = p || pSalvoShopee;
+    const nome = fonte?.excelFileName || nomeDaPlanilhaProcessada({ marketplace: f.marketplace, periodo });
+    baixarBlob(base64ParaBlob(fonte.excelBase64, TIPO_XLSX), nome);
   }
 
   async function salvarEPublicar() {
@@ -295,7 +320,7 @@ export function MesaFechamento({
         }
       : { status: f.base.status, override: f.usarUploadDeCustos },
     arquivos: shopeeApi
-      ? { sales: shopeeApta ? { name: "API Shopee" } : null, costs: null }
+      ? { sales: shopeeProcessavel || pSalvoShopee ? { name: "API Shopee" } : null, costs: null }
       : modoApi ? { sales: sincronizadoApi ? { name: "API do Mercado Livre" } : null, costs: f.arquivos.costs } : f.arquivos,
     ajustes: ajustesPreenchidos.length,
     temResultado: !!p,
@@ -347,9 +372,13 @@ export function MesaFechamento({
   const detalhes = {
     base: detalheDaBase(),
     arquivos: shopeeApi
-      ? f.statusShopee.status === "carregando" || f.statusShopee.status === "inativo"
+      ? pSalvoShopee && !p
+        ? `API Shopee · extração de ${formatarDataHora(pSalvoShopee.extracao?.extraidoEm)}`
+        : f.statusShopee.status === "carregando" || f.statusShopee.status === "inativo"
         ? "Verificando a conta na API Shopee…"
-        : shopeeApta ? "API Shopee · conta autorizada" : "API Shopee · conta não está apta"
+        : f.origemShopee === "salva" && f.ultimaExtracaoShopee
+          ? `API Shopee · extração gravada de ${formatarDataHora(f.ultimaExtracaoShopee.extraidoEm)}`
+          : shopeeApta ? "API Shopee · conta autorizada · nova extração" : "API Shopee · conta não está apta"
       : modoApi
       ? detalheDaFonteApi()
       : salvoSemProcessar && !nomesDosArquivos.length
@@ -370,7 +399,11 @@ export function MesaFechamento({
     pendencias: summary
       ? pend.produtos > 0 ? qtd(pend.produtos, "produto sem custo confiável", "produtos sem custo confiável") : "Nenhuma pendência de custo"
       : "Depois de processar",
-    publicar: entrega?.publicado
+    publicar: entregaShopeeApi && !entrega?.publicado
+      ? entrega || f.estado === "salvo"
+        ? "Rascunho salvo · link ao cliente em homologação"
+        : "Link ao cliente em homologação (API Shopee)"
+      : entrega?.publicado
       ? `Publicado em ${formatarDataHora(entrega.published_at)} · link ativo`
       : entrega?.token_publico
         ? "Link revogado · publique de novo"
@@ -387,14 +420,14 @@ export function MesaFechamento({
       : { rotulo: nomesDosArquivos.length || p ? "Trocar" : "Enviar", onClick: abrirPreparar },
     ajustes: { rotulo: "Editar", onClick: abrirPreparar },
     processar: p
-      ? { rotulo: "Refazer", onClick: f.reprocessar, disabled: processando || salvando }
+      ? { rotulo: shopeeApi ? "Recalcular" : "Refazer", onClick: f.reprocessar, disabled: processando || salvando }
       : salvoSemProcessar
-        ? { rotulo: "Reprocessar", onClick: abrirPreparar }
+        ? { rotulo: entregaShopeeApi ? "Recalcular" : "Reprocessar", onClick: abrirPreparar }
         : f.validacao.ok
           ? { rotulo: "Processar", onClick: f.processar, disabled: processando }
           : null,
     pendencias: summary && pend.produtos > 0 ? { rotulo: "Ver", onClick: verPendencias } : null,
-    publicar: entrega ? { rotulo: "Apresentação", onClick: () => setDrawer("entrega") } : null,
+    publicar: entrega && !(entregaShopeeApi && !entrega.publicado) ? { rotulo: "Apresentação", onClick: () => setDrawer("entrega") } : null,
   };
 
   const etapasDoPainel = etapas.map((e) => ({
@@ -429,7 +462,9 @@ export function MesaFechamento({
           custosApi.salvamentoBase.estado === "salvando"
             ? "Salvando a base de custos"
             : shopeeApi
-              ? "Extraindo os pedidos do mês na API Shopee (pode levar alguns minutos)"
+              ? f.origemShopee === "salva"
+                ? "Calculando com a extração gravada"
+                : "Extraindo os pedidos do mês na API Shopee (pode levar alguns minutos)"
               : modoApi ? "Lendo os pedidos sincronizados" : "Lendo as planilhas do período"
         }
         icone={ICONES.processar}
@@ -437,19 +472,46 @@ export function MesaFechamento({
         aria-busy="true"
       />
     );
-  } else if (p && shopeeApi) {
-    // MVP: o fechamento da API Shopee ainda não é salvo como entrega.
+  } else if (p && shopeeApi && f.estado !== "salvo") {
+    // API Shopee: salvar grava o rascunho da competência (o servidor recalcula
+    // e confere). Publicar ao cliente fica para depois da homologação.
+    const salvavel = !!p.extracao?.id && !!p.resultadoSha256;
+    rodape = f.duplicidade ? (
+      <p className="vf-fin-mesa-painel__nota">Decida no aviso ao lado se substitui o fechamento salvo.</p>
+    ) : (
+      <>
+        <AcaoPrincipal
+          tom="sucesso"
+          titulo={salvando ? "Salvando…" : "Salvar fechamento"}
+          apoio="Grava o rascunho desta competência"
+          icone={ICONES.enviar}
+          disabled={salvando || !salvavel}
+          aria-busy={salvando ? "true" : undefined}
+          onClick={() => f.salvar()}
+        />
+        <VFButton disabled={!p.excelBase64} onClick={baixarPlanilha}>
+          Baixar Excel
+        </VFButton>
+        <p className="vf-fin-mesa-painel__nota">
+          {salvavel
+            ? "Salvo, abre de novo sem consultar a Shopee. O link para o cliente (API Shopee) ainda está em homologação."
+            : p.avisoPersistencia?.mensagem || "Este resultado não tem extração gravada: processe de novo para poder salvar."}
+        </p>
+      </>
+    );
+  } else if (entregaShopeeApi && !entrega?.publicado && (entrega || f.estado === "salvo")) {
     rodape = (
       <>
         <AcaoPrincipal
           titulo="Baixar Excel"
-          apoio="Composição completa, pedido a pedido"
+          apoio="O fechamento salvo, pedido a pedido"
           icone={ICONES.arquivo}
-          disabled={!p.excelBase64}
+          disabled={!pv?.excelBase64}
           onClick={baixarPlanilha}
         />
-        <p className="vf-fin-mesa-painel__nota">
-          Salvar e publicar o fechamento da API Shopee ainda não está disponível. Para atualizar, use Refazer (nova extração).
+        <p className="vf-fin-mesa-painel__nota" role="status">
+          {f.estado === "salvo" ? "Fechamento salvo como rascunho. " : ""}
+          Link para o cliente: em homologação para a API Shopee. Para atualizar, use Recalcular (sem Shopee) ou uma nova extração em Preparar.
         </p>
       </>
     );
@@ -519,7 +581,13 @@ export function MesaFechamento({
     rodape = (
       <AcaoPrincipal
         titulo="Processar fechamento"
-        apoio={shopeeApi ? "Conta autorizada · extrai o mês na API Shopee" : modoApi ? "Vendas sincronizadas e pronta para processar" : "Base e planilhas prontas"}
+        apoio={
+          shopeeApi
+            ? f.origemShopee === "salva"
+              ? "Usa a extração gravada · sem consultar a Shopee"
+              : "Conta autorizada · extrai o mês na API Shopee"
+            : modoApi ? "Vendas sincronizadas e pronta para processar" : "Base e planilhas prontas"
+        }
         icone={ICONES.processar}
         onClick={f.processar}
       />
@@ -566,14 +634,35 @@ export function MesaFechamento({
       : null;
 
   let conteudo;
-  if (p && shopeeApi) {
+  if ((p && shopeeApi) || pSalvoShopee) {
     conteudo = (
       <ResultadoShopeeApi
-        processamento={p}
+        processamento={pv}
         periodoLabel={periodoLabel}
-        onBaixarExcel={p.excelBase64 ? baixarPlanilha : null}
+        salvoEm={!p && entrega ? entrega.created_at : null}
+        onBaixarExcel={pv.excelBase64 ? baixarPlanilha : null}
         onPendencias={() => document.getElementById("pendencias-shopee-api")?.setAttribute("open", "")}
       />
+    );
+  } else if (salvoSemProcessar && calculoSalvoId && calculoSalvo.carregando) {
+    conteudo = (
+      <div className="vf-card vf-fin-mesa-vazio" aria-busy="true">
+        <div className="vf-skeleton vf-skeleton--title" />
+        <div className="vf-skeleton vf-skeleton--row" />
+        <div className="vf-skeleton vf-skeleton--row" />
+      </div>
+    );
+  } else if (salvoSemProcessar && calculoSalvoId && calculoSalvo.erro) {
+    // O cálculo gravado não abriu (motor que não reproduz, conta fora do
+    // piloto…): os números que valem são os gravados na entrega.
+    conteudo = (
+      <div className="vf-card vf-fin-mesa-vazio is-legado">
+        <h3 className="vf-fin-mesa__titulo">Fechamento salvo de {periodoLabel} (API Shopee)</h3>
+        <p className="vf-field__hint" role="status">
+          O detalhamento não abriu: {calculoSalvo.erro.message || "erro ao reabrir o cálculo"}. Os números abaixo são os gravados no fechamento.
+        </p>
+        {resultadoSalvo ? <ResultadoTab resultado={resultadoSalvo} periodoLabel={periodoLabel} /> : null}
+      </div>
     );
   } else if (summary) {
     conteudo = (
@@ -627,9 +716,11 @@ export function MesaFechamento({
     const baseCobre = f.base.status === "encontrada" && !f.usarUploadDeCustos;
     let texto;
     if (shopeeApi) {
-      texto = shopeeApta
-        ? "A conta está autorizada na API Shopee: processar extrai os pedidos do mês (somente leitura) e calcula o fechamento. Sem upload de planilha."
-        : "Verifique a autorização da conta na API Shopee em Preparar fechamento.";
+      texto = f.origemShopee === "salva" && f.ultimaExtracaoShopee
+        ? `A extração deste mês já está gravada (${formatarDataHora(f.ultimaExtracaoShopee.extraidoEm)}): processar calcula com a base de custos atual, sem consultar a Shopee.`
+        : shopeeApta
+          ? "A conta está autorizada na API Shopee: processar extrai os pedidos do mês (somente leitura), grava a extração e calcula o fechamento. Sem upload de planilha."
+          : "Verifique a autorização da conta na API Shopee em Preparar fechamento.";
     } else if (modoApi) {
       texto = sincronizadoApi
         ? "As vendas do mês já estão sincronizadas da API do Mercado Livre: falta só processar."
@@ -769,7 +860,7 @@ export function MesaFechamento({
       {linhas.length > 0 && <ProdutosMesa
           linhas={linhas}
           pedido={pedidoProdutos}
-          amostra={!p && !salvo.detailedRowsCompletas}
+          amostra={!pv && !salvo.detailedRowsCompletas}
           clienteSlug={clienteSlug}
           clienteContaId={clienteContaId}
           marketplace={f.marketplace}
@@ -794,7 +885,7 @@ export function MesaFechamento({
                 Cancelar
               </VFButton>
               <VFButton variant="primary" disabled={!f.validacao.ok || processando} onClick={processarAgora}>
-                {p || salvoSemProcessar ? "Reprocessar" : "Processar fechamento"}
+                {p || salvoSemProcessar ? (shopeeApi ? "Recalcular" : "Reprocessar") : "Processar fechamento"}
               </VFButton>
             </>
           }
@@ -814,6 +905,12 @@ export function MesaFechamento({
               <section className="vf-stack vf-stack--sm">
                 <h4 className="vf-fin-mesa__rotulo-grupo">Conta na API Shopee</h4>
                 <StatusShopeeApi status={f.statusShopee} aviso={avisoDoCampo(f.validacao, "shopee")} />
+                <OrigemExtracaoShopee
+                  origem={f.origemShopee}
+                  ultimaExtracao={f.ultimaExtracaoShopee}
+                  podeExtrair={shopeeApta}
+                  onChange={f.definirOrigemShopee}
+                />
               </section>
             ) : (
             <section className="vf-stack vf-stack--sm">

@@ -35,7 +35,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { processarFechamento, salvarEntregaFechamento, FechamentoApiError } from "../services/financeiroFechamentoApi.js";
 import { processarFechamentoApi } from "../services/fechamentoViaApiApi.js";
-import { processarFechamentoShopeeApi } from "../services/fechamentoShopeeApi.js";
+import { processarFechamentoShopeeApi, salvarFechamentoShopeeApi } from "../services/fechamentoShopeeApi.js";
 import { useStatusFechamentoShopeeApi } from "./useStatusFechamentoShopeeApi.js";
 import { importarBaseDeCustos } from "../services/basesCustoApi.js";
 import { montarPayloadFechamento } from "../utils/fechamentoPayload.js";
@@ -114,9 +114,12 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
   // Shopee: "planilha" continua o padrão; "api" = extração direta (piloto).
   const [fonteShopee, setFonteShopee] = useState("planilha");
   const [fonteTrocaPendente, setFonteTrocaPendente] = useState(null);
-  // Resultado + Excel da API Shopee por contexto+ajustes: reaproveitados na
-  // sessão (voltar ao formulário ou baixar de novo não extrai de novo).
+  // Resultado + Excel da API Shopee por contexto+origem+ajustes: reaproveitados
+  // na sessão (voltar ao formulário ou baixar de novo não recalcula).
   const cacheShopeeRef = useRef(new Map());
+  // API Shopee: de onde saem os pedidos. null = automático (a extração GRAVADA
+  // se existir — não consulta a Shopee —, senão uma nova extração).
+  const [origemShopeeEscolhida, setOrigemShopeeEscolhida] = useState(null);
   // Modo API · custos. `manterCustosDoSync`: com a base alterada depois do
   // sync, a pessoa prefere mesmo assim os custos gravados no sync.
   const [manterCustosDoSync, setManterCustosDoSync] = useState(false);
@@ -149,6 +152,12 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
   const statusApi = useStatusFechamentoApi({ clienteSlug, clienteContaId, periodo, habilitado: modoApi });
   // Modo API Shopee: status da conta (app ERP, grant, base). Só lê.
   const statusShopee = useStatusFechamentoShopeeApi({ clienteSlug, clienteContaId, periodo, habilitado: modoShopeeApi });
+  const ultimaExtracaoShopee = statusShopee.dados?.ultimaExtracao ?? null;
+  const origemShopee =
+    origemShopeeEscolhida === "shopee" || !ultimaExtracaoShopee ? "shopee" : "salva";
+  useEffect(() => {
+    setOrigemShopeeEscolhida(null);
+  }, [clienteSlug, clienteContaId, periodo]);
   const sincronizacao = useSyncCentral({
     clienteSlug,
     clienteContaId,
@@ -319,9 +328,10 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
         itens.push({ campo: "shopee", mensagem: "Verificando a autorização da conta na API Shopee." });
       } else if (statusShopee.status === "erro") {
         itens.push({ campo: "shopee", mensagem: statusShopee.erro?.message || "Não foi possível verificar a conta na API Shopee." });
-      } else if (!statusShopee.appConfigurado) {
+      } else if (origemShopee === "shopee" && !statusShopee.appConfigurado) {
+        // Extração gravada não precisa da Shopee: só a NOVA extração exige app e grant.
         itens.push({ campo: "shopee", mensagem: "O app ERP da Shopee não está configurado no servidor." });
-      } else if (!statusShopee.autorizada) {
+      } else if (origemShopee === "shopee" && !statusShopee.autorizada) {
         itens.push({ campo: "shopee", mensagem: "A conta não está autorizada na Shopee (app ERP)." });
       }
     } else if (modoApi) {
@@ -370,6 +380,7 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
     statusShopee.erro,
     statusShopee.appConfigurado,
     statusShopee.autorizada,
+    origemShopee,
     statusApi.status,
     statusApi.sincronizado,
     sincronizacao.emAndamento,
@@ -396,8 +407,9 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
     }
     // API Shopee: um processamento por vez (o backend também recusa com 409).
     if (modoShopeeApi && abortRef.current && estadoRef.current === "processando") return;
+    const extracaoUsada = origemShopee === "salva" ? ultimaExtracaoShopee?.id ?? null : null;
     const chaveShopee = modoShopeeApi
-      ? JSON.stringify([clienteSlug, clienteContaId, periodo, ajustes.ads ?? "", ajustes.venforce ?? "", ajustes.affiliates ?? "", ajustes.fullCost ?? ""])
+      ? JSON.stringify([clienteSlug, clienteContaId, periodo, origemShopee, extracaoUsada, ajustes.ads ?? "", ajustes.venforce ?? "", ajustes.affiliates ?? "", ajustes.fullCost ?? ""])
       : null;
     // "Refazer"/"Reprocessar" pede dados novos; o resto reaproveita a sessão.
     const forcar = opcoes?.forcar === true || custosDaBaseAtual;
@@ -422,12 +434,29 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
     try {
       let resposta;
       if (modoShopeeApi) {
+        // Os ajustes ENVIADOS ficam com o resultado: salvar manda exatamente
+        // estes (o servidor recalcula e confere a impressão).
+        const ajustesEnviados = { ...ajustes };
         resposta = await processarFechamentoShopeeApi(
-          { clienteSlug, clienteContaId, periodo, ajustes },
+          { clienteSlug, clienteContaId, periodo, ajustes: ajustesEnviados, origem: origemShopee, extracaoId: extracaoUsada },
           { signal: controlador.signal }
         );
-        if (!controlador.signal.aborted) cacheShopeeRef.current.set(chaveShopee, { ...resposta, processadoEm: new Date().toISOString() });
-        if (!controlador.signal.aborted) resposta = cacheShopeeRef.current.get(chaveShopee);
+        if (!controlador.signal.aborted) {
+          const completo = { ...resposta, ajustesEnviados, processadoEm: new Date().toISOString() };
+          cacheShopeeRef.current.set(chaveShopee, completo);
+          // Nova extração gravada: a próxima vez usa ela (sem Shopee).
+          if (origemShopee === "shopee") {
+            if (resposta?.extracao?.id) {
+              cacheShopeeRef.current.set(
+                JSON.stringify([clienteSlug, clienteContaId, periodo, "salva", resposta.extracao.id, ajustes.ads ?? "", ajustes.venforce ?? "", ajustes.affiliates ?? "", ajustes.fullCost ?? ""]),
+                completo
+              );
+            }
+            setOrigemShopeeEscolhida(null);
+            statusShopee.recarregar?.();
+          }
+          resposta = completo;
+        }
       } else if (modoApi) {
         let custosOrigem =
           custosDaBaseAtual && temBaseApi && custosOrigemApi === "sync" ? "base" : custosOrigemApi;
@@ -503,7 +532,7 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
       setErro(normalizarErro(err));
       setEstado("form");
     }
-  }, [validacao, arquivos, mkt, clienteSlug, clienteId, clienteContaId, periodo, ajustes, modoApi, modoShopeeApi, fonteVendas, custosOrigemApi, temBaseApi, salvaBaseAoProcessar, nomeBase, base, statusApi]);
+  }, [validacao, arquivos, mkt, clienteSlug, clienteId, clienteContaId, periodo, ajustes, modoApi, modoShopeeApi, fonteVendas, custosOrigemApi, temBaseApi, salvaBaseAoProcessar, nomeBase, base, statusApi, origemShopee, ultimaExtracaoShopee, statusShopee.recarregar]);
 
   // Voltar aos arquivos/ajustes SEM perder o que foi escolhido (trocar a
   // planilha de custos, corrigir um ajuste). O resultado processado deixa de
@@ -522,11 +551,56 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
   const salvar = useCallback(
     async ({ substituir = false } = {}) => {
       if (!processamento) return;
-      // MVP: o fechamento da API Shopee ainda não grava entrega (os
-      // indicadores 2.0 não cabem no payload salvo). Excel sim.
+      // API Shopee: o SERVIDOR monta e grava o entregável (recalcula da
+      // extração gravada e confere a impressão do que está na tela). Mesmo
+      // fluxo de duplicidade/substituir do Mercado Livre.
       if (modoShopeeApi) {
-        setErro({ mensagem: "Salvar e publicar o fechamento da API Shopee ainda não está disponível. Baixe o Excel.", codigo: "shopee_api_sem_persistencia", status: 0 });
-        return;
+        const ctxShopee = contextoDoProcessamentoRef.current;
+        if (!ctxShopee || ctxShopee.clienteSlug !== clienteSlug || ctxShopee.clienteContaId !== clienteContaId || ctxShopee.periodo !== periodo) {
+          setErro({ mensagem: "O contexto mudou desde o processamento. Processe novamente.", codigo: "contexto", status: 0 });
+          setEstado("form");
+          return;
+        }
+        if (!processamento.extracao?.id || !processamento.resultadoSha256) {
+          setErro({ mensagem: processamento.avisoPersistencia?.mensagem || "Este resultado não tem extração gravada; processe de novo antes de salvar.", codigo: "shopee_sem_extracao", status: 0 });
+          return;
+        }
+        abortRef.current?.abort();
+        const controladorShopee = new AbortController();
+        abortRef.current = controladorShopee;
+        setEstado("salvando");
+        setErro(null);
+        try {
+          const r = await salvarFechamentoShopeeApi(
+            {
+              clienteSlug,
+              clienteContaId,
+              periodo,
+              ajustes: processamento.ajustesEnviados || ajustes,
+              extracaoId: processamento.extracao.id,
+              resultadoSha256: processamento.resultadoSha256,
+              substituir,
+            },
+            { signal: controladorShopee.signal }
+          );
+          if (controladorShopee.signal.aborted) return;
+          const entrega = r?.entrega || null;
+          setEntregaSalva(entrega);
+          setDuplicidade(null);
+          setEstado("salvo");
+          onSalvo?.(entrega);
+          return entrega;
+        } catch (err) {
+          if (err?.name === "AbortError") return;
+          if (err instanceof FechamentoApiError && err.codigo === "ENTREGA_JA_EXISTE") {
+            setDuplicidade({ entregaId: err.entregaId, publicado: err.publicado });
+            setEstado("preview");
+            return;
+          }
+          setErro(normalizarErro(err));
+          setEstado("preview");
+          return;
+        }
       }
       if (divergente && !confirmouDivergencia && !substituir) {
         setErro({ mensagem: "Confirme a divergência de competência antes de salvar.", codigo: "divergencia", status: 0 });
@@ -711,6 +785,10 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
     modoApi,
     modoShopeeApi,
     statusShopee,
+    // API Shopee: "salva" (extração gravada, sem Shopee) | "shopee" (nova extração)
+    origemShopee,
+    ultimaExtracaoShopee,
+    definirOrigemShopee: setOrigemShopeeEscolhida,
     definirFonte,
     fonteTrocaPendente,
     confirmarTrocaFonte,

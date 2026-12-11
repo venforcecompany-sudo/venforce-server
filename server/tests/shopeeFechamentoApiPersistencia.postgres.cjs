@@ -177,6 +177,17 @@ async function main() {
     await rejeita("cálculo lido por outra Conta → 404", () => svc.obterCalculoShopeeApi({ clienteSlugRaw: "outro", clienteContaIdRaw: 8, periodoRaw: "2026-11", calculoIdRaw: s1.calculo.id }, deps), (e) => e.code === "CALCULO_NAO_ENCONTRADO");
     await rejeita("Conta 9 (fora do piloto) não processa", () => svc.gerarFechamentoShopeeApi({ ...P, clienteContaIdRaw: 9, origem: "salva" }, deps), (e) => e.code === "FECHAMENTO_API_FORA_DO_PILOTO");
 
+    // Publicação ao cliente: bloqueada no servidor até homologar o relatório público
+    const { publicarEntrega } = require("../services/entregasClienteService");
+    delete process.env.SHOPEE_FECHAMENTO_API_PUBLICACAO;
+    await rejeita("publicar entrega Shopee API → 409 não homologada", () => publicarEntrega({ idRaw: s1.entrega.id }), (e) => e.statusCode === 409 && e.code === "PUBLICACAO_SHOPEE_API_NAO_HOMOLOGADA");
+    const tok = await pool.query("SELECT publicado, token_publico FROM entregas_cliente WHERE id = $1", [s1.entrega.id]);
+    eq("recusa não gera link nem publica", [tok.rows[0].publicado, tok.rows[0].token_publico], [false, null]);
+    process.env.SHOPEE_FECHAMENTO_API_PUBLICACAO = "true";
+    const pub = await publicarEntrega({ idRaw: s1.entrega.id });
+    ok("com a flag de homologação, publica normalmente", pub.entrega.publicado === true && !!pub.entrega.token_publico);
+    delete process.env.SHOPEE_FECHAMENTO_API_PUBLICACAO;
+
     // A Conta some → extrações e cálculos vão junto (cascata NO ACTION resolvida no statement)
     await pool.query("DELETE FROM entregas_cliente");
     await pool.query("DELETE FROM cliente_contas WHERE id = 7");

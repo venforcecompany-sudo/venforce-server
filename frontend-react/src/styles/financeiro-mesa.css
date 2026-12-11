@@ -421,3 +421,11 @@
 }
 .vf-fin-custo-rapido__aviso { display: flex; align-items: center; justify-content: space-between; gap: var(--vf-sp-3, 12px); flex-wrap: wrap; }
 .vf-fin-custo-rapido__motivo { margin-top: var(--vf-sp-2, 8px); }
+
+/* Fechamento Shopee via API — crédito dentro do repasse (frete do comprador,
+   subsídio de frete) na cascata "Da receita ao resultado". */
+.vf-fin-mesa-cascata__barra.is-entrada { background: var(--vf-success-border, var(--vf-success)); }
+.vf-fin-shopee-nota { font-weight: 400; }
+.vf-fin-shopee-origem { display: flex; align-items: flex-start; gap: var(--vf-space-2, 8px); cursor: pointer; }
+.vf-fin-shopee-origem input { margin-top: 3px; flex: none; }
+.vf-fin-shopee-origem > span { min-width: 0; }
