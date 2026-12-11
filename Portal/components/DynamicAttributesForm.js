@@ -13,8 +13,32 @@
       .replace(/'/g, "&#39;");
   }
 
+  // Medidas da embalagem do vendedor: a categoria as traz "hidden" e sem
+  // required, mas o ML recusa o anúncio sem elas. Ficam visíveis e obrigatórias
+  // (fora do formulário o salvamento automático as apagaria do rascunho).
+  const EMBALAGEM = ["SELLER_PACKAGE_HEIGHT", "SELLER_PACKAGE_WIDTH", "SELLER_PACKAGE_LENGTH", "SELLER_PACKAGE_WEIGHT"];
+
+  function isEmbalagem(attr) {
+    return !!(attr && EMBALAGEM.indexOf(String(attr.id)) >= 0 && !(attr.tags && attr.tags.read_only));
+  }
+
   function isRequired(attr) {
-    return !!(attr && (attr.required || (attr.tags && (attr.tags.required || attr.tags.catalog_required))));
+    return !!(attr && (attr.required || isEmbalagem(attr) || (attr.tags && (attr.tags.required || attr.tags.catalog_required))));
+  }
+
+  function normNome(v) {
+    return String(v == null ? "" : v).trim().toLowerCase();
+  }
+
+  // Valor sugerido pelo ML com o mesmo id ou, na falta dele, o mesmo nome.
+  function acharValor(values, current) {
+    const vid = String((current && current.value_id) || "");
+    const nome = normNome(current && current.value_name);
+    return (
+      values.find(function (v) { return vid && String(v.id) === vid; }) ||
+      values.find(function (v) { return nome && normNome(v.name) === nome; }) ||
+      null
+    );
   }
 
   function renderField(attr, valor) {
@@ -28,12 +52,23 @@
     let control = "";
     const current = valor || {};
 
-    if (values.length > 0 && (attr.value_type === "list" || attr.value_type === "boolean" || values.length <= 40)) {
+    // Select fechado só para "list" e "boolean". Nos demais tipos (ex.: Marca,
+    // value_type "string") os valores do ML são só sugestões e o seller pode
+    // ter outro: vira texto livre com as sugestões num datalist.
+    if (values.length > 0 && (attr.value_type === "list" || attr.value_type === "boolean")) {
+      const escolhido = acharValor(values, current);
+      // Valor salvo que não está entre as opções (ex.: veio de um clone): fica
+      // como opção extra para não sumir no primeiro salvamento automático.
+      const extra =
+        !escolhido && current.value_id
+          ? ['<option value="' + escapeHtml(current.value_id) + '" selected>' +
+              escapeHtml(current.value_name || current.value_id) + "</option>"]
+          : [];
       const opts = ['<option value="">Selecione...</option>']
+        .concat(extra)
         .concat(
           values.map(function (v) {
-            const selected =
-              String(current.value_id || "") === String(v.id) ? " selected" : "";
+            const selected = escolhido && String(escolhido.id) === String(v.id) ? " selected" : "";
             return (
               '<option value="' +
               escapeHtml(v.id) +
@@ -92,19 +127,27 @@
         "</select>" +
         "</div>";
     } else {
+      const sugestao = values.length ? acharValor(values, current) : null;
+      const listId = id + "-sugestoes";
       control =
         '<input type="text" class="vf-input cam-attr-input" data-attr-id="' +
         escapeHtml(attr.id) +
         '" data-mode="string" id="' +
         id +
         '" value="' +
-        escapeHtml(current.value_name || "") +
+        escapeHtml(current.value_name || (sugestao && sugestao.name) || "") +
         '" placeholder="' +
         escapeHtml(attr.name || "") +
         '"' +
+        (values.length ? ' list="' + listId + '" autocomplete="off"' : "") +
         (required ? " required" : "") +
         (attr.value_max_length ? ' maxlength="' + attr.value_max_length + '"' : "") +
-        " />";
+        " />" +
+        (values.length
+          ? '<datalist id="' + listId + '">' +
+            values.map(function (v) { return '<option value="' + escapeHtml(v.name) + '"></option>'; }).join("") +
+            "</datalist>"
+          : "");
     }
 
     return (
@@ -168,7 +211,9 @@
 
       const name = String(input.value || "").trim();
       if (!name) return;
-      result.push({ id: attrId, value_name: name });
+      // Texto igual a uma sugestão do ML vai com o value_id dela.
+      const sugerido = Array.isArray(meta.values) ? acharValor(meta.values, { value_name: name }) : null;
+      result.push(sugerido ? { id: attrId, value_id: String(sugerido.id), value_name: sugerido.name } : { id: attrId, value_name: name });
     });
 
     return result;

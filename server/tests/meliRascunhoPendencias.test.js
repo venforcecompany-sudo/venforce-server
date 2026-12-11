@@ -116,4 +116,30 @@ function completo(over) {
   console.log("ok — modelo User Products");
 }
 
+// 7) Medidas da embalagem: a categoria real as traz "hidden" e sem required,
+//    mas o ML recusa sem elas. Viram bloqueio do seller; as read_only não.
+{
+  const categoria = [
+    { id: "BRAND", name: "Marca", required: true, tags: { required: true } },
+    { id: "SELLER_PACKAGE_HEIGHT", name: "Altura da embalagem", value_type: "number_unit", tags: { hidden: true } },
+    { id: "SELLER_PACKAGE_WEIGHT", name: "Peso da embalagem", value_type: "number_unit", tags: { hidden: true } },
+    { id: "PACKAGE_HEIGHT", name: "Altura (ML)", value_type: "number_unit", tags: { hidden: true, read_only: true } },
+  ];
+  const sem = calcularPendencias(completo({ attributes: [{ id: "BRAND", value_name: "Rikam" }] }), { atributosCategoria: categoria });
+  const altura = sem.itens.find((i) => i.id === "atributo:SELLER_PACKAGE_HEIGHT");
+  assert.ok(altura && altura.bloqueia === true && altura.quem === "seller");
+  assert.ok(sem.itens.find((i) => i.id === "atributo:SELLER_PACKAGE_WEIGHT"));
+  assert.ok(!sem.itens.some((i) => i.id === "atributo:PACKAGE_HEIGHT"), "read_only não vira pendência");
+  const com = calcularPendencias(
+    completo({ attributes: [
+      { id: "BRAND", value_name: "Rikam" },
+      { id: "SELLER_PACKAGE_HEIGHT", value_name: "15 cm" },
+      { id: "SELLER_PACKAGE_WEIGHT", value_name: "200 g" },
+    ] }),
+    { atributosCategoria: categoria }
+  );
+  assert.ok(!com.itens.some((i) => /SELLER_PACKAGE/.test(i.id)));
+  console.log("ok — medidas da embalagem cobradas mesmo hidden");
+}
+
 console.log("\nTodos os testes de meliRascunhoPendencias passaram.");
