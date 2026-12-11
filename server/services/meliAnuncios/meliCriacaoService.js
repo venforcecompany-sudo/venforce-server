@@ -9,6 +9,8 @@
 
 const { mlFetch } = require("../../utils/mlClient");
 const anunciosService = require("./meliAnunciosService");
+const familia = require("./meliVariacoesFamilia");
+const { tipoAnuncioPermitido, LIMITE_FRETE_GRATIS } = require("./meliCriacaoExtrasService");
 
 const _dbModule = require("../../config/database");
 const db =
@@ -223,14 +225,6 @@ function validarDadosPublicacao(dados, opcoes = {}) {
         sugestao: "Informe um nome genérico do produto (ex.: Fone JBL Tune 520BT). O Mercado Livre monta o título a partir dele.",
       });
     }
-    const variacoes = Array.isArray(d.variations) ? d.variations.filter(Boolean) : [];
-    if (variacoes.length) {
-      erros.push({
-        campo: "variations",
-        mensagem: "Esta conta usa o modelo novo do Mercado Livre, que não aceita variações num mesmo anúncio.",
-        sugestao: "Publique cada variação (cor, tamanho) como um anúncio com o mesmo nome do produto.",
-      });
-    }
   } else if (!title) {
     erros.push({
       campo: "title",
@@ -262,8 +256,15 @@ function validarDadosPublicacao(dados, opcoes = {}) {
     });
   }
 
+  // Com variações, o estoque é de cada variação (a vazia usa o principal).
+  const variacoes = familia.variacoesDe(d);
+  erros.push(...familia.validarVariacoes(d));
   const qty = Number(d.available_quantity);
-  if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
+  const estoqueNasVariacoes = variacoes.length > 0 && variacoes.every((v) => {
+    const q = Number(v.available_quantity);
+    return v.available_quantity != null && v.available_quantity !== "" && Number.isInteger(q) && q > 0;
+  });
+  if (!estoqueNasVariacoes && (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty))) {
     erros.push({
       campo: "available_quantity",
       mensagem: "Estoque deve ser um número inteiro positivo.",
@@ -299,7 +300,13 @@ function validarDadosPublicacao(dados, opcoes = {}) {
     erros.push({
       campo: "listing_type_id",
       mensagem: "Tipo de anúncio é obrigatório.",
-      sugestao: "Selecione gold_special, gold_pro ou outro tipo disponível.",
+      sugestao: "Escolha Clássico ou Premium.",
+    });
+  } else if (!tipoAnuncioPermitido(d.listing_type_id)) {
+    erros.push({
+      campo: "listing_type_id",
+      mensagem: "Tipo de anúncio inválido.",
+      sugestao: "Escolha Clássico ou Premium.",
     });
   }
 
@@ -339,6 +346,12 @@ function validarDadosPublicacao(dados, opcoes = {}) {
       .map((a) => String(a.id))
   );
 
+  // Atributo de variação (cor, tamanho…) vem de cada variação.
+  for (const v of variacoes) {
+    for (const c of Array.isArray(v.attribute_combinations) ? v.attribute_combinations : []) {
+      if (c && c.id) filled.add(String(c.id));
+    }
+  }
   for (const attrId of requiredAttrs) {
     if (!filled.has(String(attrId))) {
       erros.push({
@@ -548,8 +561,15 @@ function montarPayloadItem(dados, opcoes = {}) {
   // Sem frete informado o ML assume ME1 e recusa conta que não tem
   // ("User has not mode me1"): o padrão é Mercado Envios (me2).
   payload.shipping = d.shipping && typeof d.shipping === "object" && d.shipping.mode
-    ? d.shipping
+    ? { ...d.shipping }
     : { mode: "me2", ...(d.shipping && typeof d.shipping === "object" ? d.shipping : {}) };
+  // Quem paga o frete: "gratis" (o vendedor oferece) ou "comprador". A partir
+  // de R$ 79 o ML obriga o frete grátis, então vai true de qualquer jeito.
+  if (d.frete === "gratis" || d.frete === "comprador") {
+    const precos = [Number(d.price), ...variations.map((v) => Number(v.price))].filter((p) => Number.isFinite(p));
+    const maior = precos.length ? Math.max(...precos) : 0;
+    payload.shipping.free_shipping = d.frete === "gratis" || maior >= LIMITE_FRETE_GRATIS;
+  }
 
   // Conta de marca (loja oficial) precisa dizer em qual loja o anúncio entra.
   if (d.official_store_id != null && String(d.official_store_id).trim() !== "") {
@@ -797,13 +817,15 @@ async function obterTiposAnuncio(clienteId, mlUserId = null) {
   if (!resp.ok) {
     return mapearErroMl(resp.data, resp.status);
   }
+  // Só Clássico e Premium, nessa ordem (os outros tipos não servem à operação).
   const types = Array.isArray(resp.data) ? resp.data : [];
+  const ordem = ["gold_special", "gold_pro"];
   return {
     ok: true,
-    listingTypes: types.map((t) => ({
-      id: t.id,
-      name: t.name,
-    })),
+    listingTypes: types
+      .filter((t) => t && tipoAnuncioPermitido(t.id))
+      .sort((a, b) => ordem.indexOf(a.id) - ordem.indexOf(b.id))
+      .map((t) => ({ id: t.id, name: t.id === "gold_special" ? "Clássico" : "Premium" })),
   };
 }
 
@@ -1183,10 +1205,11 @@ async function createMercadoLivreItem({
   clienteContaId = null,
   dados,
   createdBy,
+  statusConta: statusPronto = null,
 }) {
   await ensureSchema();
 
-  const statusConta = await obterStatusConta(clienteId, clienteContaId);
+  const statusConta = statusPronto || await obterStatusConta(clienteId, clienteContaId);
   if (!statusConta.ok || !statusConta.tokenValido) {
     return {
       ok: false,
@@ -1237,6 +1260,14 @@ async function createMercadoLivreItem({
     };
   }
 
+  // Variações: no modelo novo viram uma família de anúncios (publicarAnuncio);
+  // no clássico, o array variations do próprio anúncio.
+  if (familia.variacoesDe(dados).length) {
+    if (statusConta.modeloUserProducts) {
+      return publicarAnuncio({ clienteId, clienteSlug, clienteContaId, dados, createdBy });
+    }
+    dados = familia.dadosClassicosComVariacoes(dados);
+  }
   dados = completarLojaOficial(dados, statusConta);
   const opcoesModelo = {
     modeloUserProducts: !!statusConta.modeloUserProducts,
@@ -1432,7 +1463,105 @@ async function createMercadoLivreItem({
         normalizarFaixasPrecoAtacado(dados.precoAtacado)
       : [],
     publicacaoId: registro && registro.id,
+    mlUserId: statusConta.mlUserId,
+    price: item.price != null ? item.price : payload.price,
     item,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Publicação com variações
+// -----------------------------------------------------------------------------
+// Modelo novo (User Products): cada variação vira um POST /items com o mesmo
+// family_name — o ML agrupa na família. Antes de escrever, TODAS passam pelo
+// /items/validate (uma recusa não deixa a família pela metade por erro de
+// cadastro). Se o POST de uma falhar mesmo assim, as já criadas voltam em
+// `itens` e, na próxima tentativa (`jaPublicados`), não são recriadas.
+// Modelo clássico: um anúncio só, com o array variations.
+async function publicarAnuncio({ clienteId, clienteSlug, clienteContaId = null, dados, createdBy, jaPublicados = [] }) {
+  const variacoes = familia.variacoesDe(dados);
+  if (!variacoes.length) {
+    const r = await createMercadoLivreItem({ clienteId, clienteSlug, clienteContaId, dados, createdBy });
+    if (!r.ok) return r;
+    return { ...r, itens: [{ chave: "unico", rotulo: null, item_id: r.item_id, permalink: r.permalink, status: r.status, preco: r.price }] };
+  }
+
+  const statusConta = await obterStatusConta(clienteId, clienteContaId);
+  if (!statusConta.modeloUserProducts) {
+    const r = await createMercadoLivreItem({ clienteId, clienteSlug, clienteContaId, dados, createdBy, statusConta });
+    if (!r.ok) return r;
+    return { ...r, itens: [{ chave: "unico", rotulo: null, item_id: r.item_id, permalink: r.permalink, status: r.status, preco: r.price }] };
+  }
+
+  // Regras da família inteira (combinações repetidas etc.) antes de tudo.
+  const geral = validarDadosPublicacao(completarLojaOficial(dados, statusConta), {
+    modeloUserProducts: true, lojaOficialObrigatoria: !!statusConta.contaMarca,
+  }).filter((e) => e.campo === "variations");
+  if (geral.length) {
+    return {
+      ok: false, codigo: "VALIDACAO", motivo: geral[0].mensagem, http: 400,
+      erros: geral.map((e) => ({ codigo: "validation", campo: e.campo, mensagem: e.mensagem, sugestao: e.sugestao })),
+      itens: [],
+    };
+  }
+
+  const feitos = new Map((Array.isArray(jaPublicados) ? jaPublicados : []).filter((i) => i && i.item_id).map((i) => [i.chave, i]));
+  const pendentes = variacoes
+    .map((v, i) => ({ v, i, chave: familia.chaveDaVariacao(v, i), rotulo: familia.rotuloDaVariacao(v) }))
+    .filter((x) => !feitos.has(x.chave));
+
+  // 1) Todas no /items/validate.
+  const recusas = [];
+  for (const x of pendentes) {
+    const r = await validarNoMercadoLivre({
+      clienteId, clienteContaId, dados: familia.dadosDaVariacao(dados, x.v), statusConta,
+    });
+    if (!r.ok) return { ...r, itens: [...feitos.values()] };
+    if (!r.valido) {
+      for (const e of r.erros || []) recusas.push({ ...e, mensagem: `Variação ${x.i + 1}${x.rotulo ? ` (${x.rotulo})` : ""}: ${e.mensagem}` });
+    }
+  }
+  if (recusas.length) {
+    return { ok: false, codigo: "VALIDACAO_ML", motivo: recusas[0].mensagem, erros: recusas, http: 400, itens: [...feitos.values()] };
+  }
+
+  // 2) Um POST por variação, na ordem.
+  const itens = variacoes.map((v, i) => feitos.get(familia.chaveDaVariacao(v, i))).filter(Boolean);
+  let primeiro = null;
+  for (const x of pendentes) {
+    const r = await createMercadoLivreItem({
+      clienteId, clienteSlug, clienteContaId, dados: familia.dadosDaVariacao(dados, x.v), createdBy, statusConta,
+    });
+    if (!r.ok) {
+      const prefixo = `Variação ${x.i + 1}${x.rotulo ? ` (${x.rotulo})` : ""}: `;
+      return {
+        ...r,
+        motivo: prefixo + (r.motivo || "o Mercado Livre recusou."),
+        erros: (r.erros || []).map((e) => ({ ...e, mensagem: prefixo + e.mensagem })),
+        itens,
+        parcial: itens.length > 0,
+      };
+    }
+    if (!primeiro) primeiro = r;
+    itens.push({ chave: x.chave, rotulo: x.rotulo, item_id: r.item_id, permalink: r.permalink, status: r.status, preco: r.price });
+  }
+  // Ordem da tela (as já publicadas antes entram no lugar delas).
+  const ordem = new Map(variacoes.map((v, i) => [familia.chaveDaVariacao(v, i), i]));
+  itens.sort((a, b) => (ordem.get(a.chave) ?? 0) - (ordem.get(b.chave) ?? 0));
+  const base = primeiro || {};
+  return {
+    ok: true,
+    item_id: itens[0] && itens[0].item_id,
+    permalink: itens[0] && itens[0].permalink,
+    status: itens[0] && itens[0].status,
+    descricaoSalva: base.descricaoSalva != null ? base.descricaoSalva : true,
+    descricaoErro: base.descricaoErro || null,
+    precoAtacadoSolicitado: !!base.precoAtacadoSolicitado,
+    precoAtacadoSalvo: base.precoAtacadoSalvo != null ? base.precoAtacadoSalvo : null,
+    precoAtacadoErro: base.precoAtacadoErro || null,
+    publicacaoId: base.publicacaoId || null,
+    mlUserId: statusConta.mlUserId,
+    itens,
   };
 }
 
@@ -1440,8 +1569,8 @@ async function createMercadoLivreItem({
 // payload do POST /items. 204 = o ML aceitaria; 400 = lista de causas, já
 // traduzidas por mapearErroMl para o campo do formulário. Não grava nada.
 // Ver documentacao_api_meli/validador-de-publicacoes.md.
-async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }) {
-  const statusConta = await obterStatusConta(clienteId, clienteContaId);
+async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados, statusConta: statusPronto = null }) {
+  const statusConta = statusPronto || await obterStatusConta(clienteId, clienteContaId);
   if (!statusConta.ok || !statusConta.tokenValido) {
     return {
       ok: false,
@@ -1456,6 +1585,11 @@ async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }
     modeloUserProducts: !!statusConta.modeloUserProducts,
     lojaOficialObrigatoria: !!statusConta.contaMarca,
   };
+  const variacoes = familia.variacoesDe(dados);
+  if (variacoes.length && opcoesModelo.modeloUserProducts) {
+    return validarFamiliaNoMercadoLivre({ clienteId, clienteContaId, dados, statusConta, opcoesModelo, variacoes });
+  }
+  if (variacoes.length) dados = familia.dadosClassicosComVariacoes(dados);
   const errosLocais = validarDadosPublicacao(dados, opcoesModelo);
   if (errosLocais.length) {
     return {
@@ -1523,6 +1657,43 @@ async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }
     motivo: mapped.motivo,
     erros: mapped.erros || [],
     modeloUserProducts: opcoesModelo.modeloUserProducts,
+  };
+}
+
+// Modelo novo com variações: cada variação é checada como o anúncio que vai
+// virar. As recusas voltam com "Variação N (rótulo):" na frente.
+async function validarFamiliaNoMercadoLivre({ clienteId, clienteContaId, dados, statusConta, opcoesModelo, variacoes }) {
+  const geral = validarDadosPublicacao(dados, opcoesModelo).filter((e) => e.campo === "variations");
+  if (geral.length) {
+    return {
+      ok: true, valido: false, origem: "local", codigo: "VALIDACAO", motivo: geral[0].mensagem,
+      erros: geral.map((e) => ({ codigo: "validation", campo: e.campo, mensagem: e.mensagem, sugestao: e.sugestao })),
+      modeloUserProducts: true,
+    };
+  }
+  const erros = [];
+  const avisos = [];
+  let origem = null;
+  for (let i = 0; i < variacoes.length; i += 1) {
+    const v = variacoes[i];
+    const rotulo = familia.rotuloDaVariacao(v);
+    const prefixo = `Variação ${i + 1}${rotulo ? ` (${rotulo})` : ""}: `;
+    const r = await validarNoMercadoLivre({
+      clienteId, clienteContaId, dados: familia.dadosDaVariacao(dados, v), statusConta,
+    });
+    if (!r.ok) return r;
+    for (const a of r.avisos || []) avisos.push({ ...a, mensagem: prefixo + a.mensagem });
+    if (!r.valido) {
+      origem = origem === "mercado_livre" ? origem : r.origem;
+      for (const e of r.erros || []) erros.push({ ...e, mensagem: prefixo + e.mensagem });
+    }
+  }
+  if (!erros.length) {
+    return { ok: true, valido: true, erros: [], avisos, variacoes: variacoes.length, modeloUserProducts: true };
+  }
+  return {
+    ok: true, valido: false, origem, codigo: "VALIDACAO", motivo: erros[0].mensagem, erros, avisos,
+    variacoes: variacoes.length, modeloUserProducts: true,
   };
 }
 
@@ -1639,6 +1810,7 @@ module.exports = {
   cadastrarPrecosAtacado,
   mapearErroMl,
   createMercadoLivreItem,
+  publicarAnuncio,
   validarNoMercadoLivre,
   retryPrecosAtacado,
   ERROS_CONHECIDOS,

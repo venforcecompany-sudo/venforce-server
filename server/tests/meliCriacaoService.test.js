@@ -57,6 +57,7 @@ const {
   normalizarFaixasPrecoAtacado,
   cadastrarPrecosAtacado,
   createMercadoLivreItem,
+  publicarAnuncio,
   retryPrecosAtacado,
   validarNoMercadoLivre,
   TITLE_MAX,
@@ -571,11 +572,35 @@ function respostaPrecos(faixas) {
     assert.strictEqual(legado.family_name, undefined, "legado: não manda family_name");
     assert.strictEqual(legado.title, "Fone Bluetooth Premium Com Case");
 
+    // Variações bem preenchidas valem no modelo novo (cada uma vira um anúncio).
     const errosVar = validarDadosPublicacao(
       baseDados({ variations: [{ attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] }] }),
       opcoes
     );
-    assert.ok(errosVar.some((e) => e.campo === "variations"));
+    assert.ok(!errosVar.some((e) => e.campo === "variations"));
+    const repetida = validarDadosPublicacao(
+      baseDados({ variations: [
+        { attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] },
+        { attribute_combinations: [{ id: "COLOR", value_name: "preto" }] },
+      ] }),
+      opcoes
+    );
+    assert.ok(repetida.some((e) => e.campo === "variations" && /repete/.test(e.mensagem)));
+    const camposDiferentes = validarDadosPublicacao(
+      baseDados({ variations: [
+        { attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] },
+        { attribute_combinations: [{ id: "SIZE", value_name: "M" }] },
+      ] }),
+      opcoes
+    );
+    assert.ok(camposDiferentes.some((e) => /mesmos atributos/.test(e.mensagem)));
+    // Só Clássico e Premium.
+    assert.ok(validarDadosPublicacao(baseDados({ listing_type_id: "free" })).some((e) => e.campo === "listing_type_id"));
+    // Frete: comprador paga abaixo de R$ 79; acima o ML obriga o grátis.
+    assert.strictEqual(montarPayloadItem(baseDados({ price: 50, frete: "comprador" })).shipping.free_shipping, false);
+    assert.strictEqual(montarPayloadItem(baseDados({ price: 50, frete: "gratis" })).shipping.free_shipping, true);
+    assert.strictEqual(montarPayloadItem(baseDados({ price: 99, frete: "comprador" })).shipping.free_shipping, true);
+    assert.strictEqual(montarPayloadItem(baseDados()).shipping.free_shipping, undefined, "sem escolha, não mexe");
     const errosNome = validarDadosPublicacao(baseDados({ title: "" }), opcoes);
     assert.ok(errosNome.some((e) => e.campo === "family_name"));
     const tituloLongo = validarDadosPublicacao(baseDados({ title: "x".repeat(TITLE_MAX + 5) }), opcoes);
@@ -606,6 +631,93 @@ function respostaPrecos(faixas) {
     assert.strictEqual(corpo.family_name, "Fone Premium");
     assert.strictEqual(corpo.title, undefined);
     console.log("ok — conta UP publica com family_name");
+  }
+
+  // Conta UP com variações: valida todas, depois um POST por variação, mesmo
+  // family_name, atributo de variação em cada uma. Retomada pula as já criadas.
+  {
+    const fam = baseDados({
+      family_name: "Camiseta Dry",
+      price: 100,
+      attributes: [{ id: "BRAND", value_name: "Genérica" }, { id: "COLOR", value_name: "Branco" }],
+      variations: [
+        { id: "v1", attribute_combinations: [{ id: "COLOR", name: "Cor", value_name: "Preto" }], available_quantity: 3, seller_custom_field: "CAM-P" },
+        { id: "v2", attribute_combinations: [{ id: "COLOR", name: "Cor", value_name: "Azul" }], price: 110, gtin: "7890000000001",
+          pictures: [{ source: "https://http2.mlstatic.com/azul.jpg" }] },
+      ],
+    });
+    let n = 0;
+    chamadasMl.length = 0;
+    mlFetchImpl = async (_c, path, options) => {
+      if (path === "/users/123456") {
+        const r = respostaUsuarioBusiness();
+        r.data.tags = ["normal", "user_product_seller"];
+        return r;
+      }
+      if (path === "/items/validate") return { ok: true, status: 204, data: null };
+      if (path === "/items" && options && options.method === "POST") {
+        n += 1;
+        const corpo = JSON.parse(options.body);
+        return { ok: true, status: 201, data: { id: "MLBF" + n, status: "active", price: corpo.price } };
+      }
+      return { ok: true, status: 200, data: {} };
+    };
+    const r = await publicarAnuncio({ clienteId: 1, clienteSlug: "cliente-teste", dados: fam, createdBy: 1 });
+    assert.strictEqual(r.ok, true, JSON.stringify(r));
+    assert.strictEqual(r.itens.length, 2);
+    assert.deepStrictEqual(r.itens.map((i) => i.item_id), ["MLBF1", "MLBF2"]);
+    assert.strictEqual(chamadasMl.filter((c) => c[1] === "/items/validate").length, 2, "valida as duas antes");
+    const posts = chamadasMl.filter((c) => c[1] === "/items").map((c) => JSON.parse(c[2].body));
+    assert.strictEqual(posts.length, 2);
+    assert.ok(posts.every((p) => p.family_name === "Camiseta Dry" && p.title === undefined && !p.variations));
+    assert.deepStrictEqual(posts[0].attributes.filter((a) => a.id === "COLOR").map((a) => a.value_name), ["Preto"]);
+    assert.strictEqual(posts[0].available_quantity, 3);
+    assert.strictEqual(posts[0].seller_custom_field, "CAM-P");
+    assert.strictEqual(posts[0].price, 100);
+    assert.strictEqual(posts[1].price, 110);
+    assert.strictEqual(posts[1].pictures[0].source, "https://http2.mlstatic.com/azul.jpg");
+    assert.ok(posts[1].attributes.some((a) => a.id === "GTIN" && a.value_name === "7890000000001"));
+
+    // Retomada: v1 já publicada → só v2 sai.
+    n = 10;
+    chamadasMl.length = 0;
+    const r2 = await publicarAnuncio({
+      clienteId: 1, clienteSlug: "cliente-teste", dados: fam, createdBy: 1,
+      jaPublicados: [{ chave: "v1", item_id: "MLBF1", preco: 100 }],
+    });
+    assert.strictEqual(r2.ok, true);
+    assert.deepStrictEqual(r2.itens.map((i) => i.item_id), ["MLBF1", "MLBF11"]);
+    assert.strictEqual(chamadasMl.filter((c) => c[1] === "/items").length, 1);
+
+    // Uma recusa no validate: nada é criado.
+    chamadasMl.length = 0;
+    mlFetchImpl = async (_c, path, options) => {
+      if (path === "/users/123456") {
+        const u = respostaUsuarioBusiness();
+        u.data.tags = ["normal", "user_product_seller"];
+        return u;
+      }
+      if (path === "/items/validate") {
+        const corpo = JSON.parse(options.body);
+        const azul = corpo.attributes.some((a) => a.value_name === "Azul");
+        return azul
+          ? { ok: false, status: 400, data: { message: "Validation error", cause: [{ type: "error", code: "item.attributes.invalid", message: "bad" }] } }
+          : { ok: true, status: 204, data: null };
+      }
+      if (path === "/items") throw new Error("não devia criar");
+      return { ok: true, status: 200, data: {} };
+    };
+    const r3 = await publicarAnuncio({ clienteId: 1, clienteSlug: "cliente-teste", dados: fam, createdBy: 1 });
+    assert.strictEqual(r3.ok, false);
+    assert.ok(r3.motivo.startsWith("Variação 2 (Azul)"), r3.motivo);
+    assert.ok(!chamadasMl.some((c) => c[1] === "/items"));
+
+    // Validar no ML: uma checagem por variação.
+    chamadasMl.length = 0;
+    const v = await validarNoMercadoLivre({ clienteId: 1, dados: fam });
+    assert.strictEqual(v.valido, false);
+    assert.strictEqual(chamadasMl.filter((c) => c[1] === "/items/validate").length, 2);
+    console.log("ok — variações no modelo novo viram uma família de anúncios");
   }
 
   // --- /items/validate --------------------------------------------------------

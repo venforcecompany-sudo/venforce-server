@@ -103,6 +103,18 @@ function calcularPendencias(dados, contexto = {}) {
 
   // --- Ficha técnica ---------------------------------------------------------
   const preenchidos = mapaDeAtributos(d.attributes);
+  // Atributo de variação (cor, tamanho…) preenchido em todas as variações
+  // conta como preenchido na ficha.
+  const variacoes = (Array.isArray(d.variations) ? d.variations : []).filter(Boolean);
+  if (variacoes.length) {
+    const porId = new Map();
+    for (const v of variacoes) {
+      for (const c of Array.isArray(v.attribute_combinations) ? v.attribute_combinations : []) {
+        if (c && c.id && atributoPreenchido(c)) porId.set(String(c.id), (porId.get(String(c.id)) || 0) + 1);
+      }
+    }
+    for (const [id, n] of porId) if (n === variacoes.length && !preenchidos.has(id)) preenchidos.set(id, { id });
+  }
   let opcionaisVazios = 0;
   let obrigatorios = 0;
   let obrigatoriosOk = 0;
@@ -153,8 +165,16 @@ function calcularPendencias(dados, contexto = {}) {
     add({ id: "preco", secao: "preco", campo: "price", rotulo: "Preço de venda", quem: "operacao", bloqueia: true });
   }
   const qtd = Number(d.available_quantity);
-  if (!Number.isInteger(qtd) || qtd <= 0) {
+  const estoqueNasVariacoes = variacoes.length > 0 && variacoes.every((v) => {
+    const q = Number(v.available_quantity);
+    return v.available_quantity != null && v.available_quantity !== "" && Number.isInteger(q) && q > 0;
+  });
+  if (!estoqueNasVariacoes && (!Number.isInteger(qtd) || qtd <= 0)) {
     add({ id: "estoque", secao: "preco", campo: "available_quantity", rotulo: "Estoque disponível", quem: "seller", bloqueia: true });
+  }
+  // Imposto: sem ele não dá margem (a Base costuma trazer o padrão).
+  if (texto(d.imposto_pct) === "") {
+    add({ id: "imposto", secao: "preco", campo: "imposto_pct", rotulo: "Imposto (%)", quem: "operacao", detalhe: "Sem imposto não há margem." });
   }
   if (!texto(d.listing_type_id)) {
     add({ id: "tipo", secao: "preco", campo: "listing_type_id", rotulo: "Tipo de anúncio (Clássico/Premium)", quem: "operacao", bloqueia: true });
@@ -167,10 +187,12 @@ function calcularPendencias(dados, contexto = {}) {
   if (!texto(d.description)) {
     add({ id: "descricao", secao: "descricao", campo: "description", rotulo: "Descrição", quem: "operacao" });
   }
-  const variacoes = (Array.isArray(d.variations) ? d.variations : []).filter(Boolean);
-  if (modeloUP && variacoes.length) {
-    add({ id: "variacoes_up", secao: "variacoes", campo: "variations", rotulo: "Esta conta não aceita variações num anúncio: separe cada variação", quem: "operacao", bloqueia: true });
-  }
+  variacoes.forEach((v, i) => {
+    const combos = (Array.isArray(v.attribute_combinations) ? v.attribute_combinations : []).filter(atributoPreenchido);
+    if (!combos.length) {
+      add({ id: `variacao:${i}`, secao: "variacoes", campo: "variations", rotulo: `Variação ${i + 1}: escolha o que muda (cor, tamanho…)`, quem: "operacao", bloqueia: true });
+    }
+  });
 
   const porQuem = { operacao: 0, seller: 0 };
   for (const i of itens) porQuem[i.quem] = (porQuem[i.quem] || 0) + 1;

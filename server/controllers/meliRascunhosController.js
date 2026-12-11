@@ -11,6 +11,55 @@ const anunciosService = require("../services/meliAnuncios/meliAnunciosService");
 const criacaoService = require("../services/meliAnuncios/meliCriacaoService");
 const rascunhos = require("../services/meliAnuncios/meliRascunhosService");
 const { calcularPendencias } = require("../services/meliAnuncios/meliRascunhoPendencias");
+const extras = require("../services/meliAnuncios/meliCriacaoExtrasService");
+
+function numero(v) {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Imposto do rascunho vem em % (10 = 10%); a Base e o Motor usam fração.
+function aliquotaDe(dados) {
+  const pct = numero(dados && dados.imposto_pct);
+  return pct === null ? null : pct / 100;
+}
+
+async function mlUserIdDa(cliente, clienteContaId) {
+  const contexto = await anunciosService.resolverContextoConta({
+    clienteId: cliente.id, clienteContaId, requireUsableGrant: true,
+  });
+  return contexto && contexto.mlUserId ? String(contexto.mlUserId) : null;
+}
+
+// Depois de publicar: custo de cada MLB novo na Base e, se pedida, a entrada
+// na promoção. Nada aqui desfaz a publicação; o resultado vai para pos_json.
+async function posPublicacao({ cliente, clienteContaId, dados, itens, mlUserId, anterior = null }) {
+  const pos = { ...(anterior || {}), em: new Date().toISOString() };
+  const novos = (itens || []).filter((i) => i && i.item_id);
+  if (!pos.custo || !pos.custo.salvo) {
+    try {
+      pos.custo = await extras.salvarCustoNaBase({
+        clienteSlug: cliente.slug, clienteContaId, itens: novos, custo: dados.custo,
+        aliquota: aliquotaDe(dados), taxaFixa: dados.taxa_fixa, nome: dados.family_name || dados.title,
+      });
+    } catch (err) {
+      pos.custo = { ok: false, salvo: false, motivo: "erro" };
+    }
+  }
+  const promo = dados.promocao;
+  if (promo && promo.id && numero(promo.preco) > 0 && mlUserId) {
+    const jaOk = new Set(((pos.promocao && pos.promocao.itens) || []).filter((r) => r.status === "ok").map((r) => r.item_id));
+    const faltam = novos.filter((i) => !jaOk.has(i.item_id));
+    const resultados = await extras.aplicarPromocaoNosItens({
+      clienteId: cliente.id, mlUserId, promocao: promo,
+      itens: faltam.map((i) => ({ item_id: i.item_id, preco: i.preco })), precoBase: dados.price,
+    });
+    const antes = ((pos.promocao && pos.promocao.itens) || []).filter((r) => jaOk.has(r.item_id));
+    pos.promocao = { id: promo.id, tipo: promo.tipo || null, nome: promo.nome || null, itens: [...antes, ...resultados] };
+  }
+  return pos;
+}
 
 function extrairClienteContaId(valor) {
   return /^\d+$/.test(String(valor || "")) ? Number(valor) : null;
@@ -252,31 +301,48 @@ async function publicar(req, res) {
     if (!cliente) return;
     reservado = await rascunhos.reservarParaPublicar({ id: req.params.id, clienteId: cliente.id });
     const dados = reservado.dados_json || {};
-    const resultado = await criacaoService.createMercadoLivreItem({
+    const resultado = await criacaoService.publicarAnuncio({
       clienteId: cliente.id,
       clienteSlug: cliente.slug,
       clienteContaId: reservado.cliente_conta_id,
       dados,
       createdBy: req.user && req.user.id,
+      jaPublicados: Array.isArray(reservado.itens_json) ? reservado.itens_json : [],
     });
 
     if (!resultado.ok) {
-      const erro = { codigo: resultado.codigo, motivo: resultado.motivo, erros: resultado.erros || [], em: new Date().toISOString() };
-      await rascunhos.registrarFalhaPublicacao({ id: reservado.id, clienteId: cliente.id, erro, userId: req.user && req.user.id });
-      return res.status(resultado.http || 400).json({ ok: false, ...erro, statusMl: resultado.statusMl || null });
+      const itens = Array.isArray(resultado.itens) ? resultado.itens : [];
+      const erro = {
+        codigo: resultado.codigo, motivo: resultado.motivo, erros: resultado.erros || [], em: new Date().toISOString(),
+        ...(itens.length ? { publicados: itens.length } : {}),
+      };
+      const salvo = await rascunhos.registrarFalhaPublicacao({ id: reservado.id, clienteId: cliente.id, erro, userId: req.user && req.user.id, itens });
+      return res.status(resultado.http || 400).json({ ok: false, ...erro, itens: (salvo && salvo.itens) || itens, statusMl: resultado.statusMl || null });
     }
 
-    const rascunho = await rascunhos.concluirPublicacao({
+    let rascunho = await rascunhos.concluirPublicacao({
       id: reservado.id,
       clienteId: cliente.id,
       itemId: resultado.item_id,
       permalink: resultado.permalink,
       publicacaoId: resultado.publicacaoId || null,
       userId: req.user && req.user.id,
+      itens: resultado.itens || null,
     });
+    let pos = null;
+    try {
+      pos = await posPublicacao({
+        cliente, clienteContaId: reservado.cliente_conta_id, dados, itens: resultado.itens || [], mlUserId: resultado.mlUserId,
+      });
+      rascunho = (await rascunhos.registrarPosPublicacao({ id: reservado.id, clienteId: cliente.id, pos })) || rascunho;
+    } catch (err) {
+      console.error("[anuncios-meli] rascunhos.posPublicacao:", err && err.message);
+    }
     return res.status(201).json({
       ok: true,
       rascunho,
+      itens: resultado.itens || [],
+      pos,
       item_id: resultado.item_id,
       permalink: resultado.permalink,
       status: resultado.status,
@@ -299,7 +365,103 @@ async function publicar(req, res) {
   }
 }
 
+// POST /criacao/rascunhos/:id/promocao { clienteSlug }
+// Tenta de novo a promoção dos anúncios publicados que ainda não entraram.
+async function tentarPromocao(req, res) {
+  try {
+    const cliente = await resolverClienteOu404(req, res);
+    if (!cliente) return;
+    const rascunho = await rascunhos.lerRascunho({ id: req.params.id, clienteId: cliente.id });
+    if (rascunho.status !== "publicado") {
+      return res.status(409).json({ ok: false, codigo: "NAO_PUBLICADO", motivo: "Publique o anúncio antes de enviar para a promoção." });
+    }
+    const dados = rascunho.dados || {};
+    if (!dados.promocao || !dados.promocao.id) {
+      return res.status(400).json({ ok: false, codigo: "SEM_PROMOCAO", motivo: "Nenhuma promoção escolhida neste rascunho." });
+    }
+    const itens = rascunho.itens && rascunho.itens.length
+      ? rascunho.itens
+      : [{ item_id: rascunho.itemId, preco: dados.price }];
+    const mlUserId = await mlUserIdDa(cliente, rascunho.clienteContaId);
+    const pos = await posPublicacao({
+      cliente, clienteContaId: rascunho.clienteContaId, dados, itens, mlUserId, anterior: rascunho.pos,
+    });
+    const atualizado = await rascunhos.registrarPosPublicacao({ id: rascunho.id, clienteId: cliente.id, pos });
+    return res.json({ ok: true, pos, rascunho: atualizado });
+  } catch (err) {
+    return tratarErro(res, err, "rascunhos.tentarPromocao");
+  }
+}
+
+// GET /criacao/custos-padrao?clienteSlug&clienteContaId
+// Imposto e taxa fixa mais comuns da Base vinculada (padrão dos campos).
+async function custosPadrao(req, res) {
+  try {
+    const cliente = await resolverClienteOu404(req, res);
+    if (!cliente) return;
+    const r = await extras.custosPadrao({ clienteSlug: cliente.slug, clienteContaId: contaDe(req) });
+    return res.json({
+      ok: true,
+      base: r.base ? { slug: r.base.slug, nome: r.base.nome } : null,
+      imposto_pct: r.aliquota !== null ? Math.round(r.aliquota * 10000) / 100 : null,
+      taxa_fixa: r.taxaFixa,
+    });
+  } catch (err) {
+    return tratarErro(res, err, "criacao.custosPadrao");
+  }
+}
+
+// POST /criacao/margem { clienteSlug, clienteContaId, category_id, listing_type_id,
+//   frete, condition, attributes, custo, imposto_pct, taxa_fixa, precos[] }
+// Só leitura: comissão e frete cotados no ML em cada preço.
+async function margem(req, res) {
+  try {
+    const cliente = await resolverClienteOu404(req, res);
+    if (!cliente) return;
+    const b = req.body || {};
+    const mlUserId = await mlUserIdDa(cliente, contaDe(req));
+    const r = await extras.cotarMargem({
+      clienteId: cliente.id,
+      mlUserId,
+      categoryId: b.category_id,
+      listingTypeId: b.listing_type_id,
+      frete: b.frete,
+      condicao: b.condition,
+      atributos: b.attributes,
+      custo: b.custo,
+      aliquota: aliquotaDe(b),
+      taxaFixa: b.taxa_fixa,
+      precos: b.precos,
+    });
+    return res.json(r);
+  } catch (err) {
+    return tratarErro(res, err, "criacao.margem");
+  }
+}
+
+// GET /criacao/promocoes?clienteSlug&clienteContaId
+// Promoções em que o vendedor define o preço (para entrar logo após publicar).
+async function promocoes(req, res) {
+  try {
+    const cliente = await resolverClienteOu404(req, res);
+    if (!cliente) return;
+    const mlUserId = await mlUserIdDa(cliente, contaDe(req));
+    if (!mlUserId) {
+      return res.status(400).json({ ok: false, codigo: "NO_TOKEN", motivo: "Cliente sem conta Mercado Livre conectada." });
+    }
+    const r = await extras.promocoesDaConta({ clienteId: cliente.id, mlUserId });
+    if (!r.ok) return res.status(502).json(r);
+    return res.json(r);
+  } catch (err) {
+    return tratarErro(res, err, "criacao.promocoes");
+  }
+}
+
 module.exports = {
+  tentarPromocao,
+  custosPadrao,
+  margem,
+  promocoes,
   listar,
   criar,
   clonar,

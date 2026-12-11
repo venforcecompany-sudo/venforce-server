@@ -30,7 +30,8 @@ const FAKE = `<script>
   var ATRIBUTOS = [
     { id: "BRAND", name: "Marca", required: true, value_type: "string" },
     { id: "MODEL", name: "Modelo", required: true, value_type: "string" },
-    { id: "COLOR", name: "Cor", value_type: "string" },
+    { id: "COLOR", name: "Cor", value_type: "string", variationAttribute: true, values: [{ id: "52049", name: "Preto" }, { id: "52028", name: "Azul" }] },
+    { id: "SIZE", name: "Tamanho", value_type: "string", variationAttribute: true },
   ];
   function resumo(r) { var o = Object.assign({}, r); delete o.dados; return o; }
   function pendencias(d) {
@@ -52,7 +53,19 @@ const FAKE = `<script>
     if (p === "/anuncios-meli/clientes") return [200, { ok: true, clientes: [{ slug: "loja", nome: "Loja <b>X</b>", mlConectado: true }] }];
     if (p === "/clientes/loja/contas") return [200, { contas: [{ id: 7, nome: "Conta 7" }] }];
     if (p === "/anuncios-meli/criacao/status") return [200, { ok: true, mlConectado: true, tokenValido: true, podePublicar: true, nickname: "LOJAX", mlUserId: "99", contaId: 7, precoAtacadoElegivel: false, modeloUserProducts: F.up, contaMarca: !!F.lojas, lojasOficiais: F.lojas || [] }];
-    if (p === "/anuncios-meli/criacao/listing-types") return [200, { ok: true, listingTypes: [{ id: "gold_special", name: "Clássico" }, { id: "gold_pro", name: "Premium" }] }];
+    if (p === "/anuncios-meli/criacao/listing-types") return [200, { ok: true, listingTypes: [{ id: "free", name: "Grátis" }, { id: "gold_special", name: "Clássico" }, { id: "gold_pro", name: "Premium" }] }];
+    if (p === "/anuncios-meli/criacao/custos-padrao") return [200, { ok: true, base: { slug: "base-loja", nome: "Base Loja" }, imposto_pct: 8.5, taxa_fixa: 2 }];
+    if (p === "/anuncios-meli/criacao/promocoes") return [200, { ok: true, promocoes: [{ id: "P1", tipo: "SELLER_CAMPAIGN", nome: "Black Friday", status: "started" }] }];
+    if (p === "/anuncios-meli/criacao/margem") {
+      return [200, { ok: true, faltando: corpo.custo > 0 ? [] : ["custo"], resultados: (corpo.precos || []).map(function (preco) {
+        var com = Math.round(preco * 0.14 * 100) / 100;
+        var frete = corpo.frete === "gratis" || preco >= 79 ? 20 : 0;
+        var imp = Math.round(preco * (corpo.imposto_pct || 0) / 100 * 100) / 100;
+        var lucro = corpo.custo > 0 ? Math.round((preco - com - frete - imp - corpo.custo - (corpo.taxa_fixa || 0)) * 100) / 100 : null;
+        return { preco: preco, freteGratis: frete > 0, freteObrigatorio: preco >= 79, comissao: com, comissaoPct: 14, frete: frete, imposto: imp, custo: corpo.custo || null,
+          taxaFixa: corpo.taxa_fixa || 0, lucro: lucro, margemPct: lucro == null ? null : Math.round(lucro / preco * 10000) / 100, motivos: [] };
+      }) }];
+    }
     if (p === "/anuncios-meli/criacao/categorias") return [200, { ok: true, categorias: [{ category_id: "MLB2", category_name: "Fones", domain_name: "Fones" }] }];
     if (/\\/atributos$/.test(p)) return [200, { ok: true, atributos: ATRIBUTOS }];
     if (/\\/sale-terms$/.test(p)) return [200, { ok: true, saleTerms: [
@@ -95,7 +108,17 @@ const FAKE = `<script>
       }
       if (acao === "publicar") {
         r.status = "publicado"; r.itemId = "MLB777"; r.permalink = "https://produto.test/MLB777";
+        var vars = (r.dados && r.dados.variations) || [];
+        if (vars.length) {
+          r.itens = vars.map(function (v, i) { return { chave: v.id, rotulo: v.attribute_combinations.map(function (c) { return c.value_name; }).join(" · "), item_id: "MLB77" + (7 + i), permalink: "https://produto.test/MLB77" + (7 + i), preco: v.price || r.dados.price }; });
+          r.pos = r.dados.promocao ? { custo: { salvo: true, base: { nome: "Base Loja" } }, promocao: { id: "P1", nome: "Black Friday", itens: r.itens.map(function (it, i) { return { item_id: it.item_id, preco: 179.9, status: i ? "aguardando" : "ok", motivo: i ? "Ainda não liberado." : null }; }) } } : null;
+          return [201, { ok: true, rascunho: r, itens: r.itens, pos: r.pos, item_id: r.itens[0].item_id, permalink: r.itens[0].permalink, status: "active", descricaoSalva: true }];
+        }
         return [201, { ok: true, rascunho: r, item_id: "MLB777", permalink: r.permalink, status: "active", descricaoSalva: true }];
+      }
+      if (acao === "promocao") {
+        r.pos = { custo: r.pos.custo, promocao: { id: "P1", nome: "Black Friday", itens: r.pos.promocao.itens.map(function (x) { return Object.assign({}, x, { status: "ok", motivo: null }); }) } };
+        return [200, { ok: true, pos: r.pos, rascunho: r }];
       }
     }
     return [404, { ok: false, motivo: "rota falsa ausente: " + metodo + " " + p }];
@@ -123,7 +146,7 @@ function paginaComFake() {
 function startServer() {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, "http://localhost");
-    if (u.pathname === "/criar-anuncios-meli.html") { res.writeHead(200, { "Content-Type": "text/html" }); res.end(paginaComFake()); return; }
+    if (u.pathname === "/criar-anuncios-meli.html") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(paginaComFake()); return; }
     if (/fonts\.googleapis/.test(req.url)) { res.writeHead(204).end(); return; }
     const target = path.resolve(PORTAL_DIR, u.pathname.replace(/^\/+/, ""));
     if (!target.startsWith(path.resolve(PORTAL_DIR) + path.sep)) { res.writeHead(403).end("forbidden"); return; }
@@ -280,7 +303,7 @@ async function run() {
       assert.match(await cdp.evaluate(texto("#cam-category-selected")), /Fones \(MLB2\)/);
       assert.strictEqual(await cdp.evaluate(`${q("#cam-pv-img img")}.getAttribute("src")`), "https://img.test/a.jpg");
       assert.match(await cdp.evaluate(texto("#cam-pv-price")), /199,90/);
-      assert.match(await cdp.evaluate(texto("#cam-pv-meta")), /Parcelado sem juros · 2 fotos/);
+      assert.match(await cdp.evaluate(texto("#cam-pv-meta")), /Parcelado sem juros · Frete grátis · 2 fotos/);
       assert.match(await cdp.evaluate("location.search"), /cliente=loja&rascunho=\d+/);
     });
 
@@ -456,6 +479,62 @@ async function run() {
       await waitFor(cdp, `/bloqueiam/.test(${texto("#cam-pend-resumo")})`);
       assert.strictEqual(await cdp.evaluate(`${q("#cam-publish")}.disabled`), true, "Publicar liberado com bloqueio");
       assert.strictEqual(await cdp.evaluate(`${q("#cam-validate")}.disabled`), false, "Validar travado");
+      await cdp.evaluate(`sessionStorage.removeItem("up"); F.up = false`);
+    });
+
+    await check("V2 — modelo novo: variações por cor viram uma família, com margem, frete, imposto da Base e promoção", async () => {
+      await cdp.evaluate(`sessionStorage.setItem("up", "1")`);
+      await abrir(cdp, porta, "?cliente=loja");
+      await waitFor(cdp, `!${q("#cam-clone-go")}.disabled`);
+      await digitar(cdp, "#cam-clone-ref", "MLB1234567");
+      await cdp.evaluate(`${q("#cam-clone-form")}.requestSubmit()`);
+      await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${visivel("#cam-var-add")} && ${q("#cam-lt-gold_pro")} && document.querySelector(".cam-attr, #cam-attrs input")`, "editor/variações não abriram");
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll('input[name="cam-listing-type"]').length`), 2, "só Clássico e Premium");
+      // Imposto e outros custos vêm da Base.
+      await waitFor(cdp, `${q("#cam-imposto")}.value === "8.5"`, "imposto padrão não veio");
+      assert.match(await cdp.evaluate(texto("#cam-imposto-hint")), /Base Loja/);
+      await digitar(cdp, "#cam-qty", "5");
+      await digitar(cdp, "#cam-custo", "80");
+      await digitar(cdp, "#cam-attr-MODEL", "Tune 520BT");
+      // Duas variações: Preto (preço do anúncio) e Azul (219,90).
+      await clicar(cdp, "#cam-var-add");
+      await clicar(cdp, "#cam-var-add");
+      await waitFor(cdp, `document.querySelectorAll(".cam-var-card").length === 2`);
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-eixo-input[value="COLOR"]').checked`), true, "Cor não veio marcada");
+      await digitar(cdp, '.cam-var-attr[data-idx="0"]', "preto");
+      await digitar(cdp, '.cam-var-attr[data-idx="1"]', "Azul");
+      await digitar(cdp, "#cam-var-price-1", "219.9");
+      await waitFor(cdp, `(function(){ var p = ${puts}.pop(); var v = p && p.corpo.dados.variations; return v && v.length === 2 && v[1].price === 219.9; })()`, "variações não salvas");
+      const vars = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+      assert.deepStrictEqual(vars[0].attribute_combinations, [{ id: "COLOR", name: "Cor", value_name: "Preto", value_id: "52049" }], "valor da lista do ML com id");
+      assert.ok(vars[0].id && vars[1].id && vars[0].id !== vars[1].id, "cada variação tem id estável");
+      assert.strictEqual(await cdp.evaluate(`${puts}.pop().corpo.dados.imposto_pct`), 8.5);
+      // Margem: composição do preço principal e linha da variação com outro preço.
+      await waitFor(cdp, `/Margem no preço de venda/.test(${texto("#cam-margem")}) && /Variação 2/.test(${texto("#cam-margem")})`, "margem não apareceu");
+      assert.match(await cdp.evaluate(texto("#cam-margem")), /Comissão do ML \(14,0%\)/);
+      assert.match(await cdp.evaluate(texto("#cam-pv-margem")), /^Margem \d/);
+      // Frete grátis entra no corpo da margem e no rascunho.
+      await clicar(cdp, "#cam-frete-gratis");
+      await waitFor(cdp, `${puts}.length && ${puts}.pop().corpo.dados.frete === "gratis"`, "frete não salvo");
+      await waitFor(cdp, `F.chamadas.filter(c => /criacao\\/margem/.test(c.url)).pop().corpo.frete === "gratis"`, "margem sem o frete");
+      // Promoção depois de publicar.
+      await clicar(cdp, "#cam-promo-enabled");
+      await waitFor(cdp, `${q("#cam-promo-id")}.options.length === 2`, "promoções não carregaram");
+      await cdp.evaluate(`(function(){ var s = ${q("#cam-promo-id")}; s.value = "P1"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      await digitar(cdp, "#cam-promo-preco", "179.9");
+      await waitFor(cdp, `(function(){ var p = ${puts}.pop(); return p && p.corpo.dados.promocao && p.corpo.dados.promocao.id === "P1" && p.corpo.dados.promocao.preco === 179.9; })()`, "promoção não salva");
+      await waitFor(cdp, `/Margem na promoção/.test(${texto("#cam-promo-margem")})`, "margem da promoção não apareceu");
+      // Publicar: dois MLBs na família, promoção com um aguardando e "tentar de novo".
+      await cdp.evaluate("F.chamadas.length = 0");
+      await waitFor(cdp, `!${q("#cam-publish")}.disabled`, "Publicar travado");
+      await clicar(cdp, "#cam-publish");
+      await waitFor(cdp, visivel("#cam-success-itens"), "lista de anúncios da família não apareceu");
+      assert.match(await cdp.evaluate(texto("#cam-success-itens")), /2 anúncios na mesma família.*MLB777 · Preto.*MLB778 · Azul/);
+      assert.match(await cdp.evaluate(texto("#cam-success-pos")), /Custo salvo na base de custos \(Base Loja\)/);
+      assert.match(await cdp.evaluate(texto("#cam-success-pos")), /aguardando o ML/);
+      await clicar(cdp, "#cam-promo-retry");
+      await waitFor(cdp, `!/aguardando/.test(${texto("#cam-success-pos")}) && !${q("#cam-promo-retry")}`, "tentar de novo não atualizou");
+      await foto(cdp, "upagem-familia-publicada");
       await cdp.evaluate(`sessionStorage.removeItem("up"); F.up = false`);
     });
 
