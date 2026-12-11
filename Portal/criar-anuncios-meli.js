@@ -1,9 +1,22 @@
-// Portal/criar-anuncios-meli.js — Criação de Anúncios Mercado Livre
+// Portal/criar-anuncios-meli.js — Upagem de anúncios Mercado Livre (layout B)
+//
+// Duas vistas na mesma página:
+//   · Início  — cliente/conta, "Clonar um anúncio", "Do zero" e a lista de
+//               rascunhos em andamento.
+//   · Editor  — navegação por seção, formulário, prévia e "Pronto para
+//               publicar?" (pendências do servidor). Salva sozinho.
+//
+// Tudo passa pelos rascunhos do servidor (/anuncios-meli/criacao/rascunhos*):
+// o formulário vira `dados` (mesmo formato do POST /criacao/publicar), é salvo
+// com `versao` (409 = outra aba salvou antes) e publicado a partir do que está
+// salvo. O endereço guarda ?cliente=&rascunho= para o F5 voltar ao mesmo ponto.
 (function () {
   "use strict";
 
   var API_BASE = "https://venforce-server.onrender.com";
   var STORAGE_KEY = "vf-token";
+  var SALVAR_APOS_MS = 1200;
+  var TITULO_MAX = 60;
 
   function getToken() {
     var t = localStorage.getItem(STORAGE_KEY);
@@ -20,21 +33,32 @@
   // ─── Estado ────────────────────────────────────────────────────────────────
   var CAM = {
     clientes: [],
-    conta: null,
-    // Contas Mercado Livre do cliente selecionado (Cliente/Conta) — seletor
-    // só aparece com 2+ contas ativas; com 0 ou 1, comportamento é transparente.
+    clienteSlug: "",
     contasMl: [],
     contaMlId: "",
+    conta: null, // resposta de /criacao/status
+    listingTypes: [],
+    rascunho: null, // { id, versao, status, origem, origemRef, ... }
+    dados: {}, // último `dados` conhecido (base para campos não renderizados)
     categoryId: null,
     categoryName: null,
-    attrsApi: null,
-    saleTermsApi: [],
     attrsForm: null,
+    attrsCarregados: false,
+    saleTermsCarregados: false,
     imagesForm: null,
     variations: [],
     wholesaleRanges: [],
     wholesaleRetry: null,
-    publishing: false,
+    pendencias: null,
+    salvarTimer: null,
+    salvando: null, // Promise do PUT em voo
+    sujo: false,
+    conflito: false,
+    salvoEm: null,
+    pendTimer: null,
+    pendSeq: 0,
+    ocupado: false, // validando/publicando
+    carregandoForm: false, // preenchendo o formulário (não salva)
   };
 
   function el(id) {
@@ -56,76 +80,70 @@
       '<p class="vf-empty__description">' + escapeHtml(message) + "</p></div>";
   }
 
+  function texto(v) {
+    return v == null ? "" : String(v).trim();
+  }
+
+  function numeroOuNull(v) {
+    if (v === "" || v == null) return null;
+    var n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+
+  function formatCurrency(value) {
+    var amount = Number(value);
+    if (!Number.isFinite(amount) || amount <= 0) return "R$ —";
+    return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(amount);
+  }
+
+  function tempoRelativo(iso) {
+    var t = iso ? new Date(iso).getTime() : NaN;
+    if (!Number.isFinite(t)) return "—";
+    var s = Math.max(0, Math.round((Date.now() - t) / 1000));
+    if (s < 60) return "agora";
+    var m = Math.round(s / 60);
+    if (m < 60) return "há " + m + " min";
+    var h = Math.round(m / 60);
+    if (h < 24) return "há " + h + " h";
+    var d = Math.round(h / 24);
+    return d === 1 ? "ontem" : "há " + d + " dias";
+  }
+
+  // Atributos/termos de venda escondidos (internos do ML ou de promoção).
   var HIDDEN_SALE_TERM_NAMES = new Set([
-    "disponibilidade de estoque",
-    "disponibilidad de stock",
-    "faturamento",
-    "facturacion",
-    "aceita compra recorrente",
-    "acepta compra recurrente",
-    "preco por compra recorrente",
-    "precio por compra recurrente",
-    "envio gratis por compra recorrente",
-    "desconto por compra recorrente",
-    "descuento por compra recurrente",
-    "preco por ser nivel 1 do loyalty",
-    "preco por ser nivel 2 do loyalty",
-    "preco por ser nivel 3 do loyalty",
-    "preco por ser nivel 4 do loyalty",
-    "preco por ser nivel 5 do loyalty",
-    "preco por ser nivel 6 do loyalty",
-    "precio por nivel 1 de loyalty",
-    "precio por nivel 2 de loyalty",
-    "precio por nivel 3 de loyalty",
-    "precio por nivel 4 de loyalty",
-    "precio por nivel 5 de loyalty",
-    "precio por nivel 6 de loyalty",
-    "taxa de cambio para checkout",
-    "tasa de cambio para checkout",
-    "quantidade minima de compra",
-    "cantidad minima de compra",
-    "quantidade maxima de compra",
-    "cantidad maxima de compra",
-    "preco do desconto em efetivo",
-    "precio del descuento en efectivo",
-    "valor de desconto meli em efetivo",
-    "valor de desconto meli en efetivo",
-    "valor de descuento meli en efectivo",
-    "preco do desconto em todos os meios de pagamento",
+    "disponibilidade de estoque", "disponibilidad de stock", "faturamento", "facturacion",
+    "aceita compra recorrente", "acepta compra recurrente", "preco por compra recorrente",
+    "precio por compra recurrente", "envio gratis por compra recorrente",
+    "desconto por compra recorrente", "descuento por compra recurrente",
+    "preco por ser nivel 1 do loyalty", "preco por ser nivel 2 do loyalty",
+    "preco por ser nivel 3 do loyalty", "preco por ser nivel 4 do loyalty",
+    "preco por ser nivel 5 do loyalty", "preco por ser nivel 6 do loyalty",
+    "precio por nivel 1 de loyalty", "precio por nivel 2 de loyalty", "precio por nivel 3 de loyalty",
+    "precio por nivel 4 de loyalty", "precio por nivel 5 de loyalty", "precio por nivel 6 de loyalty",
+    "taxa de cambio para checkout", "tasa de cambio para checkout",
+    "quantidade minima de compra", "cantidad minima de compra",
+    "quantidade maxima de compra", "cantidad maxima de compra",
+    "preco do desconto em efetivo", "precio del descuento en efectivo",
+    "valor de desconto meli em efetivo", "valor de desconto meli en efetivo",
+    "valor de descuento meli en efectivo", "preco do desconto em todos os meios de pagamento",
     "precio del descuento en todos los medios de pago",
     "valor de desconto meli em todos os meios de pagamento",
     "valor de desconto meli en todos os meios de pagamento",
     "valor de descuento meli en todos los medios de pago",
-    "preco global",
-    "precio global",
-    "preco original global",
-    "precio original global",
-    "tipo de compra",
-    "tipo de promocao",
-    "tipo de promocion",
-    "campanha de parcelas",
-    "campana de parcelas",
-    "campana de cuotas",
-    "e 1p motores",
-    "es 1p motores",
-    "preco da reserva 1p",
-    "precio de reserva 1p",
-    "plan intercambio",
+    "preco global", "precio global", "preco original global", "precio original global",
+    "tipo de compra", "tipo de promocao", "tipo de promocion", "campanha de parcelas",
+    "campana de parcelas", "campana de cuotas", "e 1p motores", "es 1p motores",
+    "preco da reserva 1p", "precio de reserva 1p", "plan intercambio",
   ]);
-
   var HIDDEN_SALE_TERM_IDS = new Set([
-    "LOYALTY_LEVEL_1",
-    "LOYALTY_LEVEL_2",
-    "LOYALTY_LEVEL_3",
-    "LOYALTY_LEVEL_4",
-    "LOYALTY_LEVEL_5",
-    "LOYALTY_LEVEL_6",
+    "LOYALTY_LEVEL_1", "LOYALTY_LEVEL_2", "LOYALTY_LEVEL_3",
+    "LOYALTY_LEVEL_4", "LOYALTY_LEVEL_5", "LOYALTY_LEVEL_6",
   ]);
 
   function normalizeSaleTermName(value) {
     return String(value || "")
       .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[̀-ͯ]/g, "")
       .toLowerCase()
       .replace(/\s+/g, " ")
       .trim();
@@ -134,55 +152,65 @@
   function shouldRenderSaleTerm(term) {
     if (!term) return false;
     var id = String(term.id || "").trim().toUpperCase();
-    return (
-      !HIDDEN_SALE_TERM_IDS.has(id) &&
-      !HIDDEN_SALE_TERM_NAMES.has(normalizeSaleTermName(term.name))
-    );
+    return !HIDDEN_SALE_TERM_IDS.has(id) && !HIDDEN_SALE_TERM_NAMES.has(normalizeSaleTermName(term.name));
   }
 
   async function api(path, options) {
     var opts = options || {};
     var token = getToken();
-    var res = await fetch(API_BASE + path, {
-      method: opts.method || "GET",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: "Bearer " + token,
-      },
-      body: opts.body ? JSON.stringify(opts.body) : undefined,
-    });
-    var data = null;
     try {
-      data = await res.json();
-    } catch (e) {
-      data = null;
+      var res = await fetch(API_BASE + path, {
+        method: opts.method || "GET",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: opts.body ? JSON.stringify(opts.body) : undefined,
+      });
+      var data = null;
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = null;
+      }
+      return { ok: res.ok, status: res.status, data: data };
+    } catch (err) {
+      return { ok: false, status: 0, data: { ok: false, motivo: "Sem conexão com o servidor." } };
     }
-    return { ok: res.ok, status: res.status, data: data };
   }
 
-  function toast(msg) {
-    // Com o vf-ui.js, o aviso entra na pilha única da V2.
+  function toast(msg, tone) {
     if (window.VF && typeof window.VF.toast === "function") {
-      window.VF.toast({ title: msg, tone: "info", duration: 2600 });
+      window.VF.toast({ title: msg, tone: tone || "info", duration: 2800 });
       return;
     }
     var n = document.createElement("div");
-    var content = document.createElement("div");
-    var description = document.createElement("p");
-    n.className = "vf-toast is-info";
+    n.className = "vf-toast is-" + (tone || "info");
     n.setAttribute("role", "status");
-    content.className = "vf-toast__content";
-    description.className = "vf-toast__description";
-    description.textContent = msg;
-    content.appendChild(description);
-    n.appendChild(content);
+    n.textContent = msg;
     el("cam-toast-stack").appendChild(n);
-    setTimeout(function () {
-      n.remove();
-    }, 2600);
+    setTimeout(function () { n.remove(); }, 2800);
   }
 
-  // ─── Conta / clientes ──────────────────────────────────────────────────────
+  function qsCliente() {
+    return "clienteSlug=" + encodeURIComponent(CAM.clienteSlug);
+  }
+
+  function qsClienteConta() {
+    return CAM.contaMlId ? "&clienteContaId=" + encodeURIComponent(CAM.contaMlId) : "";
+  }
+
+  function modeloUP() {
+    return !!(CAM.conta && CAM.conta.modeloUserProducts);
+  }
+
+  function atualizarUrl() {
+    var p = new URLSearchParams();
+    if (CAM.clienteSlug) p.set("cliente", CAM.clienteSlug);
+    if (CAM.rascunho && CAM.rascunho.id) p.set("rascunho", String(CAM.rascunho.id));
+    var qs = p.toString();
+    history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : ""));
+  }
+
+  // ═══ Início: cliente, conta e rascunhos ═════════════════════════════════════
+
   async function carregarClientes() {
     var sel = el("cam-cliente");
     var resp = await api("/anuncios-meli/clientes");
@@ -199,25 +227,10 @@
       '<option value="">Selecione um cliente...</option>' +
       CAM.clientes
         .map(function (c) {
-          var flag = c.mlConectado ? "●" : "○";
-          return (
-            '<option value="' +
-            escapeHtml(c.slug) +
-            '">' +
-            flag +
-            " " +
-            escapeHtml(c.nome) +
-            " (" +
-            escapeHtml(c.slug) +
-            ")</option>"
-          );
+          return '<option value="' + escapeHtml(c.slug) + '">' + (c.mlConectado ? "● " : "○ ") +
+            escapeHtml(c.nome) + " (" + escapeHtml(c.slug) + ")</option>";
         })
         .join("");
-  }
-
-  // Sufixo de query string com clienteContaId, quando uma conta foi escolhida.
-  function qsClienteConta() {
-    return CAM.contaMlId ? "&clienteContaId=" + encodeURIComponent(CAM.contaMlId) : "";
   }
 
   function precisaSelecionarContaMl() {
@@ -228,376 +241,615 @@
     var wrap = el("cam-conta-ml-wrap");
     var sel = el("cam-conta-ml");
     CAM.contasMl = [];
-    CAM.contaMlId = "";
-    if (!wrap || !sel) return;
-    if (!slug) { wrap.style.display = "none"; return; }
-
+    if (!slug) { wrap.hidden = true; return; }
     var resp = await api("/clientes/" + encodeURIComponent(slug) + "/contas?marketplace=meli");
     var contas = (resp.data && Array.isArray(resp.data.contas) ? resp.data.contas : [])
       .filter(function (c) { return c.ativo !== false; });
     CAM.contasMl = contas;
-
-    if (contas.length > 1) {
-      sel.innerHTML = '<option value="">Selecione a conta</option>' +
-        contas.map(function (c) {
-          return '<option value="' + escapeHtml(c.id) + '">' + escapeHtml(c.nome || String(c.id)) + "</option>";
-        }).join("");
-      wrap.style.display = "";
+    sel.innerHTML = '<option value="">Selecione a conta</option>' + contas.map(function (c) {
+      return '<option value="' + escapeHtml(c.id) + '">' + escapeHtml(c.nome || String(c.id)) + "</option>";
+    }).join("");
+    wrap.hidden = contas.length <= 1;
+    if (CAM.contaMlId && contas.some(function (c) { return String(c.id) === String(CAM.contaMlId); })) {
+      sel.value = String(CAM.contaMlId);
     } else {
-      wrap.style.display = "none";
-      sel.innerHTML = '<option value="">Selecione a conta</option>';
+      CAM.contaMlId = "";
     }
   }
 
-  async function onClienteChange() {
-    var slug = (el("cam-cliente").value || "").trim();
+  function setStatusConta(msg, tone) {
+    var box = el("cam-ml-status");
+    box.textContent = msg;
+    box.className = "vf-alert cam-conta-status" + (tone ? " is-" + tone : "");
+  }
+
+  function podeComecar() {
+    return !!(CAM.clienteSlug && CAM.conta && CAM.conta.mlConectado && CAM.conta.tokenValido && !precisaSelecionarContaMl());
+  }
+
+  function atualizarBotoesInicio() {
+    var ok = podeComecar();
+    el("cam-zero-go").disabled = !ok;
+    el("cam-clone-go").disabled = !ok;
+  }
+
+  // Lê /criacao/status da conta atual. Devolve o objeto (ou null).
+  async function carregarStatusConta() {
     CAM.conta = null;
-    setWholesaleEligibility(false, "Verificando a elegibilidade B2B da conta...");
-    resetWholesaleConfig();
-    setPublishEnabled(false);
-
-    await carregarContasMl(slug);
-    await carregarStatusConta(slug);
-  }
-
-  async function carregarStatusConta(slug) {
-    var userBox = el("cam-ml-user");
-    var statusBox = el("cam-ml-status");
-    userBox.textContent = "—";
-    userBox.className = "vf-alert cam-status-box";
-    statusBox.textContent = "Validando conexão...";
-    statusBox.className = "vf-alert cam-status-box is-info";
-
-    if (!slug) {
-      statusBox.textContent = "Selecione um cliente";
-      setWholesaleEligibility(
-        false,
-        "Selecione uma conta para verificar a elegibilidade B2B."
-      );
-      el("cam-publish-hint").textContent =
-        "Selecione uma conta conectada para publicar.";
-      return;
+    CAM.listingTypes = [];
+    atualizarBotoesInicio();
+    if (!CAM.clienteSlug) {
+      setStatusConta("Selecione um cliente para começar.");
+      return null;
     }
-
     if (precisaSelecionarContaMl()) {
-      statusBox.textContent = "Selecione a conta Mercado Livre";
-      statusBox.className = "vf-alert cam-status-box is-warning";
-      el("cam-publish-hint").textContent =
-        "Este cliente possui mais de uma conta Mercado Livre; escolha qual conta usar para publicar.";
-      return;
+      setStatusConta("Este cliente tem mais de uma conta Mercado Livre. Escolha em qual publicar.", "warning");
+      return null;
     }
-
-    var resp = await api(
-      "/anuncios-meli/criacao/status?clienteSlug=" + encodeURIComponent(slug) + qsClienteConta()
-    );
+    setStatusConta("Conferindo a conexão com o Mercado Livre...", "info");
+    var resp = await api("/anuncios-meli/criacao/status?" + qsCliente() + qsClienteConta());
     if (resp.status === 409 && resp.data && resp.data.code === "MULTIPLE_MARKETPLACE_ACCOUNTS") {
-      statusBox.textContent = "Selecione a conta Mercado Livre";
-      statusBox.className = "vf-alert cam-status-box is-warning";
-      el("cam-publish-hint").textContent =
-        "Este cliente possui mais de uma conta Mercado Livre; escolha qual conta usar para publicar.";
-      return;
+      setStatusConta("Este cliente tem mais de uma conta Mercado Livre. Escolha em qual publicar.", "warning");
+      return null;
     }
     var data = resp.data || {};
     CAM.conta = data;
-    setWholesaleEligibility(
-      data.precoAtacadoElegivel === true,
-      data.precoAtacadoElegivel === true
-        ? "Conta elegível para preços B2B por quantidade."
-        : "Esta conta não possui a tag business exigida para preços de atacado."
-    );
-
     if (!data.mlConectado) {
-      statusBox.textContent = "Sem token ML";
-      statusBox.className = "vf-alert cam-status-box is-danger";
-      el("cam-publish-hint").textContent =
-        "Conecte a conta em Clientes → Conectar ML.";
-      return;
+      setStatusConta("Conta sem conexão com o Mercado Livre. Conecte em Clientes → Conectar ML.", "danger");
+    } else if (!data.tokenValido) {
+      setStatusConta("A conexão com o Mercado Livre expirou. Reconecte a conta em Clientes.", "danger");
+    } else if (!data.podePublicar) {
+      setStatusConta((data.nickname || "Conta") + " está sem permissão para publicar (" + (data.statusConta || "?") + "). Dá para preparar rascunhos, mas não publicar.", "warning");
+    } else {
+      setStatusConta("Conectado como " + (data.nickname || data.mlUserId || "—") +
+        (data.modeloUserProducts ? " · conta no modelo novo do ML (nome do produto, sem variações)" : "") + ".", "success");
     }
-
-    if (!data.tokenValido) {
-      statusBox.textContent = "Token inválido / expirado";
-      statusBox.className = "vf-alert cam-status-box is-danger";
-      userBox.textContent = data.mlUserId || "—";
-      el("cam-publish-hint").textContent = "Reconecte a conta Mercado Livre.";
-      return;
-    }
-
-    userBox.textContent =
-      (data.nickname || "—") +
-      (data.mlUserId ? " · ID " + data.mlUserId : "");
-
-    if (!data.podePublicar) {
-      statusBox.textContent =
-        "Sem permissão de publicação (" + (data.statusConta || "?") + ")";
-      statusBox.className = "vf-alert cam-status-box is-warning";
-      el("cam-publish-hint").textContent =
-        "Esta conta não está apta a listar anúncios.";
-      return;
-    }
-
-    statusBox.textContent = "Conectado · apto a publicar";
-    statusBox.className = "vf-alert cam-status-box is-success";
-    el("cam-publish-hint").textContent = "Revise os campos e publique.";
-    setPublishEnabled(true);
-    await carregarListingTypes(slug);
+    atualizarBotoesInicio();
+    return data;
   }
 
-  async function carregarListingTypes(slug) {
-    var resp = await api(
-      "/anuncios-meli/criacao/listing-types?clienteSlug=" +
-        encodeURIComponent(slug) + qsClienteConta()
-    );
-    if (!resp.ok || !resp.data || !resp.data.ok) return;
-    var types = resp.data.listingTypes || [];
-    if (!types.length) return;
-    var sel = el("cam-listing-type");
-    var current = sel.value;
-    sel.innerHTML = types
-      .map(function (t) {
-        return (
-          '<option value="' +
-          escapeHtml(t.id) +
-          '">' +
-          escapeHtml(t.name || t.id) +
-          " (" +
-          escapeHtml(t.id) +
-          ")</option>"
-        );
-      })
-      .join("");
-    if (current) sel.value = current;
+  async function onClienteChange() {
+    CAM.clienteSlug = texto(el("cam-cliente").value);
+    CAM.contaMlId = "";
+    atualizarUrl();
+    await carregarContasMl(CAM.clienteSlug);
+    await carregarStatusConta();
+    await carregarRascunhos();
   }
 
-  function setPublishEnabled(enabled) {
-    var button = el("cam-publish");
-    button.disabled = !enabled || CAM.publishing;
-    button.classList.toggle("is-loading", CAM.publishing);
-    button.setAttribute("aria-busy", CAM.publishing ? "true" : "false");
+  async function onContaChange() {
+    CAM.contaMlId = el("cam-conta-ml").value || "";
+    await carregarStatusConta();
+    await carregarRascunhos();
   }
 
-  function setWholesaleEligibility(eligible, message) {
+  function rotuloOrigem(r) {
+    if (r.origem === "clone") return "Clonado" + (r.origemRef ? " de " + r.origemRef : "");
+    return "Do zero";
+  }
+
+  function situacaoRascunho(r) {
+    if (r.status === "publicando") return '<span class="vf-tag is-info">Publicando</span>';
+    if (r.temErro) return '<span class="vf-tag is-danger">ML recusou</span>';
+    return '<span class="vf-tag is-neutral">Em edição</span>';
+  }
+
+  async function carregarRascunhos() {
+    var box = el("cam-rascunhos");
+    var count = el("cam-rascunhos-count");
+    count.textContent = "";
+    if (!CAM.clienteSlug) {
+      box.innerHTML = emptyState("Selecione um cliente para ver os rascunhos.");
+      return;
+    }
+    if (precisaSelecionarContaMl()) {
+      box.innerHTML = emptyState("Escolha a conta Mercado Livre para ver os rascunhos.");
+      return;
+    }
+    box.innerHTML = emptyState("Carregando rascunhos...", true);
+    var resp = await api("/anuncios-meli/criacao/rascunhos?" + qsCliente() + qsClienteConta());
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      box.innerHTML = emptyState((resp.data && resp.data.motivo) || "Não foi possível carregar os rascunhos.");
+      return;
+    }
+    var lista = resp.data.rascunhos || [];
+    count.textContent = lista.length ? lista.length + (lista.length === 1 ? " rascunho" : " rascunhos") : "";
+    if (!lista.length) {
+      box.innerHTML = emptyState("Nenhum rascunho em andamento. Comece clonando um anúncio ou do zero.");
+      return;
+    }
+    box.innerHTML =
+      '<div class="cam-table-wrap"><table class="vf-table cam-rascunhos-table"><thead><tr>' +
+      '<th scope="col">Produto</th><th scope="col">Origem</th><th scope="col">Atualizado</th><th scope="col">Situação</th><th scope="col"><span class="vf-visually-hidden">Ações</span></th>' +
+      "</tr></thead><tbody>" +
+      lista.map(function (r) {
+        var nome = r.titulo || "Sem título";
+        return "<tr>" +
+          '<th scope="row"><div class="cam-rasc-produto">' +
+          (r.capa ? '<img src="' + escapeHtml(r.capa) + '" alt="" loading="lazy">' : '<span class="cam-rasc-semfoto" aria-hidden="true"></span>') +
+          '<button type="button" class="cam-link-btn cam-rasc-abrir" data-id="' + escapeHtml(r.id) + '">' + escapeHtml(nome) + "</button></div></th>" +
+          "<td>" + escapeHtml(rotuloOrigem(r)) + "</td>" +
+          '<td title="' + escapeHtml(r.atualizadoEm || "") + '">' + escapeHtml(tempoRelativo(r.atualizadoEm)) + "</td>" +
+          "<td>" + situacaoRascunho(r) + "</td>" +
+          '<td class="cam-rasc-acoes"><button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-rasc-descartar" data-id="' + escapeHtml(r.id) + '" aria-label="Descartar rascunho ' + escapeHtml(nome) + '">Descartar</button></td>' +
+          "</tr>";
+      }).join("") +
+      "</tbody></table></div>";
+  }
+
+  async function descartarRascunho(id) {
+    var ok = true;
+    if (window.VF && typeof window.VF.confirm === "function") {
+      ok = await window.VF.confirm({
+        title: "Descartar rascunho?",
+        message: "Ele sai da lista. Nada é apagado no Mercado Livre.",
+        confirmLabel: "Descartar",
+        cancelLabel: "Manter",
+        tone: "danger",
+      });
+    }
+    if (!ok) return;
+    var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(id) + "?" + qsCliente(), { method: "DELETE" });
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      toast((resp.data && resp.data.motivo) || "Não foi possível descartar.", "danger");
+      return;
+    }
+    toast("Rascunho descartado.");
+    carregarRascunhos();
+  }
+
+  async function criarDoZero() {
+    if (!podeComecar()) return;
+    var btn = el("cam-zero-go");
+    btn.disabled = true;
+    var dados = { condition: "new", currency_id: "BRL", buying_mode: "buy_it_now" };
+    var resp = await api("/anuncios-meli/criacao/rascunhos", {
+      method: "POST",
+      body: { clienteSlug: CAM.clienteSlug, clienteContaId: CAM.contaMlId || undefined, dados: dados },
+    });
+    atualizarBotoesInicio();
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      toast((resp.data && resp.data.motivo) || "Não foi possível criar o rascunho.", "danger");
+      return;
+    }
+    await abrirEditor(resp.data.rascunho);
+  }
+
+  async function clonar(ev) {
+    if (ev) ev.preventDefault();
+    if (!podeComecar()) return;
+    var ref = texto(el("cam-clone-ref").value);
+    if (!ref) {
+      toast("Cole o código MLB ou o link do anúncio.");
+      el("cam-clone-ref").focus();
+      return;
+    }
+    var btn = el("cam-clone-go");
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    btn.setAttribute("aria-busy", "true");
+    var resp = await api("/anuncios-meli/criacao/rascunhos/clonar", {
+      method: "POST",
+      body: { clienteSlug: CAM.clienteSlug, clienteContaId: CAM.contaMlId || undefined, itemId: ref },
+    });
+    btn.classList.remove("is-loading");
+    btn.setAttribute("aria-busy", "false");
+    atualizarBotoesInicio();
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      toast((resp.data && resp.data.motivo) || "Não foi possível clonar o anúncio.", "danger");
+      return;
+    }
+    el("cam-clone-ref").value = "";
+    await abrirEditor(resp.data.rascunho);
+  }
+
+  function mostrarInicio() {
+    el("cam-editor").hidden = true;
+    el("cam-inicio").hidden = false;
+    CAM.rascunho = null;
+    atualizarUrl();
+    carregarRascunhos();
+    window.scrollTo(0, 0);
+  }
+
+  async function voltarParaInicio() {
+    await salvarAgora();
+    mostrarInicio();
+  }
+
+  // ═══ Editor: abrir e preencher ═════════════════════════════════════════════
+
+  async function abrirRascunhoPorId(id) {
+    var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(id) + "?" + qsCliente());
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      toast((resp.data && resp.data.motivo) || "Rascunho não encontrado.", "danger");
+      mostrarInicio();
+      return;
+    }
+    await abrirEditor(resp.data.rascunho);
+  }
+
+  async function abrirEditor(rascunho) {
+    CAM.rascunho = rascunho;
+    CAM.dados = Object.assign({}, rascunho.dados || {});
+    CAM.conflito = false;
+    CAM.sujo = false;
+    CAM.salvoEm = rascunho.atualizadoEm || null;
+    CAM.pendencias = null;
+    el("cam-conflict").hidden = true;
+    el("cam-success").hidden = true;
+    el("cam-validacao").hidden = true;
+    window.MercadoLivreApiError.clear(el("cam-errors"));
+
+    // A conta do rascunho manda (pode ter sido criado em outra conta do cliente).
+    var contaRascunho = rascunho.clienteContaId ? String(rascunho.clienteContaId) : "";
+    if (contaRascunho !== String(CAM.contaMlId || "") || !CAM.conta) {
+      CAM.contaMlId = contaRascunho;
+      if (CAM.contasMl.length > 1) el("cam-conta-ml").value = contaRascunho;
+      await carregarStatusConta();
+    }
+
+    aplicarModoConta();
+    el("cam-inicio").hidden = true;
+    el("cam-editor").hidden = false;
+    atualizarUrl();
+    window.scrollTo(0, 0);
+
+    preencherCabecalho();
+    await preencherFormulario(CAM.dados);
+    aplicarModoConta();
+    aplicarSomenteLeitura();
+    atualizarSaveState();
+    atualizarPrevia();
+    if (rascunho.ultimoErro && rascunho.status === "rascunho") {
+      window.MercadoLivreApiError.render(el("cam-errors"), {
+        motivo: "Na última tentativa o Mercado Livre recusou: " + (rascunho.ultimoErro.motivo || "erro sem detalhe"),
+        erros: rascunho.ultimoErro.erros || [],
+      });
+    }
+    if (rascunho.status === "publicado") {
+      mostrarSucesso({ item_id: rascunho.itemId, permalink: rascunho.permalink, status: "publicado" });
+    }
+    carregarPendencias();
+    // Padrões que a tela aplica (tipo de anúncio, condição, obrigatórios da
+    // categoria) entram no rascunho já, para as pendências baterem com a tela.
+    if (!somenteLeitura() && jsonEstavel(coletarDados()) !== jsonEstavel(CAM.dados)) {
+      CAM.sujo = true;
+      salvarAgora();
+    }
+  }
+
+  function jsonEstavel(v) {
+    if (Array.isArray(v)) return "[" + v.map(jsonEstavel).join(",") + "]";
+    if (v && typeof v === "object") {
+      return "{" + Object.keys(v).sort().filter(function (k) { return v[k] !== undefined; })
+        .map(function (k) { return JSON.stringify(k) + ":" + jsonEstavel(v[k]); }).join(",") + "}";
+    }
+    return JSON.stringify(v);
+  }
+
+  function preencherCabecalho() {
+    var r = CAM.rascunho || {};
+    var cliente = CAM.clientes.find(function (c) { return c.slug === CAM.clienteSlug; });
+    var partes = ["Rascunho", rotuloOrigem(r), cliente ? cliente.nome : CAM.clienteSlug];
+    if (CAM.conta && CAM.conta.nickname) partes.push(CAM.conta.nickname);
+    el("cam-ed-eyebrow").textContent = partes.join(" · ");
+    atualizarTituloCabecalho();
+  }
+
+  function atualizarTituloCabecalho() {
+    var t = texto(el("cam-title").value);
+    el("cam-ed-title").textContent = t || "Novo anúncio";
+  }
+
+  function aplicarModoConta() {
+    var up = modeloUP();
+    el("cam-title-label").textContent = up ? "Nome do produto" : "Título";
+    el("cam-title-hint").textContent = up
+      ? "Nome genérico do produto (ex.: Fone JBL Tune 520BT). O Mercado Livre monta o título a partir dele."
+      : "Use um título claro e objetivo.";
+    el("cam-var-desc").textContent = up
+      ? "Esta conta usa o modelo novo do Mercado Livre: cada variação (cor, tamanho) vira um anúncio próprio, com o mesmo nome do produto."
+      : "Opcional: cor, tamanho, modelo. Preço e estoque podem ser por variação.";
+    el("cam-var-add").hidden = up;
+
+    var elegivel = !!(CAM.conta && CAM.conta.precoAtacadoElegivel === true);
     var toggle = el("cam-wholesale-enabled");
-    var status = el("cam-wholesale-eligibility");
-    toggle.disabled = !eligible;
-    status.textContent = message;
-    status.className =
-      "vf-alert cam-wholesale-eligibility " + (eligible ? "is-success" : "is-info");
-    if (!eligible) {
+    toggle.disabled = !elegivel || somenteLeitura();
+    el("cam-wholesale-eligibility").textContent = elegivel
+      ? "Conta aceita preço por quantidade para compradores empresariais."
+      : "Esta conta não tem a marcação de empresa (business) exigida para preço de atacado.";
+    if (!elegivel && toggle.checked) {
       toggle.checked = false;
       el("cam-wholesale-config").hidden = true;
     }
   }
 
-  // ─── Categorias ────────────────────────────────────────────────────────────
+  function somenteLeitura() {
+    return !!(CAM.rascunho && CAM.rascunho.status !== "rascunho");
+  }
+
+  // Publicado: tudo só leitura. Ao abrir outro rascunho, só os controles que
+  // esta função desligou voltam (os componentes cuidam dos próprios estados).
+  function aplicarSomenteLeitura() {
+    var ro = somenteLeitura();
+    var form = el("cam-ed-form");
+    if (ro) {
+      form.querySelectorAll("input, select, textarea, button").forEach(function (c) {
+        if (c.disabled) return;
+        c.disabled = true;
+        c.setAttribute("data-cam-ro", "1");
+      });
+    } else {
+      form.querySelectorAll("[data-cam-ro]").forEach(function (c) {
+        c.disabled = false;
+        c.removeAttribute("data-cam-ro");
+      });
+      aplicarModoConta();
+    }
+    atualizarBotoesEditor();
+  }
+
+  function atualizarBotoesEditor() {
+    var ro = somenteLeitura();
+    var podePublicar = !!(CAM.conta && CAM.conta.podePublicar);
+    var bloqueantes = CAM.pendencias ? CAM.pendencias.bloqueantes : 0;
+    var pub = el("cam-publish");
+    pub.disabled = ro || CAM.ocupado || CAM.conflito || !podePublicar || bloqueantes > 0;
+    pub.title = !podePublicar ? "A conta não está apta a publicar." : bloqueantes > 0 ? "Resolva as pendências que bloqueiam a publicação." : "";
+    el("cam-validate").disabled = ro || CAM.ocupado || CAM.conflito || !(CAM.conta && CAM.conta.tokenValido);
+  }
+
+  // Monta os valores iniciais do DynamicAttributesForm a partir de attributes[].
+  function valoresIniciaisAtributos(attributes) {
+    var out = {};
+    (Array.isArray(attributes) ? attributes : []).forEach(function (a) {
+      if (!a || !a.id) return;
+      var v = { value_id: a.value_id, value_name: a.value_name };
+      var m = texto(a.value_name).match(/^(-?\d+(?:[.,]\d+)?)\s*(\S+)?$/);
+      if (m) {
+        v.number = m[1].replace(",", ".");
+        if (m[2]) v.unit = m[2];
+      }
+      out[a.id] = v;
+    });
+    return out;
+  }
+
+  async function preencherFormulario(d) {
+    CAM.carregandoForm = true;
+    try {
+      el("cam-title").value = texto(modeloUP() ? d.family_name || d.title : d.title || d.family_name);
+      el("cam-title-count").textContent = String(el("cam-title").value.length);
+      el("cam-sku").value = texto(d.seller_custom_field);
+      el("cam-condition").value = d.condition || "new";
+      el("cam-price").value = d.price != null ? d.price : "";
+      el("cam-qty").value = d.available_quantity != null ? d.available_quantity : "";
+      el("cam-custo").value = d.custo != null ? d.custo : "";
+      el("cam-description").value = d.description || "";
+      el("cam-category-q").value = "";
+      el("cam-category-results").hidden = true;
+
+      CAM.imagesForm.setPictures(Array.isArray(d.pictures) ? d.pictures : []);
+
+      CAM.variations = (Array.isArray(d.variations) ? d.variations : []).map(function (v) {
+        return {
+          attribute_combinations: v.attribute_combinations || [],
+          price: v.price != null ? v.price : null,
+          available_quantity: v.available_quantity != null ? v.available_quantity : null,
+          picture_ids: v.picture_ids,
+        };
+      });
+      renderVariations();
+
+      var atacado = d.precoAtacado && d.precoAtacado.habilitado ? d.precoAtacado : null;
+      CAM.wholesaleRanges = atacado && Array.isArray(atacado.faixas) ? atacado.faixas.slice() : [];
+      el("cam-wholesale-enabled").checked = !!atacado;
+      el("cam-wholesale-config").hidden = !atacado;
+      renderWholesaleRanges();
+
+      await carregarListingTypes(d.listing_type_id);
+
+      CAM.categoryId = d.category_id || null;
+      CAM.categoryName = d.category_name || null;
+      mostrarCategoriaSelecionada();
+      CAM.attrsCarregados = false;
+      CAM.saleTermsCarregados = false;
+      if (CAM.categoryId) {
+        await Promise.all([carregarAtributos(CAM.categoryId, d.attributes), carregarSaleTerms(CAM.categoryId, d.sale_terms)]);
+      } else {
+        CAM.attrsForm = window.DynamicAttributesForm.mount(el("cam-attrs"), { atributos: [] });
+        el("cam-sale-terms").innerHTML = emptyState("Escolha a categoria para ver as opções de garantia.");
+      }
+    } finally {
+      CAM.carregandoForm = false;
+    }
+  }
+
+  async function carregarListingTypes(atual) {
+    var box = el("cam-listing-type");
+    var tipos = CAM.listingTypes;
+    if (!tipos.length && CAM.conta && CAM.conta.tokenValido) {
+      var resp = await api("/anuncios-meli/criacao/listing-types?" + qsCliente() + qsClienteConta());
+      if (resp.ok && resp.data && resp.data.ok) tipos = resp.data.listingTypes || [];
+    }
+    if (!tipos.length) {
+      tipos = [{ id: "gold_special", name: "Clássico" }, { id: "gold_pro", name: "Premium" }];
+    }
+    CAM.listingTypes = tipos;
+    var escolhido = atual || "gold_special";
+    if (!tipos.some(function (t) { return t.id === escolhido; })) {
+      tipos = tipos.concat([{ id: escolhido, name: escolhido }]);
+    }
+    var desc = { gold_special: "Tarifa menor, sem parcelamento sem juros.", gold_pro: "Parcelamento sem juros; tarifa maior e mais exposição." };
+    box.innerHTML = tipos.map(function (t) {
+      var id = "cam-lt-" + escapeHtml(t.id);
+      return '<label class="cam-tipo-card" for="' + id + '">' +
+        '<input type="radio" name="cam-listing-type" id="' + id + '" value="' + escapeHtml(t.id) + '"' + (t.id === escolhido ? " checked" : "") + ">" +
+        '<span class="cam-tipo-text"><strong>' + escapeHtml(t.name || t.id) + "</strong>" +
+        (desc[t.id] ? "<span>" + escapeHtml(desc[t.id]) + "</span>" : '<span class="vf-mono">' + escapeHtml(t.id) + "</span>") +
+        "</span></label>";
+    }).join("");
+  }
+
+  function tipoAnuncioEscolhido() {
+    var r = document.querySelector('input[name="cam-listing-type"]:checked');
+    return r ? r.value : "";
+  }
+
+  // ─── Categoria ─────────────────────────────────────────────────────────────
+  function mostrarCategoriaSelecionada() {
+    var sel = el("cam-category-selected");
+    if (!CAM.categoryId) {
+      sel.textContent = "Nenhuma categoria selecionada";
+      sel.className = "vf-field__hint cam-cat-selected";
+      return;
+    }
+    sel.textContent = (CAM.categoryName || "Categoria") + " (" + CAM.categoryId + ")";
+    sel.className = "vf-field__hint cam-cat-selected is-set";
+  }
+
   async function buscarCategorias() {
-    var slug = (el("cam-cliente").value || "").trim();
-    var q = (el("cam-category-q").value || "").trim();
+    var q = texto(el("cam-category-q").value);
     var box = el("cam-category-results");
-
-    if (!slug) {
-      toast("Selecione um cliente primeiro.");
-      return;
-    }
     if (q.length < 2) {
-      toast("Digite ao menos 2 caracteres.");
+      toast("Digite ao menos 2 letras.");
       return;
     }
-
     box.hidden = false;
     box.innerHTML = emptyState("Buscando categorias...", true);
-
-    var resp = await api(
-      "/anuncios-meli/criacao/categorias?clienteSlug=" +
-        encodeURIComponent(slug) +
-        "&q=" +
-        encodeURIComponent(q) +
-        qsClienteConta()
-    );
-
+    var resp = await api("/anuncios-meli/criacao/categorias?" + qsCliente() + "&q=" + encodeURIComponent(q) + qsClienteConta());
     if (!resp.ok || !resp.data || !resp.data.ok) {
       box.innerHTML = emptyState((resp.data && resp.data.motivo) || "Falha ao buscar.");
       return;
     }
-
     var cats = resp.data.categorias || [];
     if (!cats.length) {
       box.innerHTML = emptyState("Nenhuma categoria encontrada.");
       return;
     }
-
-    box.innerHTML = cats
-      .map(function (c) {
-        return (
-          '<button type="button" class="cam-cat-item" role="option" data-id="' +
-          escapeHtml(c.category_id) +
-          '" data-name="' +
-          escapeHtml(c.category_name) +
-          '">' +
-          "<strong>" +
-          escapeHtml(c.category_name) +
-          "</strong>" +
-          "<span>" +
-          escapeHtml(c.category_id) +
-          (c.domain_name ? " · " + escapeHtml(c.domain_name) : "") +
-          "</span></button>"
-        );
-      })
-      .join("");
+    box.innerHTML = cats.map(function (c) {
+      return '<button type="button" class="cam-cat-item" role="option" data-id="' + escapeHtml(c.category_id) +
+        '" data-name="' + escapeHtml(c.category_name) + '"><strong>' + escapeHtml(c.category_name) + "</strong><span>" +
+        escapeHtml(c.category_id) + (c.domain_name ? " · " + escapeHtml(c.domain_name) : "") + "</span></button>";
+    }).join("");
   }
 
   async function selecionarCategoria(categoryId, categoryName) {
+    var mudou = categoryId !== CAM.categoryId;
     CAM.categoryId = categoryId;
     CAM.categoryName = categoryName;
-    el("cam-category-id").value = categoryId;
     el("cam-category-results").hidden = true;
-
-    var sel = el("cam-category-selected");
-    sel.textContent = categoryName + " (" + categoryId + ")";
-    sel.className = "vf-field__hint cam-cat-selected is-set";
-
-    await Promise.all([
-      carregarAtributos(categoryId),
-      carregarSaleTerms(categoryId),
-    ]);
+    el("cam-category-q").value = "";
+    mostrarCategoriaSelecionada();
+    if (mudou) {
+      // Atributos de outra categoria não servem; os que existirem nas duas
+      // continuam preenchidos.
+      var anteriores = coletarAtributos();
+      var termosAnteriores = coletarSaleTerms();
+      await Promise.all([carregarAtributos(categoryId, anteriores), carregarSaleTerms(categoryId, termosAnteriores)]);
+    }
+    agendarSalvar();
   }
 
-  async function carregarAtributos(categoryId) {
-    var slug = (el("cam-cliente").value || "").trim();
+  async function carregarAtributos(categoryId, valores) {
     var box = el("cam-attrs");
-    box.innerHTML = emptyState("Carregando atributos...", true);
-
-    var resp = await api(
-      "/anuncios-meli/criacao/categorias/" +
-        encodeURIComponent(categoryId) +
-        "/atributos?clienteSlug=" +
-        encodeURIComponent(slug) + qsClienteConta()
-    );
-
+    box.innerHTML = emptyState("Carregando a ficha técnica...", true);
+    CAM.attrsCarregados = false;
+    var resp = await api("/anuncios-meli/criacao/categorias/" + encodeURIComponent(categoryId) + "/atributos?" + qsCliente() + qsClienteConta());
+    if (categoryId !== CAM.categoryId) return;
     if (!resp.ok || !resp.data || !resp.data.ok) {
-      box.innerHTML = emptyState((resp.data && resp.data.motivo) || "Erro ao carregar atributos.");
+      box.innerHTML = emptyState((resp.data && resp.data.motivo) || "Não foi possível carregar a ficha técnica. Os valores salvos continuam no rascunho.");
       CAM.attrsForm = null;
-      CAM.attrsApi = null;
       return;
     }
-
-    CAM.attrsApi = resp.data;
     CAM.attrsForm = window.DynamicAttributesForm.mount(box, {
       atributos: resp.data.atributos || [],
+      valoresIniciais: valoresIniciaisAtributos(valores),
     });
+    CAM.attrsCarregados = true;
+    if (somenteLeitura()) aplicarSomenteLeitura();
   }
 
-  async function carregarSaleTerms(categoryId) {
-    var slug = (el("cam-cliente").value || "").trim();
+  function coletarAtributos() {
+    if (CAM.attrsForm && CAM.attrsCarregados) return CAM.attrsForm.collect();
+    return Array.isArray(CAM.dados.attributes) ? CAM.dados.attributes : [];
+  }
+
+  // ─── Garantia e condições (sale_terms) ─────────────────────────────────────
+  async function carregarSaleTerms(categoryId, valores) {
     var box = el("cam-sale-terms");
-    box.innerHTML = emptyState("Carregando termos...", true);
+    box.innerHTML = emptyState("Carregando opções de garantia...", true);
+    CAM.saleTermsCarregados = false;
+    var resp = await api("/anuncios-meli/criacao/categorias/" + encodeURIComponent(categoryId) + "/sale-terms?" + qsCliente() + qsClienteConta());
+    if (categoryId !== CAM.categoryId) return;
+    var terms = resp.ok && resp.data && resp.data.ok ? resp.data.saleTerms || [] : [];
+    var visiveis = terms.filter(shouldRenderSaleTerm);
+    box.innerHTML = visiveis.length ? renderSaleTerms(visiveis) : renderSaleTermsFallback();
+    aplicarValoresSaleTerms(valores);
+    CAM.saleTermsCarregados = true;
+    if (somenteLeitura()) aplicarSomenteLeitura();
+  }
 
-    var resp = await api(
-      "/anuncios-meli/criacao/categorias/" +
-        encodeURIComponent(categoryId) +
-        "/sale-terms?clienteSlug=" +
-        encodeURIComponent(slug) + qsClienteConta()
-    );
-
-    var terms =
-      resp.ok && resp.data && resp.data.ok ? resp.data.saleTerms || [] : [];
-    var visibleTerms = terms.filter(shouldRenderSaleTerm);
-    CAM.saleTermsApi = visibleTerms;
-
-    if (!visibleTerms.length) {
-      box.innerHTML = emptyState("Nenhum termo comercial específico para esta categoria. Você pode preencher garantia manualmente abaixo.") + renderSaleTermsFallback();
-      return;
-    }
-
-    box.innerHTML =
-      '<div class="cam-sale-grid">' +
-      visibleTerms
-        .map(function (t) {
-          var id = "cam-st-" + escapeHtml(t.id);
-          var label =
-            escapeHtml(t.name || t.id) +
-            (t.required ? ' <span class="vf-field__required">*</span>' : "");
-          var control = "";
-          if (Array.isArray(t.values) && t.values.length) {
-            control =
-              '<select class="vf-select cam-st-input" data-st-id="' +
-              escapeHtml(t.id) +
-              '" id="' +
-              id +
-              '"><option value="">Selecione...</option>' +
-              t.values
-                .map(function (v) {
-                  return (
-                    '<option value="' +
-                    escapeHtml(v.id) +
-                    '" data-name="' +
-                    escapeHtml(v.name) +
-                    '">' +
-                    escapeHtml(v.name) +
-                    "</option>"
-                  );
-                })
-                .join("") +
-              "</select>";
-          } else {
-            control =
-              '<input type="text" class="vf-input cam-st-input" data-st-id="' +
-              escapeHtml(t.id) +
-              '" id="' +
-              id +
-              '" placeholder="' +
-              escapeHtml(t.name || "") +
-              '" />';
-          }
-          return (
-            '<div class="vf-field"><label class="vf-field__label" for="' +
-            id +
-            '">' +
-            label +
-            "</label>" +
-            control +
-            "</div>"
-          );
-        })
-        .join("") +
-      "</div>";
+  function renderSaleTerms(terms) {
+    return '<div class="cam-sale-grid">' + terms.map(function (t) {
+      var id = "cam-st-" + escapeHtml(t.id);
+      var label = escapeHtml(t.name || t.id) + (t.required ? ' <span class="vf-field__required">*</span>' : "");
+      var control;
+      if (Array.isArray(t.values) && t.values.length) {
+        control = '<select class="vf-select cam-st-input" data-st-id="' + escapeHtml(t.id) + '" id="' + id + '"><option value="">Selecione...</option>' +
+          t.values.map(function (v) {
+            return '<option value="' + escapeHtml(v.id) + '" data-name="' + escapeHtml(v.name) + '">' + escapeHtml(v.name) + "</option>";
+          }).join("") + "</select>";
+      } else {
+        control = '<input type="text" class="vf-input cam-st-input" data-st-id="' + escapeHtml(t.id) + '" id="' + id + '" placeholder="' + escapeHtml(t.name || "") + '">';
+      }
+      return '<div class="vf-field"><label class="vf-field__label" for="' + id + '">' + label + "</label>" + control + "</div>";
+    }).join("") + "</div>";
   }
 
   function renderSaleTermsFallback() {
-    return (
-      '<div class="cam-sale-grid cam-sale-grid--fallback">' +
-      '<div class="vf-field">' +
-      '<label class="vf-field__label" for="cam-st-WARRANTY_TYPE">Tipo de garantia</label>' +
+    return '<div class="cam-sale-grid">' +
+      '<div class="vf-field"><label class="vf-field__label" for="cam-st-WARRANTY_TYPE">Tipo de garantia</label>' +
       '<select id="cam-st-WARRANTY_TYPE" class="vf-select cam-st-input" data-st-id="WARRANTY_TYPE">' +
-      '<option value="">Não informar</option>' +
-      '<option value="name:Garantia do vendedor">Garantia do vendedor</option>' +
-      '<option value="name:Garantia de fábrica">Garantia de fábrica</option>' +
-      '<option value="name:Sem garantia">Sem garantia</option>' +
-      "</select></div>" +
-      '<div class="vf-field">' +
-      '<label class="vf-field__label" for="cam-st-WARRANTY_TIME">Tempo de garantia</label>' +
-      '<input type="text" id="cam-st-WARRANTY_TIME" class="vf-input cam-st-input" data-st-id="WARRANTY_TIME" placeholder="Ex.: 90 dias" />' +
-      "</div></div>"
-    );
+      '<option value="">Não informar</option><option value="name:Garantia do vendedor">Garantia do vendedor</option>' +
+      '<option value="name:Garantia de fábrica">Garantia de fábrica</option><option value="name:Sem garantia">Sem garantia</option></select></div>' +
+      '<div class="vf-field"><label class="vf-field__label" for="cam-st-WARRANTY_TIME">Tempo de garantia</label>' +
+      '<input type="text" id="cam-st-WARRANTY_TIME" class="vf-input cam-st-input" data-st-id="WARRANTY_TIME" placeholder="Ex.: 90 dias"></div></div>';
+  }
+
+  function aplicarValoresSaleTerms(valores) {
+    (Array.isArray(valores) ? valores : []).forEach(function (t) {
+      if (!t || !t.id) return;
+      var input = el("cam-sale-terms").querySelector('[data-st-id="' + String(t.id).replace(/"/g, "") + '"]');
+      if (!input) return;
+      if (input.tagName === "SELECT") {
+        var opts = Array.prototype.slice.call(input.options);
+        var porId = t.value_id != null && opts.find(function (o) { return o.value === String(t.value_id); });
+        var porNome = !porId && t.value_name && opts.find(function (o) {
+          return o.value === "name:" + t.value_name || normalizeSaleTermName(o.textContent) === normalizeSaleTermName(t.value_name);
+        });
+        var escolhida = porId || porNome;
+        if (escolhida) input.value = escolhida.value;
+        return;
+      }
+      input.value = t.value_name || "";
+    });
   }
 
   function coletarSaleTerms() {
-    var inputs = document.querySelectorAll(".cam-st-input");
+    if (!CAM.saleTermsCarregados) return Array.isArray(CAM.dados.sale_terms) ? CAM.dados.sale_terms : [];
     var out = [];
-    inputs.forEach(function (input) {
+    el("cam-sale-terms").querySelectorAll(".cam-st-input").forEach(function (input) {
       var id = input.getAttribute("data-st-id");
-      var raw = String(input.value || "").trim();
+      var raw = texto(input.value);
       if (!id || !raw) return;
-
       if (input.tagName === "SELECT") {
         if (raw.indexOf("name:") === 0) {
           out.push({ id: id, value_name: raw.slice(5) });
         } else {
           var opt = input.options[input.selectedIndex];
-          out.push({
-            id: id,
-            value_id: raw,
-            value_name: opt ? opt.getAttribute("data-name") || opt.textContent : undefined,
-          });
+          out.push({ id: id, value_id: raw, value_name: opt ? opt.getAttribute("data-name") || opt.textContent : undefined });
         }
         return;
       }
@@ -607,708 +859,559 @@
   }
 
   // ─── Variações ─────────────────────────────────────────────────────────────
+  function descreverCombinacao(combos) {
+    return (combos || []).map(function (c) { return (c.name || c.id) + ": " + (c.value_name || c.value_id || "?"); }).join(" · ");
+  }
+
   function renderVariations() {
     var box = el("cam-variations");
     if (!CAM.variations.length) {
-      box.innerHTML = emptyState("Nenhuma variação adicionada. O anúncio será publicado sem variations.");
+      box.innerHTML = emptyState(modeloUP() ? "Sem variações. Para outra cor ou tamanho, crie outro rascunho." : "Nenhuma variação. O anúncio sai como produto único.");
       return;
     }
-
-    box.innerHTML = CAM.variations
-      .map(function (v, idx) {
-        return (
-          '<div class="cam-var-card" data-idx="' +
-          idx +
-          '">' +
-          '<div class="cam-var-head"><span>Variação #' +
-          (idx + 1) +
-          '</span><button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-var-remove" data-idx="' +
-          idx +
-          '">Remover</button></div>' +
-          '<div class="cam-grid-3">' +
-          '<div class="vf-field"><label class="vf-field__label">Combinações (JSON)</label>' +
-          '<input type="text" class="vf-input vf-mono cam-var-combos" data-idx="' +
-          idx +
-          '" value="' +
-          escapeHtml(JSON.stringify(v.attribute_combinations || [])) +
-          '" placeholder=\'[{"id":"COLOR","value_name":"Preto"}]\' /></div>' +
-          '<div class="vf-field"><label class="vf-field__label">Preço</label>' +
-          '<input type="number" class="vf-input cam-var-price" data-idx="' +
-          idx +
-          '" min="0.01" step="0.01" value="' +
-          escapeHtml(v.price != null ? v.price : "") +
-          '" /></div>' +
-          '<div class="vf-field"><label class="vf-field__label">Estoque</label>' +
-          '<input type="number" class="vf-input cam-var-qty" data-idx="' +
-          idx +
-          '" min="1" step="1" value="' +
-          escapeHtml(v.available_quantity != null ? v.available_quantity : 1) +
-          '" /></div>' +
-          "</div></div>"
-        );
-      })
-      .join("");
+    var aviso = modeloUP()
+      ? '<div class="vf-alert is-warning cam-var-aviso">Esta conta não aceita variações num anúncio. Remova-as e publique cada uma como um anúncio separado.</div>'
+      : "";
+    box.innerHTML = aviso + CAM.variations.map(function (v, idx) {
+      var resumo = descreverCombinacao(v.attribute_combinations);
+      return '<div class="cam-var-card" data-idx="' + idx + '">' +
+        '<div class="cam-var-head"><span>Variação ' + (idx + 1) + (resumo ? ' <span class="cam-var-resumo">' + escapeHtml(resumo) + "</span>" : "") +
+        '</span><button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-var-remove" data-idx="' + idx + '">Remover</button></div>' +
+        '<div class="cam-grid-3">' +
+        '<div class="vf-field"><label class="vf-field__label" for="cam-var-combos-' + idx + '">Combinação (JSON)</label>' +
+        '<input type="text" class="vf-input vf-mono cam-var-combos" id="cam-var-combos-' + idx + '" data-idx="' + idx + '" value="' +
+        escapeHtml(JSON.stringify(v.attribute_combinations || [])) + '" placeholder=\'[{"id":"COLOR","value_name":"Preto"}]\'></div>' +
+        '<div class="vf-field"><label class="vf-field__label" for="cam-var-price-' + idx + '">Preço</label>' +
+        '<input type="number" class="vf-input cam-var-price" id="cam-var-price-' + idx + '" data-idx="' + idx + '" min="0.01" step="0.01" value="' + escapeHtml(v.price != null ? v.price : "") + '"></div>' +
+        '<div class="vf-field"><label class="vf-field__label" for="cam-var-qty-' + idx + '">Estoque</label>' +
+        '<input type="number" class="vf-input cam-var-qty" id="cam-var-qty-' + idx + '" data-idx="' + idx + '" min="1" step="1" value="' + escapeHtml(v.available_quantity != null ? v.available_quantity : "") + '"></div>' +
+        "</div></div>";
+    }).join("");
   }
 
   function syncVariationsFromDom() {
     CAM.variations = CAM.variations.map(function (v, idx) {
-      var combosEl = document.querySelector(
-        '.cam-var-combos[data-idx="' + idx + '"]'
-      );
-      var priceEl = document.querySelector(
-        '.cam-var-price[data-idx="' + idx + '"]'
-      );
+      var combosEl = document.querySelector('.cam-var-combos[data-idx="' + idx + '"]');
+      var priceEl = document.querySelector('.cam-var-price[data-idx="' + idx + '"]');
       var qtyEl = document.querySelector('.cam-var-qty[data-idx="' + idx + '"]');
-      var combos = [];
-      try {
-        combos = JSON.parse((combosEl && combosEl.value) || "[]");
-      } catch (e) {
-        combos = [];
+      var combos = v.attribute_combinations || [];
+      if (combosEl) {
+        try {
+          var lido = JSON.parse(combosEl.value || "[]");
+          if (Array.isArray(lido)) combos = lido;
+          combosEl.classList.remove("is-invalid");
+        } catch (e) {
+          combosEl.classList.add("is-invalid");
+        }
       }
       return {
-        attribute_combinations: Array.isArray(combos) ? combos : [],
-        price: priceEl && priceEl.value !== "" ? Number(priceEl.value) : null,
-        available_quantity:
-          qtyEl && qtyEl.value !== "" ? Number(qtyEl.value) : null,
+        attribute_combinations: combos,
+        price: priceEl ? numeroOuNull(priceEl.value) : v.price,
+        available_quantity: qtyEl ? numeroOuNull(qtyEl.value) : v.available_quantity,
+        picture_ids: v.picture_ids,
       };
     });
   }
 
-  // ─── Preço de atacado B2B ──────────────────────────────────────────────────
-  function resetWholesaleConfig() {
-    CAM.wholesaleRanges = [];
-    CAM.wholesaleRetry = null;
-    var toggle = el("cam-wholesale-enabled");
-    if (toggle) toggle.checked = false;
-    var config = el("cam-wholesale-config");
-    if (config) config.hidden = true;
-    var result = el("cam-wholesale-result");
-    if (result) result.hidden = true;
-    renderWholesaleRanges();
-  }
-
+  // ─── Preço de atacado ──────────────────────────────────────────────────────
   function syncWholesaleFromDom() {
     CAM.wholesaleRanges = CAM.wholesaleRanges.map(function (range, idx) {
-      var qtyInput = document.querySelector(
-        '.cam-wholesale-qty[data-idx="' + idx + '"]'
-      );
-      var priceInput = document.querySelector(
-        '.cam-wholesale-price[data-idx="' + idx + '"]'
-      );
+      var q = document.querySelector('.cam-wholesale-qty[data-idx="' + idx + '"]');
+      var p = document.querySelector('.cam-wholesale-price[data-idx="' + idx + '"]');
       return {
-        quantidadeMinima:
-          qtyInput && qtyInput.value !== "" ? Number(qtyInput.value) : null,
-        precoUnitario:
-          priceInput && priceInput.value !== "" ? Number(priceInput.value) : null,
+        quantidadeMinima: q ? numeroOuNull(q.value) : range.quantidadeMinima,
+        precoUnitario: p ? numeroOuNull(p.value) : range.precoUnitario,
       };
     });
   }
 
   function renderWholesaleRanges() {
     var box = el("cam-wholesale-ranges");
-    if (!box) return;
-
     if (!CAM.wholesaleRanges.length) {
-      box.innerHTML = emptyState(
-        "Nenhuma faixa adicionada. Adicione ao menos uma faixa para usar preço de atacado."
-      );
+      box.innerHTML = emptyState("Nenhuma faixa. Adicione ao menos uma para usar preço de atacado.");
     } else {
-      box.innerHTML = CAM.wholesaleRanges
-        .map(function (range, idx) {
-          return (
-            '<div class="cam-wholesale-row" data-idx="' +
-            idx +
-            '">' +
-            '<div class="cam-wholesale-row-title">Faixa #' +
-            (idx + 1) +
-            "</div>" +
-            '<div class="vf-field"><label class="vf-field__label" for="cam-wholesale-qty-' +
-            idx +
-            '">Quantidade mínima</label><input type="number" id="cam-wholesale-qty-' +
-            idx +
-            '" class="vf-input cam-wholesale-qty" data-idx="' +
-            idx +
-            '" min="2" step="1" value="' +
-            escapeHtml(range.quantidadeMinima != null ? range.quantidadeMinima : "") +
-            '" placeholder="Ex.: 10"></div>' +
-            '<div class="vf-field"><label class="vf-field__label" for="cam-wholesale-price-' +
-            idx +
-            '">Preço por unidade</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-wholesale-price-' +
-            idx +
-            '" class="vf-input cam-wholesale-price" data-idx="' +
-            idx +
-            '" min="0.01" step="0.01" value="' +
-            escapeHtml(range.precoUnitario != null ? range.precoUnitario : "") +
-            '" placeholder="0,00"></div></div>' +
-            '<button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-wholesale-remove" data-idx="' +
-            idx +
-            '" aria-label="Remover faixa ' +
-            (idx + 1) +
-            '">Remover</button></div>'
-          );
-        })
-        .join("");
+      box.innerHTML = CAM.wholesaleRanges.map(function (range, idx) {
+        return '<div class="cam-wholesale-row" data-idx="' + idx + '"><div class="cam-wholesale-row-title">Faixa ' + (idx + 1) + "</div>" +
+          '<div class="vf-field"><label class="vf-field__label" for="cam-wholesale-qty-' + idx + '">A partir de (unidades)</label><input type="number" id="cam-wholesale-qty-' + idx +
+          '" class="vf-input cam-wholesale-qty" data-idx="' + idx + '" min="2" step="1" value="' + escapeHtml(range.quantidadeMinima != null ? range.quantidadeMinima : "") + '" placeholder="Ex.: 10"></div>' +
+          '<div class="vf-field"><label class="vf-field__label" for="cam-wholesale-price-' + idx + '">Preço por unidade</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-wholesale-price-' + idx +
+          '" class="vf-input cam-wholesale-price" data-idx="' + idx + '" min="0.01" step="0.01" value="' + escapeHtml(range.precoUnitario != null ? range.precoUnitario : "") + '" placeholder="0,00"></div></div>' +
+          '<button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-wholesale-remove" data-idx="' + idx + '" aria-label="Remover faixa ' + (idx + 1) + '">Remover</button></div>';
+      }).join("");
     }
-
-    var addButton = el("cam-wholesale-add");
-    addButton.disabled = CAM.wholesaleRanges.length >= 5;
-    addButton.textContent =
-      CAM.wholesaleRanges.length >= 5
-        ? "Limite de 5 faixas atingido"
-        : "Adicionar faixa";
+    var add = el("cam-wholesale-add");
+    add.disabled = CAM.wholesaleRanges.length >= 5 || somenteLeitura();
+    add.textContent = CAM.wholesaleRanges.length >= 5 ? "Limite de 5 faixas" : "Adicionar faixa";
   }
 
   function collectWholesaleRanges() {
     syncWholesaleFromDom();
-    return CAM.wholesaleRanges
-      .map(function (range) {
-        return {
-          quantidadeMinima: range.quantidadeMinima,
-          precoUnitario: range.precoUnitario,
-        };
-      })
-      .sort(function (a, b) {
-        return a.quantidadeMinima - b.quantidadeMinima;
-      });
-  }
-
-  function validateWholesale(normalPrice) {
-    var errors = [];
-    if (!el("cam-wholesale-enabled").checked) return errors;
-
-    if (!CAM.conta || CAM.conta.precoAtacadoElegivel !== true) {
-      errors.push({
-        campo: "precoAtacado",
-        mensagem: "A conta selecionada não é elegível para preço de atacado.",
-        sugestao: "Selecione uma conta Mercado Livre com a tag business.",
-      });
-      return errors;
-    }
-
-    var ranges = collectWholesaleRanges();
-    if (ranges.length < 1 || ranges.length > 5) {
-      errors.push({
-        campo: "precoAtacado",
-        mensagem: "Informe de uma a cinco faixas de preço de atacado.",
-        sugestao: "Adicione ao menos uma faixa e respeite o limite de cinco.",
-      });
-      return errors;
-    }
-
-    var quantities = {};
-    ranges.forEach(function (range, idx) {
-      if (
-        !Number.isFinite(range.quantidadeMinima) ||
-        !Number.isInteger(range.quantidadeMinima) ||
-        range.quantidadeMinima <= 1
-      ) {
-        errors.push({
-          campo: "precoAtacado",
-          mensagem: "A quantidade mínima da faixa " + (idx + 1) + " deve ser um inteiro maior que 1.",
-          sugestao: "Informe 2 ou mais unidades.",
-        });
-      } else if (quantities[range.quantidadeMinima]) {
-        errors.push({
-          campo: "precoAtacado",
-          mensagem: "Existem faixas com a mesma quantidade mínima.",
-          sugestao: "Use uma quantidade diferente em cada faixa.",
-        });
-      } else {
-        quantities[range.quantidadeMinima] = true;
-      }
-
-      if (!Number.isFinite(range.precoUnitario) || range.precoUnitario <= 0) {
-        errors.push({
-          campo: "precoAtacado",
-          mensagem: "O preço por unidade da faixa " + (idx + 1) + " é inválido.",
-          sugestao: "Informe um preço maior que zero.",
-        });
-      } else if (Number.isFinite(normalPrice) && range.precoUnitario >= normalPrice) {
-        errors.push({
-          campo: "precoAtacado",
-          mensagem: "Todo preço de atacado deve ser menor que o preço normal.",
-          sugestao: "Reduza o preço por unidade da faixa " + (idx + 1) + ".",
-        });
-      }
+    return CAM.wholesaleRanges.slice().sort(function (a, b) {
+      return (a.quantidadeMinima || 0) - (b.quantidadeMinima || 0);
     });
-
-    for (var i = 1; i < ranges.length; i += 1) {
-      if (
-        Number.isFinite(ranges[i - 1].precoUnitario) &&
-        Number.isFinite(ranges[i].precoUnitario) &&
-        ranges[i].precoUnitario >= ranges[i - 1].precoUnitario
-      ) {
-        errors.push({
-          campo: "precoAtacado",
-          mensagem: "O preço por unidade deve diminuir conforme a quantidade aumenta.",
-          sugestao: "Revise as faixas em ordem crescente de quantidade.",
-        });
-        break;
-      }
-    }
-
-    return errors;
   }
 
-  // ─── Validação / publicação ────────────────────────────────────────────────
-  function validarLocal() {
-    var erros = [];
-    var title = (el("cam-title").value || "").trim();
-    if (!title) {
-      erros.push({
-        campo: "title",
-        mensagem: "Título é obrigatório.",
-        sugestao: "Informe um título descritivo.",
-      });
-    } else if (title.length > 60) {
-      erros.push({
-        campo: "title",
-        mensagem: "Título excede 60 caracteres.",
-        sugestao: "Reduza o título.",
-      });
-    }
+  // ═══ Formulário → dados ════════════════════════════════════════════════════
 
-    if (!CAM.categoryId) {
-      erros.push({
-        campo: "category_id",
-        mensagem: "Categoria é obrigatória.",
-        sugestao: "Busque e selecione uma categoria.",
-      });
-    }
-
-    var price = Number(el("cam-price").value);
-    if (!Number.isFinite(price) || price <= 0) {
-      erros.push({
-        campo: "price",
-        mensagem: "Preço deve ser maior que zero.",
-        sugestao: "Informe um valor válido.",
-      });
-    }
-
-    erros = erros.concat(validateWholesale(price));
-
-    var qty = Number(el("cam-qty").value);
-    if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) {
-      erros.push({
-        campo: "available_quantity",
-        mensagem: "Estoque deve ser inteiro positivo.",
-        sugestao: "Informe a quantidade disponível.",
-      });
-    }
-
-    var imgVal = CAM.imagesForm && CAM.imagesForm.validate();
-    if (!imgVal || !imgVal.ok) {
-      erros.push({
-        campo: "pictures",
-        mensagem: (imgVal && imgVal.mensagem) || "Imagem obrigatória.",
-        sugestao: "Adicione ao menos uma URL de imagem válida.",
-      });
-    }
-
-    if (CAM.attrsForm) {
-      var required = CAM.attrsForm.getRequiredIds();
-      var filled = CAM.attrsForm.collect();
-      var filledIds = {};
-      filled.forEach(function (a) {
-        filledIds[a.id] = true;
-      });
-      required.forEach(function (id) {
-        if (!filledIds[id]) {
-          erros.push({
-            campo: "attributes",
-            mensagem: "Atributo obrigatório ausente: " + id,
-            sugestao: "Preencha todos os atributos obrigatórios.",
-          });
-        }
-      });
-    }
-
-    return erros;
-  }
-
-  function montarPayload() {
+  function coletarDados() {
     syncVariationsFromDom();
-    var attributes = CAM.attrsForm ? CAM.attrsForm.collect() : [];
-    var requiredAttributeIds = CAM.attrsForm
-      ? CAM.attrsForm.getRequiredIds()
-      : [];
-    var pictures = CAM.imagesForm ? CAM.imagesForm.getPictures() : [];
-    var sale_terms = coletarSaleTerms();
-    var variations = CAM.variations.filter(function (v) {
-      return (
-        (v.attribute_combinations && v.attribute_combinations.length) ||
-        v.price != null ||
-        v.available_quantity != null
-      );
-    });
-
-    var payload = {
-      clienteSlug: (el("cam-cliente").value || "").trim(),
-      clienteContaId: CAM.contaMlId || undefined,
-      title: (el("cam-title").value || "").trim(),
-      category_id: CAM.categoryId,
-      price: Number(el("cam-price").value),
-      currency_id: el("cam-currency").value || "BRL",
-      available_quantity: Number(el("cam-qty").value),
-      condition: el("cam-condition").value,
-      buying_mode: el("cam-buying-mode").value,
-      listing_type_id: el("cam-listing-type").value,
-      pictures: pictures,
-      attributes: attributes,
-      requiredAttributeIds: requiredAttributeIds,
-      sale_terms: sale_terms,
-      description: (el("cam-description").value || "").trim(),
-    };
-
-    var sku = (el("cam-sku").value || "").trim();
-    if (sku) payload.seller_custom_field = sku;
-    if (variations.length) payload.variations = variations;
-    if (el("cam-wholesale-enabled").checked) {
-      payload.precoAtacado = {
-        habilitado: true,
-        faixas: collectWholesaleRanges(),
-      };
+    var d = Object.assign({}, CAM.dados);
+    var nome = texto(el("cam-title").value);
+    if (modeloUP()) {
+      d.family_name = nome;
+      d.title = nome;
+    } else {
+      d.title = nome;
+      if (d.family_name) delete d.family_name;
     }
-
-    return payload;
+    d.category_id = CAM.categoryId || undefined;
+    d.category_name = CAM.categoryName || undefined;
+    d.condition = el("cam-condition").value || "new";
+    d.currency_id = "BRL";
+    d.buying_mode = "buy_it_now";
+    d.listing_type_id = tipoAnuncioEscolhido() || undefined;
+    d.price = numeroOuNull(el("cam-price").value);
+    d.available_quantity = numeroOuNull(el("cam-qty").value);
+    d.custo = numeroOuNull(el("cam-custo").value);
+    var sku = texto(el("cam-sku").value);
+    d.seller_custom_field = sku || undefined;
+    d.pictures = CAM.imagesForm ? CAM.imagesForm.getPictures() : d.pictures || [];
+    d.attributes = coletarAtributos();
+    if (CAM.attrsForm && CAM.attrsCarregados) d.requiredAttributeIds = CAM.attrsForm.getRequiredIds();
+    d.sale_terms = coletarSaleTerms();
+    d.description = el("cam-description").value || "";
+    var variacoes = CAM.variations.filter(function (v) {
+      return (v.attribute_combinations && v.attribute_combinations.length) || v.price != null || v.available_quantity != null;
+    });
+    d.variations = variacoes.length ? variacoes : undefined;
+    d.precoAtacado = el("cam-wholesale-enabled").checked ? { habilitado: true, faixas: collectWholesaleRanges() } : undefined;
+    Object.keys(d).forEach(function (k) {
+      if (d[k] === undefined || d[k] === null) delete d[k];
+    });
+    return d;
   }
 
-  function setProgress(pct, label) {
-    var wrap = el("cam-progress");
-    wrap.hidden = false;
-    el("cam-progress-fill").setAttribute("data-progress", String(pct));
-    wrap.querySelector('[role="progressbar"]').setAttribute("aria-valuenow", String(pct));
-    el("cam-progress-label").textContent = label || "Publicando...";
-  }
+  // ═══ Salvamento automático ═════════════════════════════════════════════════
 
-  function hideProgress() {
-    el("cam-progress").hidden = true;
-  }
-
-  function formatCurrency(value) {
-    var amount = Number(value);
-    if (!Number.isFinite(amount)) return "—";
-    return new Intl.NumberFormat("pt-BR", {
-      style: "currency",
-      currency: el("cam-currency").value || "BRL",
-    }).format(amount);
-  }
-
-  function normalizeConfirmedWholesaleRanges(ranges) {
-    return (Array.isArray(ranges) ? ranges : [])
-      .map(function (range) {
-        var conditions = range && range.conditions ? range.conditions : {};
-        return {
-          quantidadeMinima: Number(
-            range &&
-              (range.quantidadeMinima != null
-                ? range.quantidadeMinima
-                : conditions.min_purchase_unit)
-          ),
-          precoUnitario: Number(
-            range &&
-              (range.precoUnitario != null ? range.precoUnitario : range.amount)
-          ),
-        };
-      })
-      .filter(function (range) {
-        return (
-          Number.isFinite(range.quantidadeMinima) &&
-          Number.isFinite(range.precoUnitario)
-        );
-      })
-      .sort(function (a, b) {
-        return a.quantidadeMinima - b.quantidadeMinima;
-      });
-  }
-
-  function wholesaleErrorMessage(error) {
-    if (!error) return "";
-    if (typeof error === "string") return error;
-    return error.motivo || error.mensagem || error.message || "";
-  }
-
-  function showWholesaleResult(data, fallbackRanges) {
-    var result = el("cam-wholesale-result");
-    var retryButton = el("cam-wholesale-retry");
-    var rangesList = el("cam-wholesale-result-ranges");
-    var requested = data && data.precoAtacadoSolicitado === true;
-    if (!requested) {
-      result.hidden = true;
-      CAM.wholesaleRetry = null;
+  function atualizarSaveState(estado) {
+    var box = el("cam-save-state");
+    box.className = "cam-save-state";
+    if (somenteLeitura()) {
+      box.textContent = CAM.rascunho.status === "publicado" ? "Publicado" : "Publicando...";
       return;
     }
-
-    var saved = data.precoAtacadoSalvo === true;
-    result.hidden = false;
-    result.className =
-      "vf-alert cam-wholesale-result " + (saved ? "is-success" : "is-warning");
-    retryButton.hidden = saved;
-    el("cam-wholesale-result-title").textContent = saved
-      ? "Preços de atacado cadastrados e confirmados."
-      : "Anúncio criado, mas não foi possível cadastrar os preços de atacado.";
-    el("cam-wholesale-result-description").textContent = saved
-      ? "As faixas abaixo foram confirmadas no Mercado Livre para compradores empresariais."
-      : wholesaleErrorMessage(data.precoAtacadoErro) ||
-        "Você pode tentar novamente sem recriar o anúncio.";
-
-    var confirmedRanges = normalizeConfirmedWholesaleRanges(
-      data.precoAtacadoFaixas
-    );
-    var displayRanges = confirmedRanges.length
-      ? confirmedRanges
-      : saved
-        ? normalizeConfirmedWholesaleRanges(fallbackRanges)
-        : [];
-    rangesList.innerHTML = displayRanges
-      .map(function (range) {
-        return (
-          "<li>A partir de " +
-          escapeHtml(range.quantidadeMinima) +
-          " unidades: " +
-          escapeHtml(formatCurrency(range.precoUnitario)) +
-          " por unidade</li>"
-        );
-      })
-      .join("");
-    rangesList.hidden = !displayRanges.length;
-
-    if (saved) {
-      CAM.wholesaleRetry = null;
+    if (CAM.conflito) {
+      box.textContent = "Não salvo: alterado em outra aba";
+      box.classList.add("is-danger");
+      return;
     }
+    if (estado === "erro") {
+      box.textContent = "Não foi possível salvar. Tentando de novo...";
+      box.classList.add("is-danger");
+      return;
+    }
+    if (estado === "salvando" || CAM.salvando) {
+      box.textContent = "Salvando...";
+      return;
+    }
+    if (CAM.sujo) {
+      box.textContent = "Alterações não salvas";
+      return;
+    }
+    box.textContent = CAM.salvoEm ? "Salvo " + tempoRelativo(CAM.salvoEm) : "";
   }
 
-  async function retryWholesalePrices() {
-    if (CAM.publishing || !CAM.wholesaleRetry) return;
+  function agendarSalvar() {
+    if (CAM.carregandoForm || !CAM.rascunho || somenteLeitura() || CAM.conflito) return;
+    CAM.sujo = true;
+    atualizarSaveState();
+    clearTimeout(CAM.salvarTimer);
+    CAM.salvarTimer = setTimeout(function () { salvarAgora(); }, SALVAR_APOS_MS);
+  }
 
-    var retryData = CAM.wholesaleRetry;
-    CAM.publishing = true;
-    setPublishEnabled(false);
-    var retryButton = el("cam-wholesale-retry");
-    retryButton.disabled = true;
-    retryButton.classList.add("is-loading");
-    retryButton.setAttribute("aria-busy", "true");
-    setProgress(45, "Cadastrando novamente os preços de atacado...");
-
+  // Salva já (se houver mudança). Devolve true quando o servidor tem a
+  // versão da tela. Pedidos em sequência: nunca dois PUT em voo.
+  async function salvarAgora() {
+    clearTimeout(CAM.salvarTimer);
+    // Espera o PUT em voo (e qualquer outro que comece enquanto isso).
+    while (CAM.salvando) {
+      await CAM.salvando;
+    }
+    if (!CAM.rascunho || somenteLeitura() || CAM.conflito) return !CAM.conflito;
+    if (!CAM.sujo) return true;
+    CAM.sujo = false;
+    var dados = coletarDados();
+    var rascunhoId = CAM.rascunho.id;
+    atualizarSaveState("salvando");
+    CAM.salvando = api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(rascunhoId), {
+      method: "PUT",
+      body: { clienteSlug: CAM.clienteSlug, dados: dados, versao: CAM.rascunho.versao },
+    });
+    var resp;
     try {
-      var resp = await api(
-        "/anuncios-meli/criacao/" +
-          encodeURIComponent(retryData.itemId) +
-          "/precos-atacado",
-        {
-          method: "POST",
-          body: {
-            clienteSlug: retryData.clienteSlug,
-            clienteContaId: retryData.clienteContaId,
-            faixas: retryData.faixas,
-          },
-        }
-      );
+      resp = await CAM.salvando;
+    } finally {
+      CAM.salvando = null;
+    }
+    if (!CAM.rascunho || CAM.rascunho.id !== rascunhoId) return false;
+    if (resp.ok && resp.data && resp.data.ok) {
+      CAM.rascunho = Object.assign({}, CAM.rascunho, resp.data.rascunho, { dados: undefined });
+      CAM.dados = dados;
+      CAM.salvoEm = resp.data.rascunho.atualizadoEm || new Date().toISOString();
+      atualizarSaveState();
+      agendarPendencias();
+      return true;
+    }
+    if (resp.status === 409) {
+      CAM.conflito = true;
+      el("cam-conflict").hidden = false;
+      atualizarSaveState();
+      atualizarBotoesEditor();
+      return false;
+    }
+    CAM.sujo = true;
+    atualizarSaveState("erro");
+    CAM.salvarTimer = setTimeout(function () { salvarAgora(); }, SALVAR_APOS_MS * 4);
+    return false;
+  }
 
-      if (
-        !resp.ok ||
-        !resp.data ||
-        !resp.data.ok ||
-        resp.data.precoAtacadoSalvo !== true
-      ) {
-        var failedData = resp.data || {};
-        showWholesaleResult(
-          {
-            precoAtacadoSolicitado: true,
-            precoAtacadoSalvo: false,
-            precoAtacadoErro:
-              failedData.precoAtacadoErro ||
-              failedData.motivo ||
-              "Não foi possível cadastrar os preços de atacado.",
-          },
-          retryData.faixas
-        );
-        toast("O anúncio continua criado. Revise o erro e tente novamente.");
+  async function recarregarAposConflito() {
+    if (!CAM.rascunho) return;
+    var id = CAM.rascunho.id;
+    CAM.conflito = false;
+    CAM.sujo = false;
+    await abrirRascunhoPorId(id);
+  }
+
+  // ═══ Prévia e pendências ═══════════════════════════════════════════════════
+
+  function atualizarPrevia() {
+    var titulo = texto(el("cam-title").value);
+    el("cam-pv-title").textContent = titulo || "Título do anúncio";
+    el("cam-pv-title").classList.toggle("is-placeholder", !titulo);
+    el("cam-pv-price").textContent = formatCurrency(el("cam-price").value);
+    var fotos = CAM.imagesForm ? CAM.imagesForm.getPictures() : [];
+    var box = el("cam-pv-img");
+    var capa = fotos.length ? fotos[0].source : "";
+    var atual = box.getAttribute("data-src") || "";
+    if (capa !== atual) {
+      box.setAttribute("data-src", capa);
+      box.innerHTML = capa
+        ? '<img src="' + escapeHtml(capa) + '" alt="Capa do anúncio">'
+        : "<span>Sem foto de capa</span>";
+    }
+    var tipo = tipoAnuncioEscolhido();
+    var meta = [];
+    if (tipo === "gold_pro") meta.push("Parcelado sem juros");
+    if (fotos.length) meta.push(fotos.length + (fotos.length === 1 ? " foto" : " fotos"));
+    el("cam-pv-meta").textContent = meta.join(" · ");
+    atualizarTituloCabecalho();
+  }
+
+  function agendarPendencias() {
+    clearTimeout(CAM.pendTimer);
+    CAM.pendTimer = setTimeout(carregarPendencias, 250);
+  }
+
+  async function carregarPendencias() {
+    if (!CAM.rascunho) return;
+    var seq = ++CAM.pendSeq;
+    var id = CAM.rascunho.id;
+    var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(id) + "/pendencias?" + qsCliente());
+    if (seq !== CAM.pendSeq || !CAM.rascunho || CAM.rascunho.id !== id) return;
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      el("cam-pend-list").innerHTML = '<p class="vf-field__hint">' + escapeHtml((resp.data && resp.data.motivo) || "Não foi possível conferir as pendências.") + "</p>";
+      return;
+    }
+    CAM.pendencias = resp.data;
+    renderPendencias();
+    atualizarBotoesEditor();
+  }
+
+  var SECAO_ALVO = {
+    produto: "cam-sec-produto",
+    ficha: "cam-sec-ficha",
+    fotos: "cam-sec-fotos",
+    preco: "cam-sec-preco",
+    frete: "cam-sec-garantia",
+    variacoes: "cam-sec-variacoes",
+    descricao: "cam-sec-descricao",
+  };
+
+  var CAMPO_ALVO = {
+    title: "cam-title",
+    family_name: "cam-title",
+    category_id: "cam-category-q",
+    condition: "cam-condition",
+    price: "cam-price",
+    available_quantity: "cam-qty",
+    custo: "cam-custo",
+    description: "cam-description",
+  };
+
+  function renderPendencias() {
+    var p = CAM.pendencias;
+    var itens = (p && p.itens) || [];
+    var resumo = el("cam-pend-resumo");
+    var bloq = p ? p.bloqueantes : 0;
+    if (!itens.length) {
+      resumo.textContent = "Tudo certo";
+      resumo.className = "cam-pend-resumo is-ok";
+    } else if (bloq) {
+      resumo.textContent = bloq + (bloq === 1 ? " bloqueia" : " bloqueiam");
+      resumo.className = "cam-pend-resumo is-bloq";
+    } else {
+      resumo.textContent = itens.length + (itens.length === 1 ? " recomendação" : " recomendações");
+      resumo.className = "cam-pend-resumo is-warn";
+    }
+    var progresso = Math.max(0, Math.min(100, Number(p && p.progresso) || 0));
+    el("cam-pend-bar").style.width = progresso + "%";
+    document.querySelector(".cam-pend-progress").setAttribute("aria-valuenow", String(progresso));
+
+    var grupos = [
+      { quem: "operacao", titulo: "A operação resolve" },
+      { quem: "seller", titulo: "Só o seller sabe" },
+    ];
+    var html = "";
+    grupos.forEach(function (g) {
+      var doGrupo = itens.filter(function (i) { return i.quem === g.quem; });
+      if (!doGrupo.length) return;
+      html += '<div class="cam-pend-grupo"><h3 class="cam-pend-grupo-title">' + escapeHtml(g.titulo) + " <span>" + doGrupo.length + "</span></h3><ul>" +
+        doGrupo.map(function (i) {
+          return '<li class="' + (i.bloqueia ? "is-bloq" : "is-rec") + '"><span class="cam-pend-mark" aria-hidden="true">' + (i.bloqueia ? "!" : "·") + "</span>" +
+            '<span class="cam-pend-text"><button type="button" class="cam-link-btn cam-pend-ir" data-secao="' + escapeHtml(i.secao || "") + '" data-campo="' + escapeHtml(i.campo || "") +
+            '" data-atributo="' + escapeHtml(i.atributoId || "") + '">' + escapeHtml(i.rotulo) + "</button>" +
+            (i.bloqueia ? '<span class="vf-visually-hidden"> (bloqueia a publicação)</span>' : "") +
+            (i.detalhe ? '<span class="cam-pend-detalhe">' + escapeHtml(i.detalhe) + "</span>" : "") + "</span></li>";
+        }).join("") + "</ul></div>";
+    });
+    if (!itens.length) html = '<p class="cam-pend-ok">Nada pendente. Valide no ML para conferir antes de publicar.</p>';
+    if (p && !p.fichaCarregada && CAM.categoryId) {
+      html += '<p class="vf-field__hint">A ficha técnica da categoria não pôde ser conferida agora.</p>';
+    }
+    if (p && p.opcionaisVazios) {
+      html += '<p class="vf-field__hint">' + p.opcionaisVazios + " campos opcionais da ficha estão vazios. Preencher melhora a busca.</p>";
+    }
+    el("cam-pend-list").innerHTML = html;
+
+    // Selos da navegação lateral.
+    var porSecao = {};
+    itens.forEach(function (i) {
+      var s = i.secao || "";
+      porSecao[s] = porSecao[s] || { bloq: 0, rec: 0 };
+      porSecao[s][i.bloqueia ? "bloq" : "rec"] += 1;
+    });
+    document.querySelectorAll(".cam-ed-nav a").forEach(function (a) {
+      var s = a.getAttribute("data-secao");
+      var badge = a.querySelector(".cam-nav-badge");
+      var info = porSecao[s];
+      if (!info) {
+        badge.textContent = "✓";
+        badge.className = "cam-nav-badge is-ok";
+        badge.setAttribute("aria-label", "ok");
+      } else if (info.bloq) {
+        badge.textContent = String(info.bloq + info.rec);
+        badge.className = "cam-nav-badge is-bloq";
+        badge.setAttribute("aria-label", (info.bloq + info.rec) + " pendências");
+      } else {
+        badge.textContent = String(info.rec);
+        badge.className = "cam-nav-badge is-rec";
+        badge.setAttribute("aria-label", info.rec + " recomendações");
+      }
+    });
+  }
+
+  function irParaPendencia(btn) {
+    var secao = btn.getAttribute("data-secao");
+    var campo = btn.getAttribute("data-campo");
+    var atributo = btn.getAttribute("data-atributo");
+    var alvo = null;
+    if (atributo) alvo = document.getElementById("cam-attr-" + atributo);
+    if (!alvo && CAMPO_ALVO[campo]) alvo = el(CAMPO_ALVO[campo]);
+    if (!alvo && campo === "pictures") alvo = el("cam-image-url");
+    if (!alvo && campo === "listing_type_id") alvo = document.querySelector('input[name="cam-listing-type"]');
+    var sec = el(SECAO_ALVO[secao] || "");
+    if (alvo && alvo.closest("details")) alvo.closest("details").open = true;
+    (sec || alvo || el("cam-ed-form")).scrollIntoView({ behavior: "smooth", block: "start" });
+    if (alvo && typeof alvo.focus === "function") setTimeout(function () { alvo.focus({ preventScroll: true }); }, 300);
+  }
+
+  // ═══ Validar e publicar ════════════════════════════════════════════════════
+
+  function setOcupado(sim) {
+    CAM.ocupado = sim;
+    atualizarBotoesEditor();
+  }
+
+  async function validarNoMl() {
+    if (CAM.ocupado) return;
+    setOcupado(true);
+    var btn = el("cam-validate");
+    btn.classList.add("is-loading");
+    btn.setAttribute("aria-busy", "true");
+    var box = el("cam-validacao");
+    window.MercadoLivreApiError.clear(el("cam-errors"));
+    try {
+      var salvo = await salvarAgora();
+      if (!salvo) return;
+      var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(CAM.rascunho.id) + "/validar", {
+        method: "POST",
+        body: { clienteSlug: CAM.clienteSlug },
+      });
+      var data = resp.data || {};
+      box.hidden = false;
+      if (resp.ok && data.ok && data.valido) {
+        box.innerHTML = '<div class="vf-alert is-success">O Mercado Livre aceitaria este anúncio como está.</div>';
+        window.MercadoLivreApiError.highlightFields(el("cam-root"), []);
         return;
       }
-
-      setProgress(100, "Preços de atacado confirmados!");
-      showWholesaleResult(
-        {
-          precoAtacadoSolicitado: true,
-          precoAtacadoSalvo: true,
-          precoAtacadoFaixas: resp.data.precoAtacadoFaixas,
-        },
-        retryData.faixas
-      );
-      toast("Preços de atacado cadastrados com sucesso.");
-    } catch (err) {
-      showWholesaleResult(
-        {
-          precoAtacadoSolicitado: true,
-          precoAtacadoSalvo: false,
-          precoAtacadoErro:
-            err.message || "Não foi possível cadastrar os preços de atacado.",
-        },
-        retryData.faixas
-      );
+      var erros = data.erros || [];
+      box.innerHTML = "";
+      box.hidden = true;
+      window.MercadoLivreApiError.render(el("cam-errors"), {
+        motivo: data.motivo || "O Mercado Livre recusaria este anúncio.",
+        erros: erros,
+      });
+      var titulo = el("cam-errors").querySelector(".vf-banner__title");
+      if (titulo) titulo.textContent = "O Mercado Livre recusaria";
+      window.MercadoLivreApiError.highlightFields(el("cam-root"), erros);
     } finally {
-      CAM.publishing = false;
-      setPublishEnabled(Boolean(CAM.conta && CAM.conta.podePublicar));
-      retryButton.disabled = false;
-      retryButton.classList.remove("is-loading");
-      retryButton.setAttribute("aria-busy", "false");
-      setTimeout(hideProgress, 900);
+      btn.classList.remove("is-loading");
+      btn.setAttribute("aria-busy", "false");
+      setOcupado(false);
     }
   }
 
   async function publicar() {
-    if (CAM.publishing) return;
-
+    if (CAM.ocupado || somenteLeitura()) return;
+    setOcupado(true);
+    var btn = el("cam-publish");
+    btn.classList.add("is-loading");
+    btn.setAttribute("aria-busy", "true");
+    el("cam-validacao").hidden = true;
     window.MercadoLivreApiError.clear(el("cam-errors"));
-    el("cam-success").hidden = true;
-
-    var erros = validarLocal();
-    if (erros.length) {
-      window.MercadoLivreApiError.render(el("cam-errors"), {
-        motivo: "Corrija os campos obrigatórios antes de publicar.",
-        erros: erros,
-      });
-      window.MercadoLivreApiError.highlightFields(el("cam-root"), erros);
-      return;
-    }
-
-    if (!CAM.conta || !CAM.conta.podePublicar) {
-      window.MercadoLivreApiError.render(el("cam-errors"), {
-        motivo: "Conta sem permissão para publicar.",
-        erros: [
-          {
-            codigo: "seller.unable_to_list",
-            mensagem: "Selecione uma conta apta a listar anúncios.",
-            sugestao: "Reconecte o token ML ou escolha outro cliente.",
-          },
-        ],
-      });
-      return;
-    }
-
-    var payload = montarPayload();
-    CAM.publishing = true;
-    setPublishEnabled(false);
-    setProgress(18, "Validando dados e montando payload...");
-
     try {
-      setProgress(
-        45,
-        payload.precoAtacado
-          ? "Criando anúncio e cadastrando preços de atacado..."
-          : "Enviando anúncio ao Mercado Livre (POST /items)..."
-      );
-      var resp = await api("/anuncios-meli/criacao/publicar", {
+      var salvo = await salvarAgora();
+      if (!salvo) return;
+      var dadosEnviados = CAM.dados;
+      var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(CAM.rascunho.id) + "/publicar", {
         method: "POST",
-        body: payload,
+        body: { clienteSlug: CAM.clienteSlug },
       });
-
-      var partialWholesale =
-        resp.data &&
-        resp.data.item_id &&
-        (resp.data.precoAtacadoSolicitado === true || Boolean(payload.precoAtacado)) &&
-        resp.data.precoAtacadoSalvo === false;
-      if (partialWholesale) {
-        setProgress(100, "Anúncio criado com pendência no preço de atacado.");
-        showSuccess(resp.data, payload);
-        toast("Anúncio criado. O preço de atacado precisa ser reenviado.");
-        return;
-      }
-
-      if (!resp.ok || !resp.data || !resp.data.ok) {
-        hideProgress();
-        var data = resp.data || {};
+      var data = resp.data || {};
+      if (!resp.ok || !data.ok) {
         window.MercadoLivreApiError.render(el("cam-errors"), {
           motivo: data.motivo || "Falha ao publicar o anúncio.",
           erros: data.erros || [],
         });
-        window.MercadoLivreApiError.highlightFields(
-          el("cam-root"),
-          data.erros || []
-        );
+        window.MercadoLivreApiError.highlightFields(el("cam-root"), data.erros || []);
+        el("cam-errors").scrollIntoView({ behavior: "smooth", block: "nearest" });
         return;
       }
-
-      setProgress(
-        82,
-        payload.precoAtacado
-          ? "Confirmando anúncio e preços por quantidade..."
-          : "Salvando descrição do anúncio..."
-      );
-      await new Promise(function (r) {
-        setTimeout(r, 350);
-      });
-      setProgress(100, "Anúncio criado com sucesso!");
-
-      showSuccess(resp.data, payload);
-      toast("Anúncio publicado: " + resp.data.item_id);
-    } catch (err) {
-      hideProgress();
-      window.MercadoLivreApiError.render(el("cam-errors"), {
-        motivo: err.message || "Erro inesperado ao publicar.",
-        erros: [],
-      });
+      CAM.rascunho = Object.assign({}, CAM.rascunho, data.rascunho || {}, { status: "publicado", dados: undefined });
+      aplicarSomenteLeitura();
+      atualizarSaveState();
+      mostrarSucesso(data, dadosEnviados);
+      toast("Anúncio publicado: " + data.item_id, "success");
     } finally {
-      CAM.publishing = false;
-      setPublishEnabled(true);
-      setTimeout(hideProgress, 900);
+      btn.classList.remove("is-loading");
+      btn.setAttribute("aria-busy", "false");
+      setOcupado(false);
     }
   }
 
-  function showSuccess(data, payload) {
-    el("cam-success").hidden = false;
+  function mostrarSucesso(data, dados) {
+    var box = el("cam-success");
+    box.hidden = false;
     el("cam-success-id").textContent = data.item_id || "—";
     el("cam-success-status").textContent = data.status || "—";
-    var link = data.permalink || "#";
-    var a = el("cam-success-link");
-    a.href = link;
-    a.textContent = link;
-    var open = el("cam-open-link");
-    open.href = link;
-    var wholesaleRequested = Boolean(payload && payload.precoAtacado);
-    var requestedRanges = wholesaleRequested ? payload.precoAtacado.faixas : [];
-    var wholesaleData = Object.assign({}, data, {
-      precoAtacadoSolicitado:
-        data.precoAtacadoSolicitado === true || wholesaleRequested,
-    });
-    if (
-      wholesaleData.precoAtacadoSolicitado === true &&
-      wholesaleData.precoAtacadoSalvo !== true
-    ) {
-      CAM.wholesaleRetry = {
+    var link = data.permalink || "";
+    el("cam-open-link").href = link || "#";
+    el("cam-open-link").hidden = !link;
+    el("cam-copy-link").hidden = !link;
+    var nota = el("cam-success-desc");
+    nota.hidden = !(data.descricaoSalva === false);
+    nota.textContent = data.descricaoSalva === false
+      ? "A descrição não foi aceita: " + ((data.descricaoErro && (data.descricaoErro.motivo || data.descricaoErro)) || "erro do ML") + ". Ajuste pela tela de Anúncios."
+      : "";
+
+    var pediuAtacado = data.precoAtacadoSolicitado === true || !!(dados && dados.precoAtacado);
+    var result = el("cam-wholesale-result");
+    var retry = el("cam-wholesale-retry");
+    if (!pediuAtacado || !data.item_id) {
+      result.hidden = true;
+      CAM.wholesaleRetry = null;
+    } else {
+      var salvo = data.precoAtacadoSalvo === true;
+      result.hidden = false;
+      result.className = "vf-alert cam-wholesale-result " + (salvo ? "is-success" : "is-warning");
+      retry.hidden = salvo;
+      el("cam-wholesale-result-title").textContent = salvo ? "Preços de atacado cadastrados." : "Anúncio criado, mas o preço de atacado não entrou.";
+      var erro = data.precoAtacadoErro;
+      el("cam-wholesale-result-description").textContent = salvo ? "" :
+        ((erro && (erro.motivo || erro.mensagem || erro)) || "Dá para tentar de novo sem recriar o anúncio.");
+      CAM.wholesaleRetry = salvo ? null : {
         itemId: data.item_id,
-        clienteSlug: payload.clienteSlug,
-        clienteContaId: payload.clienteContaId,
-        faixas: requestedRanges,
+        faixas: (dados && dados.precoAtacado && dados.precoAtacado.faixas) || [],
       };
     }
-    showWholesaleResult(wholesaleData, requestedRanges);
-    el("cam-success").scrollIntoView({ behavior: "smooth", block: "center" });
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  function resetFormParcial() {
-    el("cam-success").hidden = true;
-    window.MercadoLivreApiError.clear(el("cam-errors"));
-    el("cam-title").value = "";
-    el("cam-title-count").textContent = "0";
-    el("cam-price").value = "";
-    el("cam-qty").value = "1";
-    el("cam-description").value = "";
-    el("cam-sku").value = "";
-    resetWholesaleConfig();
-    CAM.variations = [];
-    renderVariations();
-    if (CAM.imagesForm) CAM.imagesForm.setPictures([]);
+  async function retryWholesalePrices() {
+    if (!CAM.wholesaleRetry) return;
+    var retry = el("cam-wholesale-retry");
+    retry.disabled = true;
+    retry.classList.add("is-loading");
+    var r = CAM.wholesaleRetry;
+    var resp = await api("/anuncios-meli/criacao/" + encodeURIComponent(r.itemId) + "/precos-atacado", {
+      method: "POST",
+      body: { clienteSlug: CAM.clienteSlug, clienteContaId: CAM.contaMlId || undefined, faixas: r.faixas },
+    });
+    retry.disabled = false;
+    retry.classList.remove("is-loading");
+    var data = resp.data || {};
+    var ok = resp.ok && data.ok && data.precoAtacadoSalvo === true;
+    mostrarSucesso({
+      item_id: r.itemId,
+      permalink: el("cam-open-link").getAttribute("href") !== "#" ? el("cam-open-link").getAttribute("href") : "",
+      status: el("cam-success-status").textContent,
+      precoAtacadoSolicitado: true,
+      precoAtacadoSalvo: ok,
+      precoAtacadoErro: ok ? null : data.precoAtacadoErro || data.motivo,
+    }, { precoAtacado: { faixas: r.faixas } });
+    toast(ok ? "Preços de atacado cadastrados." : "O preço de atacado ainda não entrou.", ok ? "success" : "warning");
   }
 
-  // ─── Bindings ──────────────────────────────────────────────────────────────
+  // ═══ Ligações ══════════════════════════════════════════════════════════════
+
   function bind() {
     el("cam-cliente").addEventListener("change", onClienteChange);
-    el("cam-conta-ml").addEventListener("change", function (e) {
-      CAM.contaMlId = e.target.value || "";
-      carregarStatusConta((el("cam-cliente").value || "").trim());
+    el("cam-conta-ml").addEventListener("change", onContaChange);
+    el("cam-clone-form").addEventListener("submit", clonar);
+    el("cam-zero-go").addEventListener("click", criarDoZero);
+    el("cam-rascunhos").addEventListener("click", function (ev) {
+      var abrir = ev.target.closest(".cam-rasc-abrir");
+      if (abrir) return abrirRascunhoPorId(abrir.getAttribute("data-id"));
+      var desc = ev.target.closest(".cam-rasc-descartar");
+      if (desc) return descartarRascunho(desc.getAttribute("data-id"));
     });
+
+    el("cam-ed-back").addEventListener("click", voltarParaInicio);
+    el("cam-conflict-reload").addEventListener("click", recarregarAposConflito);
+    el("cam-validate").addEventListener("click", validarNoMl);
+    el("cam-publish").addEventListener("click", publicar);
+    el("cam-wholesale-retry").addEventListener("click", retryWholesalePrices);
+    el("cam-new-listing").addEventListener("click", mostrarInicio);
+    el("cam-copy-link").addEventListener("click", function () {
+      var link = el("cam-open-link").getAttribute("href");
+      if (!link || link === "#") return;
+      navigator.clipboard.writeText(link).then(
+        function () { toast("Link copiado."); },
+        function () { toast("Não foi possível copiar."); }
+      );
+    });
+
     el("cam-category-search").addEventListener("click", buscarCategorias);
     el("cam-category-q").addEventListener("keydown", function (ev) {
       if (ev.key === "Enter") {
@@ -1318,93 +1421,106 @@
     });
     el("cam-category-results").addEventListener("click", function (ev) {
       var btn = ev.target.closest(".cam-cat-item");
-      if (!btn) return;
-      selecionarCategoria(btn.getAttribute("data-id"), btn.getAttribute("data-name"));
+      if (btn) selecionarCategoria(btn.getAttribute("data-id"), btn.getAttribute("data-name"));
     });
 
     el("cam-title").addEventListener("input", function () {
       el("cam-title-count").textContent = String(el("cam-title").value.length);
     });
 
+    // Qualquer mudança no formulário: prévia na hora, salvamento em seguida.
+    var form = el("cam-ed-form");
+    function aoMudar(ev) {
+      if (ev && ev.target && ev.target.id === "cam-category-q") return;
+      if (ev && ev.target && ev.target.id === "cam-image-url") return;
+      atualizarPrevia();
+      agendarSalvar();
+    }
+    form.addEventListener("input", aoMudar);
+    form.addEventListener("change", aoMudar);
+
     el("cam-wholesale-enabled").addEventListener("change", function () {
-      var enabled = el("cam-wholesale-enabled").checked;
-      el("cam-wholesale-config").hidden = !enabled;
-      if (enabled && !CAM.wholesaleRanges.length) {
-        CAM.wholesaleRanges.push({
-          quantidadeMinima: null,
-          precoUnitario: null,
-        });
-      }
+      var on = el("cam-wholesale-enabled").checked;
+      el("cam-wholesale-config").hidden = !on;
+      if (on && !CAM.wholesaleRanges.length) CAM.wholesaleRanges.push({ quantidadeMinima: null, precoUnitario: null });
       renderWholesaleRanges();
     });
-
     el("cam-wholesale-add").addEventListener("click", function () {
       syncWholesaleFromDom();
       if (CAM.wholesaleRanges.length >= 5) return;
-      CAM.wholesaleRanges.push({
-        quantidadeMinima: null,
-        precoUnitario: null,
-      });
+      CAM.wholesaleRanges.push({ quantidadeMinima: null, precoUnitario: null });
       renderWholesaleRanges();
     });
-
     el("cam-wholesale-ranges").addEventListener("click", function (ev) {
       var btn = ev.target.closest(".cam-wholesale-remove");
       if (!btn) return;
       syncWholesaleFromDom();
       CAM.wholesaleRanges.splice(Number(btn.getAttribute("data-idx")), 1);
       renderWholesaleRanges();
+      agendarSalvar();
     });
 
     el("cam-var-add").addEventListener("click", function () {
       syncVariationsFromDom();
       CAM.variations.push({
         attribute_combinations: [],
-        price: Number(el("cam-price").value) || null,
-        available_quantity: Number(el("cam-qty").value) || 1,
+        price: numeroOuNull(el("cam-price").value),
+        available_quantity: numeroOuNull(el("cam-qty").value),
       });
       renderVariations();
     });
-
     el("cam-variations").addEventListener("click", function (ev) {
       var btn = ev.target.closest(".cam-var-remove");
       if (!btn) return;
       syncVariationsFromDom();
-      var idx = Number(btn.getAttribute("data-idx"));
-      CAM.variations.splice(idx, 1);
+      CAM.variations.splice(Number(btn.getAttribute("data-idx")), 1);
       renderVariations();
+      agendarSalvar();
     });
 
-    el("cam-publish").addEventListener("click", publicar);
-    el("cam-wholesale-retry").addEventListener("click", retryWholesalePrices);
-    el("cam-copy-link").addEventListener("click", function () {
-      var link = el("cam-success-link").href;
-      if (!link || link === "#") return;
-      navigator.clipboard.writeText(link).then(
-        function () {
-          toast("Link copiado!");
-        },
-        function () {
-          toast("Não foi possível copiar.");
-        }
-      );
+    el("cam-pend-list").addEventListener("click", function (ev) {
+      var btn = ev.target.closest(".cam-pend-ir");
+      if (btn) irParaPendencia(btn);
     });
-    el("cam-new-listing").addEventListener("click", resetFormParcial);
 
     CAM.imagesForm = window.ProductImagesForm.mount(el("cam-images"), {
-      onError: function (msg) {
-        toast(msg);
+      onError: function (msg) { toast(msg, "warning"); },
+      // Adicionar/remover/ordenar foto não dispara "input" no formulário.
+      onChange: function () {
+        if (CAM.carregandoForm) return;
+        atualizarPrevia();
+        agendarSalvar();
       },
     });
-
-    if (window.DynamicAttributesForm) {
-      window.DynamicAttributesForm.mount(el("cam-attrs"), { atributos: [] });
-    }
+    window.DynamicAttributesForm.mount(el("cam-attrs"), { atributos: [] });
     renderVariations();
     renderWholesaleRanges();
+
+    // Sair com mudança não salva: salva na hora e avisa o navegador.
+    window.addEventListener("beforeunload", function (ev) {
+      if (CAM.sujo && CAM.rascunho && !CAM.conflito) {
+        salvarAgora();
+        ev.preventDefault();
+        ev.returnValue = "";
+      }
+    });
+    setInterval(function () { if (!el("cam-editor").hidden) atualizarSaveState(); }, 30000);
   }
 
   // ─── Boot ──────────────────────────────────────────────────────────────────
-  bind();
-  carregarClientes();
+  async function boot() {
+    bind();
+    el("cam-rascunhos").innerHTML = emptyState("Selecione um cliente para ver os rascunhos.");
+    await carregarClientes();
+    var params = new URLSearchParams(window.location.search);
+    var slug = params.get("cliente");
+    if (slug && CAM.clientes.some(function (c) { return c.slug === slug; })) {
+      el("cam-cliente").value = slug;
+      await onClienteChange();
+      var rid = params.get("rascunho");
+      if (rid) await abrirRascunhoPorId(rid);
+    }
+  }
+
+  boot();
 })();
