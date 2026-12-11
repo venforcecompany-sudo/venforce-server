@@ -1452,6 +1452,19 @@ async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }
       http: 502,
     };
   }
+  // O /items/validate devolve 400 também quando só há avisos (type "warning",
+  // ex.: "shipping.lost_me1_by_user" em conta sem ME1), que não impedem o
+  // POST /items. Só avisos = aceitaria, com os avisos à parte.
+  const causas = Array.isArray(resp.data && resp.data.cause) ? resp.data.cause : [];
+  if (resp.status === 400 && causas.length && causas.every((c) => c && c.type === "warning")) {
+    return {
+      ok: true,
+      valido: true,
+      erros: [],
+      avisos: causas.map((c) => ({ codigo: c.code || null, mensagem: c.message || "" })),
+      modeloUserProducts: opcoesModelo.modeloUserProducts,
+    };
+  }
   // A recusa do ML é a resposta esperada desta checagem: ok:true, valido:false.
   const mapped = mapearErroMl(resp.data, resp.status);
   return {

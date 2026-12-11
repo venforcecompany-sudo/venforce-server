@@ -1261,7 +1261,13 @@
       var data = resp.data || {};
       box.hidden = false;
       if (resp.ok && data.ok && data.valido) {
-        box.innerHTML = '<div class="vf-alert is-success">O Mercado Livre aceitaria este anúncio como está.</div>';
+        var avisos = (data.avisos || []).filter(function (a) { return a && a.mensagem; });
+        box.innerHTML = '<div class="vf-alert is-success">O Mercado Livre aceitaria este anúncio como está.' +
+          (avisos.length
+            ? '<br><small>Avisos do ML (não impedem a publicação): ' +
+              avisos.map(function (a) { return escapeHtml(a.mensagem); }).join(" · ") + "</small>"
+            : "") +
+          "</div>";
         window.MercadoLivreApiError.highlightFields(el("cam-root"), []);
         return;
       }
