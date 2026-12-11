@@ -48,6 +48,13 @@ vi.mock("../../services/fechamentoViaApiApi.js", async (orig) => ({
 }));
 
 // Salvar a planilha de custos como base (POST /importar-base) — controlado por teste.
+// Modo API Shopee (GET status + POST processamento) — controlado por teste.
+const shopeeApi = vi.hoisted(() => ({ status: vi.fn(), processar: vi.fn() }));
+vi.mock("../../services/fechamentoShopeeApi.js", () => ({
+  obterStatusFechamentoShopeeApi: shopeeApi.status,
+  processarFechamentoShopeeApi: shopeeApi.processar,
+}));
+
 const bases = vi.hoisted(() => ({ importar: vi.fn() }));
 vi.mock("../../services/basesCustoApi.js", async (orig) => ({
   ...(await orig()),
@@ -140,7 +147,7 @@ async function abrirPreparo(usuario, { origem = "planilha" } = {}) {
   const drawer = screen.getByRole("dialog", { name: "Preparar fechamento" });
   const grupo = within(drawer).queryByRole("group", { name: "Origem das vendas" });
   if (grupo && origem) {
-    const rotulo = origem === "api" ? "API do Mercado Livre" : "Planilha de vendas";
+    const rotulo = origem === "api" ? /^(API do Mercado Livre|API Shopee)$/ : /^(Planilha de vendas|Importação de planilhas)$/;
     await usuario.click(within(grupo).getByRole("button", { name: rotulo }));
   }
   return drawer;
@@ -975,15 +982,19 @@ describe("Mesa · origem API do Mercado Livre (padrão em MELI)", () => {
     expect(viaApi.status).toHaveBeenCalledWith({ clienteSlug: "zenite", clienteContaId: 42, periodo: "2026-08" }, expect.any(Object));
   });
 
-  it("Shopee não tem seletor de origem e não consulta o sync da API", async () => {
+  it("Shopee: seletor API Shopee | Importação de planilhas, planilha é o padrão e nada da API é consultado", async () => {
     rede.requisitar.mockResolvedValue(vinculosCom({ marketplace: "shopee", contaId: 42 }));
     const usuario = userEvent.setup();
     render(<MesaFechamento {...props} marketplace="shopee" />);
     await within(painel()).findByText("Base Zenite · vinculada");
     const drawer = await abrirPreparo(usuario, { origem: null });
-    expect(within(drawer).queryByRole("group", { name: "Origem das vendas" })).not.toBeInTheDocument();
+    const grupo = within(drawer).getByRole("group", { name: "Origem das vendas" });
+    expect(within(grupo).getByRole("button", { name: "Importação de planilhas" })).toHaveAttribute("aria-pressed", "true");
+    expect(within(grupo).getByRole("button", { name: "API Shopee" })).toHaveAttribute("aria-pressed", "false");
     expect(within(drawer).getByLabelText(/Planilha de vendas/)).toBeInTheDocument();
     expect(viaApi.status).not.toHaveBeenCalled();
+    expect(shopeeApi.status).not.toHaveBeenCalled();
+    expect(shopeeApi.processar).not.toHaveBeenCalled();
   });
 
   it("mês sem sync: a mesa diz que falta sincronizar, não deixa processar e não chama o processamento", async () => {
@@ -1350,5 +1361,131 @@ describe("fechamentoPayload · custos do modo API", () => {
       baseSalva: { id: null, slug: "custos-x", nome: "Custos X" },
     });
     expect(p.metadados.baseSalva).toEqual({ id: 777, nome: "Custos X" });
+  });
+});
+
+// ── Modo API Shopee ──────────────────────────────────────────────────────────
+const STATUS_SHOPEE_OK = {
+  ok: true,
+  marketplace: "shopee",
+  app: { configurado: true, faltando: [] },
+  grant: { status: "active", shopId: "555", accessTokenExpiraEm: "2026-12-11T20:00:00Z", vencido: false },
+  base: { vinculada: true, slug: "base-zenite", nome: "Base Zenite" },
+  pronto: true,
+};
+function respostaShopeeApi(extra = {}) {
+  const concluidas = { pedidos: 316, receitaAposCupons: 46598.44, receitaComCusto: 46598.44, receitaSemCusto: 0, repasse: 32910.29, repasseLiquidado: 32910.29, repassePrevisto: 0, pedidosLiquidados: 316, pedidosPrevistos: 0, cmv: 20929.01, imposto: 5626.43, lc: 6354.85, mc: 0.13637, coberturaCustosPercent: 100, coberturaCustos: "utilizavel" };
+  return {
+    ok: true,
+    fonteVendas: "api",
+    marketplace: "shopee",
+    costsBase: { slug: "base-zenite", nome: "Base Zenite" },
+    excelFileName: "fechamento-shopee-api-42-2026-08.xlsx",
+    excelBase64: btoa("xlsx"),
+    summary: {
+      versaoCalculo: "shopee-api-calculo/2.0",
+      statusResultado: "calculado",
+      grossRevenueTotal: 46598.44,
+      contributionProfitTotal: 6354.85,
+      contributionMarginCalculated: 0.13637,
+      calculatedCoveragePercent: 100,
+      coberturaCustos: "utilizavel",
+      finalResult: null,
+      shopee: {
+        faturamentoBrutoComercial: { pedidos: 480, antesCupons: 76880.51, cupons: 415, aposCupons: 76465.51 },
+        faturamentoPago: { pedidos: 366, antesCupons: 55409.94, cupons: 322, aposCupons: 55087.94 },
+        porClasse: { concluida: { pedidos: 316, aposCupons: 46598.44 }, emAndamento: { pedidos: 24, aposCupons: 4443 }, canceladaNaoPaga: { pedidos: 114, aposCupons: 1 } },
+        concluidas,
+        emAndamento: { pedidos: 24, lc: 575.41, receitaAposCupons: 4443, mc: 0.129 },
+        despesasPendentes: ["Ads", "taxa Venforce", "FULL"],
+        evidenciasNoRepasse: {},
+        rotulosClasse: { concluida: "Concluída", emAndamento: "Em andamento", canceladaNaoPaga: "Cancelada sem pagamento" },
+      },
+    },
+    detailedRows: [{ "ID do pedido": "A1", Classificação: "Concluída", "ID do item": "10", Produto: "Tenda", "Receita após cupons": 100, "Receita bruta": 110, LC: 20, MC: 20, "Cobertura de custo": "com custo", "Match de custo": "item" }],
+    unmatchedIds: [],
+    pendencias: [],
+    ...extra,
+  };
+}
+
+describe("Mesa · origem API Shopee", () => {
+  beforeEach(() => {
+    shopeeApi.status.mockResolvedValue(STATUS_SHOPEE_OK);
+    shopeeApi.processar.mockResolvedValue(respostaShopeeApi());
+  });
+
+  async function escolherApiShopee(usuario) {
+    rede.requisitar.mockResolvedValue(vinculosCom({ marketplace: "shopee", contaId: 42 }));
+    render(<MesaFechamento {...props} marketplace="shopee" />);
+    await within(painel()).findByText("Base Zenite · vinculada");
+    return abrirPreparo(usuario, { origem: "api" });
+  }
+
+  it("abrir a página não extrai; escolher API Shopee só consulta o status e não pede planilha", async () => {
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    expect(await within(drawer).findByText("Conta autorizada e apta ao processamento")).toBeInTheDocument();
+    expect(shopeeApi.status).toHaveBeenCalledWith({ clienteSlug: "zenite", clienteContaId: 42, periodo: "2026-08" }, expect.any(Object));
+    expect(within(drawer).queryByLabelText(/Planilha de vendas/)).not.toBeInTheDocument();
+    expect(shopeeApi.processar).not.toHaveBeenCalled();
+    expect(viaApi.status).not.toHaveBeenCalled();
+    expect(api.processar).not.toHaveBeenCalled();
+  });
+
+  it("processar manda os ajustes como digitados (vazio = não informado) e mostra os indicadores 2.0", async () => {
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    await screen.findByTestId("resultado-shopee-api");
+    expect(shopeeApi.processar).toHaveBeenCalledTimes(1);
+    const [args] = shopeeApi.processar.mock.calls[0];
+    expect(args).toMatchObject({ clienteSlug: "zenite", clienteContaId: 42, periodo: "2026-08" });
+    const kpis = screen.getByTestId("kpis-shopee-api");
+    expect(within(kpis).getByText("Faturamento bruto comercial")).toBeInTheDocument();
+    expect(within(kpis).getByText("Pendente")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Salvar e publicar/ })).not.toBeInTheDocument();
+    expect(api.processar).not.toHaveBeenCalled();
+  });
+
+  it("baixar o Excel usa o excelBase64 da resposta e NÃO extrai de novo", async () => {
+    const criar = vi.fn(() => "blob:x");
+    globalThis.URL.createObjectURL = criar;
+    globalThis.URL.revokeObjectURL = vi.fn();
+    const clique = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    await screen.findByTestId("resultado-shopee-api");
+    await usuario.click(screen.getAllByRole("button", { name: "Baixar Excel" })[0]);
+    expect(criar).toHaveBeenCalled();
+    expect(clique.mock.instances[0].download).toBe("fechamento-shopee-api-42-2026-08.xlsx");
+    expect(shopeeApi.processar).toHaveBeenCalledTimes(1);
+    clique.mockRestore();
+  });
+
+  it("cobertura não representativa aparece como alerta, nunca como margem da operação", async () => {
+    const base = respostaShopeeApi();
+    shopeeApi.processar.mockResolvedValue({
+      ...base,
+      summary: { ...base.summary, statusResultado: "provisorio", calculatedCoveragePercent: 6.73, coberturaCustos: "nao_representativa", shopee: { ...base.summary.shopee, concluidas: { ...base.summary.shopee.concluidas, coberturaCustosPercent: 6.73, coberturaCustos: "nao_representativa" } } },
+      pendencias: [{ codigo: "COBERTURA_NAO_REPRESENTATIVA", severidade: "bloqueante", mensagem: "Só 6.73% da receita concluída tem custo" }],
+    });
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    expect(await screen.findByText(/Margem NÃO representativa/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("kpis-shopee-api")).getByText("NÃO representativa")).toBeInTheDocument();
+  });
+
+  it("conta fora do piloto: mostra o motivo e não deixa processar", async () => {
+    shopeeApi.status.mockRejectedValue(new FechamentoApiError("Conta #42 fora do piloto.", { status: 403, codigo: "FECHAMENTO_API_FORA_DO_PILOTO" }));
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    expect(await within(drawer).findByText("Conta fora do piloto da API Shopee")).toBeInTheDocument();
+    expect(within(drawer).getByRole("button", { name: "Processar fechamento" })).toBeDisabled();
   });
 });
