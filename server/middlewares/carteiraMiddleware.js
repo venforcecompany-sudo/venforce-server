@@ -10,7 +10,15 @@
 //   source = { param: "slug" }            → lê req.params.slug
 //   source = { query: "clienteSlug" }     → lê req.query.clienteSlug
 //   source = { body: "clienteId" }        → lê req.body.clienteId
-//   source = { query: "x", body: "x" }    → primeira chave não-vazia vence
+//   source = { query: "x", body: "x" }    → TODAS as referências não-vazias
+//                                           são conferidas na carteira
+//
+// Com mais de uma fonte, cada valor distinto informado precisa estar na
+// carteira. Antes só o primeiro não-vazio (query) era conferido, e os
+// controllers que leem o cliente só do body aceitavam ?clienteSlug=<da
+// carteira> + body.clienteSlug=<de fora> — o guard aprovava a query e o
+// handler agia no cliente do body. `req.clienteAutorizado` continua sendo o
+// da primeira fonte.
 //
 // Se a referência estiver AUSENTE, o middleware faz pass-through (`next()`)
 // — não inventa 404; deixa o controller emitir seu próprio 400 de campo
@@ -35,11 +43,13 @@ const {
 } = require("../services/squads/authorizationService");
 const { captureRequestError, resolveRoute } = require("./observabilityMiddleware");
 
-// Extrai a referência de cliente da requisição conforme `source`.
-// Retorna string vazia quando nada foi informado.
-function extrairRef(req, source) {
+// Extrai as referências de cliente da requisição conforme `source`, na
+// ordem param → query → body, sem repetidas. Lista vazia quando nada foi
+// informado.
+function extrairRefs(req, source) {
   if (typeof source === "string") {
-    return String(req.params?.[source] ?? "").trim();
+    const valor = String(req.params?.[source] ?? "").trim();
+    return valor ? [valor] : [];
   }
   const spec = source || {};
   const buckets = [
@@ -48,13 +58,14 @@ function extrairRef(req, source) {
     ["query", req.query],
     ["body", req.body],
   ];
+  const refs = [];
   for (const [chave, bag] of buckets) {
     const nome = spec[chave];
     if (!nome || !bag) continue;
     const valor = String(bag[nome] ?? "").trim();
-    if (valor) return valor;
+    if (valor && !refs.includes(valor)) refs.push(valor);
   }
-  return "";
+  return refs;
 }
 
 function responderErro(req, res, err, contexto) {
@@ -93,11 +104,15 @@ function responderErro(req, res, err, contexto) {
 
 function requireClienteNaCarteira(source = "cliente") {
   return async function carteiraClienteGuard(req, res, next) {
-    const ref = extrairRef(req, source);
-    if (!ref) return next(); // nada informado → controller valida (400)
+    const refs = extrairRefs(req, source);
+    if (!refs.length) return next(); // nada informado → controller valida (400)
     try {
-      const cliente = await assertClienteNaCarteira(req.user || {}, ref);
-      req.clienteAutorizado = cliente;
+      let primeiro = null;
+      for (const ref of refs) {
+        const cliente = await assertClienteNaCarteira(req.user || {}, ref);
+        if (!primeiro) primeiro = cliente;
+      }
+      req.clienteAutorizado = primeiro;
       return next();
     } catch (err) {
       return responderErro(req, res, err, "cliente");
