@@ -109,6 +109,22 @@ function baseDados(overrides) {
   console.log("ok — frete me2 por padrão e loja oficial");
 }
 
+// 1c) Conta de marca: uma loja vai sozinha; várias pedem escolha.
+{
+  const { completarLojaOficial } = require("../services/meliAnuncios/meliCriacaoService");
+  const uma = completarLojaOficial(baseDados(), { contaMarca: true, lojasOficiais: [{ id: 447884 }] });
+  assert.strictEqual(uma.official_store_id, 447884);
+  const varias = completarLojaOficial(baseDados(), { contaMarca: true, lojasOficiais: [{ id: 1 }, { id: 2 }] });
+  assert.strictEqual(varias.official_store_id, undefined);
+  const escolhida = completarLojaOficial({ ...baseDados(), official_store_id: 2 }, { contaMarca: true, lojasOficiais: [{ id: 1 }] });
+  assert.strictEqual(escolhida.official_store_id, 2, "não troca a loja escolhida");
+  assert.strictEqual(completarLojaOficial(baseDados(), { contaMarca: false, lojasOficiais: [] }).official_store_id, undefined);
+  const erros = validarDadosPublicacao(baseDados(), { lojaOficialObrigatoria: true });
+  assert.ok(erros.some((e) => e.campo === "official_store_id"));
+  assert.ok(!validarDadosPublicacao({ ...baseDados(), official_store_id: 2 }, { lojaOficialObrigatoria: true }).some((e) => e.campo === "official_store_id"));
+  console.log("ok — loja oficial em conta de marca");
+}
+
 // 2) Atributos obrigatórios
 {
   const erros = validarDadosPublicacao(

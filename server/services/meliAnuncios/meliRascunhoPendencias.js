@@ -75,6 +75,7 @@ function ignorarAtributo(attr) {
  * @param {object} [contexto]
  * @param {Array}  [contexto.atributosCategoria]  atributos da categoria (obterAtributosCategoria().atributos)
  * @param {boolean}[contexto.modeloUserProducts]  conta no modelo novo do ML
+ * @param {boolean}[contexto.lojaOficialObrigatoria]  conta de marca (exige official_store_id)
  * @returns {{ itens: Array, total: number, bloqueantes: number, porQuem: object, opcionaisVazios: number, progresso: number }}
  */
 function calcularPendencias(dados, contexto = {}) {
@@ -94,6 +95,10 @@ function calcularPendencias(dados, contexto = {}) {
   }
   if (!texto(d.condition)) {
     add({ id: "condicao", secao: "produto", campo: "condition", rotulo: "Condição (novo/usado)", quem: "operacao", bloqueia: true });
+  }
+  // Conta de marca: sem loja oficial o ML recusa.
+  if (contexto.lojaOficialObrigatoria && !texto(d.official_store_id)) {
+    add({ id: "loja_oficial", secao: "produto", campo: "official_store_id", rotulo: "Loja oficial", quem: "operacao", bloqueia: true });
   }
 
   // --- Ficha técnica ---------------------------------------------------------

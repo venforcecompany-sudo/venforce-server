@@ -194,7 +194,10 @@ async function pendencias(req, res) {
       }
     }
 
-    const resultado = calcularPendencias(dados, {
+    // Uma loja só: completarLojaOficial a preenche na publicação, não é pendência.
+    const dadosConta = criacaoService.completarLojaOficial(dados, status);
+    const resultado = calcularPendencias(dadosConta, {
+      lojaOficialObrigatoria: !!status.contaMarca,
       atributosCategoria,
       modeloUserProducts: !!status.modeloUserProducts,
     });

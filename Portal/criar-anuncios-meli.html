@@ -128,6 +128,11 @@
                       <div class="vf-field"><label class="vf-field__label" for="cam-sku">SKU do vendedor <span class="vf-field__hint">(opcional)</span></label><input type="text" id="cam-sku" class="vf-input vf-mono" placeholder="SKU interno" autocomplete="off"></div>
                       <div class="vf-field"><label class="vf-field__label" for="cam-condition">Condição <span class="vf-field__required">*</span></label><select id="cam-condition" class="vf-select"><option value="new">Novo</option><option value="used">Usado</option><option value="not_specified">Não especificado</option></select></div>
                     </div>
+                    <div class="vf-field" id="cam-loja-field" hidden>
+                      <label class="vf-field__label" for="cam-loja">Loja oficial <span class="vf-field__required">*</span></label>
+                      <select id="cam-loja" class="vf-select"><option value="">Selecione...</option></select>
+                      <div class="vf-field__hint">Conta de marca: o Mercado Livre exige dizer em qual loja oficial o anúncio entra.</div>
+                    </div>
                   </div>
                 </section>
 
@@ -195,7 +200,7 @@
                   </div>
                 </section>
 
-                <section class="vf-card cam-aside-card" aria-labelledby="cam-pend-head">
+                <section class="vf-card cam-aside-card" id="cam-pend-card" aria-labelledby="cam-pend-head">
                   <div class="vf-card__body cam-aside-body">
                     <div class="cam-aside-row"><h2 class="cam-aside-title" id="cam-pend-head">Pronto para publicar?</h2><span class="cam-pend-resumo" id="cam-pend-resumo"></span></div>
                     <div class="vf-progress cam-pend-progress" role="progressbar" aria-labelledby="cam-pend-head" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="vf-progress__bar" id="cam-pend-bar"></div></div>
