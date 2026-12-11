@@ -98,3 +98,26 @@ describe("filtros e busca", () => {
     expect(filtrarLinhas(linhas, { busca: "mlb3" }).map((l) => l.itemId)).toEqual(["MLB3"]);
   });
 });
+
+describe("linha do fechamento Shopee via API (shopee-api-calculo/2.0)", () => {
+  const api = (extra = {}) => ({
+    Marketplace: "Shopee", "ID do pedido": "PEDIDOTESTE01", Classificação: "Concluída", Produto: "Produto Teste",
+    Variação: "Azul", "ID do item": "100000000001", "ID do model": "200000000002", SKU: "SKU-TESTE-1", Quantidade: 1,
+    "Receita bruta": 170.99, "Cupom do vendedor": 1, "Receita após cupons": 169.99, "Receita líquida": 137.07,
+    "Custo unitário": null, CMV: null, "Alíquota (%)": 0, Imposto: null, "Match de custo": "miss", LC: null, MC: null,
+    "Cobertura de custo": "sem custo", "Status Shopee": "COMPLETED", ...extra,
+  });
+  it("preserva Item ID + Model ID + SKU (o + Custo grava no registro certo da base)", () => {
+    const l = normalizarLinhaProduto(api());
+    expect(l).toMatchObject({ itemId: "100000000001", modelId: "200000000002", sku: "SKU-TESTE-1", pedidoId: "PEDIDOTESTE01", statusCusto: "sem_custo" });
+  });
+  it("sem variação: Model ID vazio vira null (não um id falso)", () => {
+    expect(normalizarLinhaProduto(api({ "ID do model": "" })).modelId).toBeNull();
+  });
+  it("receita = após cupons (mesma base do LC/MC do motor); custo ausente nunca vira zero", () => {
+    const l = normalizarLinhaProduto(api());
+    expect(l.receita).toBe(169.99);
+    expect(l.custoTotal).toBeNull();
+    expect(l.lc).toBeNull();
+  });
+});

@@ -66,6 +66,10 @@ const authoritative = [
   // só pela Conta; sem token Shopee. Seguem a Conta, nada a mover.
   "shopee_autorizacao_jornadas",
   "shopee_autorizacao_jornada_states",
+  // Fechamento Shopee via API (migration 20261211): extrações e cálculos
+  // chaveados só pela Conta (sem cliente_id). Seguem a Conta, nada a mover.
+  "shopee_fechamento_extracoes",
+  "shopee_fechamento_calculos",
 ];
 const registry = Object.fromEntries([
   ...move.map((t) => [t, "MOVE_TO_CANONICAL"]),

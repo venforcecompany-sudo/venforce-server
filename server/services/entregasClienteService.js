@@ -635,6 +635,10 @@ async function atualizarEntrega({ idRaw, body }) {
   return { ok: true, entrega: r.rows[0] };
 }
 
+function publicacaoShopeeApiLiberada(env = process.env) {
+  return String(env.SHOPEE_FECHAMENTO_API_PUBLICACAO || "").trim().toLowerCase() === "true";
+}
+
 async function publicarEntrega({ idRaw }) {
   const id = parseInt(idRaw, 10);
   if (!Number.isFinite(id) || id <= 0) {
@@ -642,10 +646,23 @@ async function publicarEntrega({ idRaw }) {
   }
 
   const atual = await pool.query(
-    "SELECT id, token_publico FROM entregas_cliente WHERE id = $1",
+    `SELECT id, token_publico,
+            payload_json->'metadados'->>'fonteVendas' AS fonte_vendas
+       FROM entregas_cliente WHERE id = $1`,
     [id]
   );
   if (!atual.rows.length) throw criarErroHttp(404, { ok: false, erro: "Entrega não encontrada." });
+
+  // Fechamento Shopee via API: o relatório público ainda não foi homologado
+  // para o summary 2.0 (bruto comercial × receita concluída). Até lá a entrega
+  // é salva e consultada internamente, mas não ganha link público.
+  if (atual.rows[0].fonte_vendas === "api-shopee" && !publicacaoShopeeApiLiberada()) {
+    throw criarErroHttp(409, {
+      ok: false,
+      code: "PUBLICACAO_SHOPEE_API_NAO_HOMOLOGADA",
+      erro: "Publicar o fechamento Shopee via API para o cliente ainda não está liberado (relatório público em homologação).",
+    });
+  }
 
   const token = atual.rows[0].token_publico || gerarTokenPublico();
 

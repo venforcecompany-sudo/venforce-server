@@ -451,6 +451,23 @@ async function ensureShopeeAutorizacaoJornadasSchema(db = pool) {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
+// Fechamento Shopee via API (Financeiro V3) — extrações e cálculos gravados,
+// imutáveis, chaveados pela Conta. Garantida na primeira utilização (não entra
+// no boot), como a autorização unificada.
+const SHOPEE_FECHAMENTO_API_MIGRATION = "20261211_shopee_fechamento_api_persistencia.sql";
+const SHOPEE_FECHAMENTO_API_LOCK_KEY = "vf:schema:shopee_fechamento_api";
+const shopeeFechamentoApiEmCurso = new WeakMap();
+
+function shopeeFechamentoApiDdl() {
+  return fs.readFileSync(path.join(migrationsDir, SHOPEE_FECHAMENTO_API_MIGRATION), "utf8");
+}
+
+async function ensureShopeeFechamentoApiSchema(db = pool) {
+  return singleFlight(shopeeFechamentoApiEmCurso, db, (chave) =>
+    aplicarMigrationSerializada(chave, shopeeFechamentoApiDdl(), SHOPEE_FECHAMENTO_API_LOCK_KEY));
+}
+
+// ───────────────────────────────────────────────────────────────────────────
 // BLOCO 18 — GOVERNANÇA DE MIGRATIONS (inventário legível por máquina)
 // ───────────────────────────────────────────────────────────────────────────
 // `auto: true`  → aplicada por um `ensure*` no boot (idempotente, aditiva).
@@ -735,6 +752,25 @@ const MIGRATIONS_INVENTARIO = [
       "(nenhuma tabela existente é alterada; grants intocados)",
   },
   {
+    arquivo: SHOPEE_FECHAMENTO_API_MIGRATION,
+    descricao:
+      "cria shopee_fechamento_extracoes (snapshot cru da API Shopee, gzip + sha256) e " +
+      "shopee_fechamento_calculos (extração + base congelada + ajustes + versão do motor + " +
+      "impressão do resultado) — imutáveis, chaveadas pela Conta; a entrega só aponta o cálculo",
+    tipo: "estrutural-aditiva",
+    auto: true,
+    runner: "schemaEnsure.ensureShopeeFechamentoApiSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito:
+      "nenhum (FK para cliente_contas guardada por to_regclass). Aplicada na primeira " +
+      "utilização do fechamento Shopee via API, serializada por pg_advisory_xact_lock",
+    rollback:
+      "DROP TABLE shopee_fechamento_calculos, shopee_fechamento_extracoes; DROP FUNCTION " +
+      "shopee_fechamento_imutavel() (nenhuma tabela existente é alterada; entregas salvas " +
+      "continuam abrindo pelo summary/detailedRows gravados nelas)",
+  },
+  {
     arquivo: SHOPEE_FLASH_SALE_RECORRENCIA_RUN_DAY_INDEX_MIGRATION,
     descricao:
       "converte uq_sfsr_exec_run_day de índice UNIQUE (recorrencia_id, dia_execucao) para " +
@@ -772,6 +808,7 @@ const MIGRATIONS_INVENTARIO = [
 const MIGRATIONS_AUTO = MIGRATIONS_INVENTARIO.filter((m) => m.auto).map((m) => m.arquivo);
 
 module.exports = {
+  ensureShopeeFechamentoApiSchema,
   ensureEntregasClienteSchema,
   ENTREGAS_CLIENTE_DDL,
   ensureAnunciosMargemProjetadaSnapshotSchema,

@@ -81,8 +81,12 @@ function criarBanco() {
       if (q.startsWith("SELECT * FROM entregas_cliente WHERE id = $1")) {
         return { rows: linhas.filter((e) => e.id === Number(params[0])).map(copia) };
       }
-      if (q.startsWith("SELECT id, token_publico FROM entregas_cliente WHERE id = $1")) {
-        return { rows: linhas.filter((e) => e.id === Number(params[0])).map(copia) };
+      if (q.startsWith("SELECT id, token_publico, payload_json->'metadados'->>'fonteVendas' AS fonte_vendas FROM entregas_cliente WHERE id = $1")) {
+        return {
+          rows: linhas
+            .filter((e) => e.id === Number(params[0]))
+            .map((e) => ({ ...copia(e), fonte_vendas: e.payload_json?.metadados?.fonteVendas ?? null })),
+        };
       }
 
       // despublicarEntrega

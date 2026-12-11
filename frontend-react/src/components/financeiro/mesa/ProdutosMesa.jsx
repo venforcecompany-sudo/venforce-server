@@ -253,7 +253,7 @@ export function ProdutosMesa({
         <input
           type="search"
           className="vf-input vf-search vf-fin-mesa-produtos__busca"
-          placeholder="Título, MLB ou SKU"
+          placeholder={marketplace === "shopee" ? "Título, Item ID, Model ID ou SKU" : "Título, MLB ou SKU"}
           aria-label="Buscar produto"
           value={busca}
           onChange={(e) => mudar(setBusca)(e.target.value)}
@@ -296,7 +296,7 @@ export function ProdutosMesa({
           visiveis.map((l, i) => {
             const chave = `${paginaAtual}-${i}`;
             const expandida = aberta === chave;
-            const ids = [l.pedidoId ? `Pedido ${l.pedidoId}` : null, l.itemId, l.sku ? `SKU ${l.sku}` : null, l.modelId ? `Model ${l.modelId}` : null].filter(Boolean);
+            const ids = [l.pedidoId ? `Pedido ${l.pedidoId}` : null, l.itemId && marketplace === "shopee" ? `Item ${l.itemId}` : l.itemId, l.sku ? `SKU ${l.sku}` : null, l.modelId ? `Model ${l.modelId}` : null].filter(Boolean);
             return (
               <div key={chave} className={`vf-fin-mesa-produto${expandida ? " is-aberta" : ""}`}>
                 <div

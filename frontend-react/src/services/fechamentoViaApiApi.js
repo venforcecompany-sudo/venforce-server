@@ -20,7 +20,8 @@
 import { API_BASE, getToken, irParaLogin } from "./apiClient.js";
 import { FechamentoApiError } from "./financeiroFechamentoApi.js";
 
-async function chamar(caminho, { metodo = "GET", corpo, signal } = {}) {
+// Exportado também para o modo API Shopee (fechamentoShopeeApi.js): mesmo envelope de erro.
+export async function chamar(caminho, { metodo = "GET", corpo, signal } = {}) {
   // FormData vai como multipart: o navegador põe o Content-Type com o boundary.
   const multipart = typeof FormData !== "undefined" && corpo instanceof FormData;
   const token = getToken();
@@ -61,7 +62,13 @@ async function chamar(caminho, { metodo = "GET", corpo, signal } = {}) {
     // Envelopes diferentes entre os endpoints: `error` (fechamento), `erro` (Central).
     const mensagem = dados?.error || dados?.erro || dados?.message || `Falha na requisição (HTTP ${resposta.status}).`;
     const codigo = dados?.code || (resposta.status === 403 ? "sem_permissao" : resposta.status >= 500 ? "servidor" : "erro_api");
-    throw new FechamentoApiError(mensagem, { status: resposta.status, codigo });
+    // 409 ENTREGA_JA_EXISTE (salvar da API Shopee) traz o id do que já existe.
+    throw new FechamentoApiError(mensagem, {
+      status: resposta.status,
+      codigo,
+      entregaId: dados?.entregaId ?? null,
+      publicado: dados?.publicado === true,
+    });
   }
 
   return dados;
