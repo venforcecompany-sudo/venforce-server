@@ -13,12 +13,10 @@
 import { VFButton } from "../../ui/VFButton/index.js";
 import { formatarDataHora } from "../../../utils/dates.js";
 
-const OPCOES = [
-  { id: "api", rotulo: "API do Mercado Livre" },
-  { id: "planilha", rotulo: "Planilha de vendas" },
-];
-
-const ROTULO_ORIGEM = { api: "API do Mercado Livre", planilha: "Planilha de vendas" };
+const ROTULOS = {
+  meli: { api: "API do Mercado Livre", planilha: "Planilha de vendas" },
+  shopee: { api: "API Shopee", planilha: "Importação de planilhas" },
+};
 
 // "2026-10-31" → "31/10" (data de cobertura: só o dia/mês importam na tela).
 function diaMes(isoDate) {
@@ -26,7 +24,12 @@ function diaMes(isoDate) {
   return m ? `${m[3]}/${m[2]}` : null;
 }
 
-export function OrigemVendas({ valor, onChange, pendente, onConfirmar, onCancelar }) {
+export function OrigemVendas({ valor, onChange, pendente, onConfirmar, onCancelar, marketplace = "meli" }) {
+  const ROTULO_ORIGEM = ROTULOS[marketplace] || ROTULOS.meli;
+  const OPCOES = [
+    { id: "api", rotulo: ROTULO_ORIGEM.api },
+    { id: "planilha", rotulo: ROTULO_ORIGEM.planilha },
+  ];
   return (
     <section className="vf-stack vf-stack--sm">
       <h4 className="vf-fin-mesa__rotulo-grupo">Origem das vendas</h4>

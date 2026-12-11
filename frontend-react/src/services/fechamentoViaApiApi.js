@@ -20,7 +20,8 @@
 import { API_BASE, getToken, irParaLogin } from "./apiClient.js";
 import { FechamentoApiError } from "./financeiroFechamentoApi.js";
 
-async function chamar(caminho, { metodo = "GET", corpo, signal } = {}) {
+// Exportado também para o modo API Shopee (fechamentoShopeeApi.js): mesmo envelope de erro.
+export async function chamar(caminho, { metodo = "GET", corpo, signal } = {}) {
   // FormData vai como multipart: o navegador põe o Content-Type com o boundary.
   const multipart = typeof FormData !== "undefined" && corpo instanceof FormData;
   const token = getToken();

@@ -94,7 +94,7 @@ const costMap = buildShopeeCostMap([
     ],
   };
 
-  const r = calcularFechamentoShopeeApi({ snapshot, costMap, ajustes: { ads: 10, affiliates: 3 } });
+  const r = calcularFechamentoShopeeApi({ snapshot, costMap, ajustes: { ads: 10, affiliates: 3, venforce: 0, fullCost: 0 } });
   const s = r.summary;
   const linha = (sn, itemId) => r.detailedRows.find((x) => x["ID do pedido"] === sn && x["ID do item"] === String(itemId));
 
@@ -121,25 +121,30 @@ const costMap = buildShopeeCostMap([
   ok("payout em centavos sinalizado", temPend(r, "REPASSE_UNIDADE_SUSPEITA", "CENT"));
   eq("payout suspeito não vira liquidado", linha("CENT", 200)["Evidência do líquido"], "previsto");
 
-  eq("receita bruta = LIQ1 140 + PREV 120 + DEVP 40 + SEMCUSTO 50 + CENT 90 (discounted_price é subtotal da linha)", s.grossRevenueTotal, 440);
-  eq("líquido = 70 + 80 + 25 + 40 + 70", s.paidRevenueTotal, 285);
-  // LC: LIQ1 (10 + (20−40)= −20) → −10; PREV 18; DEVP 25−40 = −15; CENT 70−20 = 50
-  eq("LC total só das linhas calculáveis", s.contributionProfitTotal, 43);
+  // 2.0: SHIPPED (PREV) é "em andamento": fora do LC principal, previsto à parte.
+  eq("receita concluída = LIQ1 140 + DEVP 40 + SEMCUSTO 50 + CENT 90", s.grossRevenueTotal, 320);
+  eq("repasse das concluídas = 70 + 25 + 40 + 70", s.paidRevenueTotal, 205);
+  // LC: LIQ1 (10 + (20−40)= −20) → −10; DEVP 25−40 = −15; CENT 70−20 = 50
+  eq("LC só das concluídas calculáveis", s.contributionProfitTotal, 25);
+  eq("em andamento: LC previsto à parte (80 − 50 − 12)", s.shopee.emAndamento.lc, 18);
+  eq("bruto comercial = todos os pedidos com escrow (inclui cancelado e devolução)", s.shopee.faturamentoBrutoComercial.antesCupons, 140 + 120 + 99 + 60 + 40 + 50 + 90);
+  eq("classes", [s.completedCount, s.inProgressCount, s.cancelledCount, s.returnRefundCount], [5, 1, 1, 1]);
   eq("receita sem custo = SEMCUSTO 50", s.revenueWithoutCost, 50);
   eq("confiança do líquido = prevista (há escrow não liberado + ausente → nao_conciliada)", s.netRevenueConfidence, "nao_conciliada");
   eq("afiliados manuais NÃO abatidos com AMS no escrow", s.affiliatesTotal, 0);
   ok("afiliados duplicados sinalizados", temPend(r, "AFILIADOS_JA_NO_ESCROW"));
-  eq("resultado final = LC − ADS", s.finalResult, 33);
-  eq("taxas como evidência (líquidas de rebate)", s.marketplaceFeesTotal, -(27 * 5));
+  eq("resultado final = LC − ADS (Venforce e FULL informados como 0)", s.finalResult, 15);
+  eq("taxas como evidência (líquidas de rebate), só concluídas", s.marketplaceFeesTotal, -(27 * 4));
   ok("pendências bloqueantes contadas", s.pendenciasBloqueantes >= 1);
 
   // Excel real
   const wb = montarWorkbook(r, { conta: { id: 7, nome: "Loja", cliente: "Cliente" } });
-  eq("abas do Excel", wb.SheetNames, ["Resumo", "Cobertura", "Produtos", "Detalhamento", "Pedidos", "Pendências", "Sem_custo", "Auditoria", "Contrato"]);
-  eq("repasse liquidado separado do previsto", [s.repasseLiquidadoTotal, s.repassePrevistoTotal], [70, 215]);
-  eq("resultado calculado, conciliação pendente", [s.statusResultado, s.conciliacaoRendaOficial], ["calculado", "pendente"]);
+  eq("abas do Excel", wb.SheetNames, ["01 Fechamento", "02 Composição", "03 Todos os pedidos", "04 Itens", "05 Produtos", "06 Componentes da API", "07 Regras de cobrança", "08 Cancelamentos", "09 Devoluções", "10 Repasses", "11 Custos ausentes", "12 Pendências", "13 Cobertura", "14 Metodologia"]);
+  eq("repasse liquidado separado do previsto (concluídas)", [s.repasseLiquidadoTotal, s.repassePrevistoTotal], [70, 135]);
+  eq("todos os pedidos no Excel, com classe", XLSX.utils.sheet_to_json(wb.Sheets["03 Todos os pedidos"]).length, snapshot.pedidos.length);
+  eq("pendência bloqueante ⇒ resultado PROVISÓRIO, conciliação pendente", [s.statusResultado, s.conciliacaoRendaOficial], ["provisorio", "pendente"]);
   ok("aba Produtos agrega por item/model", r.productRows.some((p) => p["ID do item"] === "100" && p["ID do model"] === "1001"));
-  const det = XLSX.utils.sheet_to_json(wb.Sheets.Detalhamento);
+  const det = XLSX.utils.sheet_to_json(wb.Sheets["04 Itens"]);
   eq("Detalhamento tem todas as linhas", det.length, r.detailedRows.length);
 }
 

@@ -47,9 +47,10 @@ function parseAjustes(body) {
   const out = {};
   for (const [campo, label] of [["ads", "ADS"], ["venforce", "Venforce"], ["affiliates", "Afiliados"], ["fullCost", "FULL"]]) {
     const raw = body ? body[campo] : undefined;
-    // ADS vazio = NÃO informado (null), nunca gasto zero confirmado.
-    if (campo === "ads" && (raw === undefined || raw === null || String(raw).trim() === "")) {
-      out.ads = null;
+    // Vazio = NÃO informado (null), nunca despesa zero confirmada: o
+    // resultado final fica pendente até Ads, Venforce e FULL serem informados.
+    if (raw === undefined || raw === null || String(raw).trim() === "") {
+      out[campo] = null;
       continue;
     }
     const parsed = parseMoneyValue(raw);
@@ -196,6 +197,7 @@ async function gerarFechamentoShopeeApi(
     });
     resultado.summary.pendenciasBloqueantes += 1;
     resultado.summary.pendenciasTotal += 1;
+    resultado.summary.statusResultado = "provisorio";
   }
 
   const out = {
@@ -209,7 +211,7 @@ async function gerarFechamentoShopeeApi(
     costsBase: custos.base,
     ...resultado,
     excelFileName: `fechamento-shopee-api-${ctx.conta.id}-${ctx.competencia}.xlsx`,
-    excelBase64: incluirExcel ? Buffer.from(gerarExcelBuffer(resultado, { conta: ctx.conta })).toString("base64") : null,
+    excelBase64: incluirExcel ? Buffer.from(gerarExcelBuffer(resultado, { conta: ctx.conta, snapshot: snap })).toString("base64") : null,
   };
   if (incluirSnapshot) out.snapshot = snap;
   return out;
