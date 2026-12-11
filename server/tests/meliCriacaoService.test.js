@@ -96,8 +96,8 @@ function baseDados(overrides) {
   assert.ok(Array.isArray(payload.attributes));
   assert.strictEqual(payload.attributes[0].id, "BRAND");
   console.log("ok — criar anúncio simples (payload)");
-}
-
+}
+
 // 1b) Frete: sem shipping vai me2 (o ML assume me1 e recusa); loja oficial passa.
 {
   const padrao = montarPayloadItem(baseDados());
@@ -622,6 +622,37 @@ function respostaPrecos(faixas) {
     assert.strictEqual(recusa.valido, false);
     assert.strictEqual(recusa.origem, "mercado_livre");
     assert.strictEqual(recusa.erros[0].campo, "category_id");
+
+    // 400 só com avisos (type "warning", caso real da Rikam): aceitaria.
+    mlFetchImpl = async (_c, path) => {
+      if (path === "/users/123456") return respostaUsuarioBusiness();
+      if (path === "/items/validate") {
+        return {
+          ok: false, status: 400,
+          data: { message: "Validation error", cause: [{ type: "warning", code: "shipping.lost_me1_by_user", message: "User has not mode me1" }] },
+        };
+      }
+      throw new Error("Chamada inesperada: " + path);
+    };
+    const soAviso = await validarNoMercadoLivre({ clienteId: 1, dados: baseDados() });
+    assert.strictEqual(soAviso.valido, true);
+    assert.strictEqual(soAviso.avisos[0].codigo, "shipping.lost_me1_by_user");
+
+    // Aviso junto com erro continua recusa.
+    mlFetchImpl = async (_c, path) => {
+      if (path === "/users/123456") return respostaUsuarioBusiness();
+      if (path === "/items/validate") {
+        return {
+          ok: false, status: 400,
+          data: { message: "Validation error", cause: [
+            { type: "warning", code: "shipping.lost_me1_by_user", message: "User has not mode me1" },
+            { type: "error", code: "item.category_id.invalid", message: "Invalid category" },
+          ] },
+        };
+      }
+      throw new Error("Chamada inesperada: " + path);
+    };
+    assert.strictEqual((await validarNoMercadoLivre({ clienteId: 1, dados: baseDados() })).valido, false);
 
     // Erro local (sem foto) nem chega ao ML.
     chamadasMl.length = 0;
