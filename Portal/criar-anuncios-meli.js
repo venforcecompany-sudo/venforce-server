@@ -479,6 +479,7 @@
     el("cam-conflict").hidden = true;
     el("cam-success").hidden = true;
     el("cam-validacao").hidden = true;
+    CAM.validacaoRecusada = false;
     window.MercadoLivreApiError.clear(el("cam-errors"));
 
     // A conta do rascunho manda (pode ter sido criado em outra conta do cliente).
@@ -531,7 +532,8 @@
   function preencherCabecalho() {
     var r = CAM.rascunho || {};
     var cliente = CAM.clientes.find(function (c) { return c.slug === CAM.clienteSlug; });
-    var partes = ["Rascunho", rotuloOrigem(r), cliente ? cliente.nome : CAM.clienteSlug];
+    var fase = r.status === "publicado" ? "Publicado" : r.status === "publicando" ? "Publicando" : "Rascunho";
+    var partes = [fase, rotuloOrigem(r), cliente ? cliente.nome : CAM.clienteSlug];
     if (CAM.conta && CAM.conta.nickname) partes.push(CAM.conta.nickname);
     el("cam-ed-eyebrow").textContent = partes.join(" · ");
     atualizarTituloCabecalho();
@@ -552,6 +554,7 @@
       ? "Esta conta usa o modelo novo do Mercado Livre: cada variação (cor, tamanho) vira um anúncio próprio, com o mesmo nome do produto."
       : "Opcional: cor, tamanho, modelo. Preço e estoque podem ser por variação.";
     el("cam-var-add").hidden = up;
+    renderLojas();
 
     var elegivel = !!(CAM.conta && CAM.conta.precoAtacadoElegivel === true);
     var toggle = el("cam-wholesale-enabled");
@@ -563,6 +566,30 @@
       toggle.checked = false;
       el("cam-wholesale-config").hidden = true;
     }
+  }
+
+  // Conta de marca: escolher a loja oficial (uma só já vem marcada).
+  function contaMarca() {
+    return !!(CAM.conta && CAM.conta.contaMarca);
+  }
+
+  function renderLojas(valor) {
+    var campo = el("cam-loja-field");
+    var sel = el("cam-loja");
+    var lojas = (CAM.conta && CAM.conta.lojasOficiais) || [];
+    campo.hidden = !contaMarca();
+    if (!contaMarca()) return;
+    var atual = valor != null ? String(valor) : sel.value || texto(CAM.dados && CAM.dados.official_store_id);
+    if (!atual && lojas.length === 1) atual = String(lojas[0].id);
+    var opts = lojas.map(function (l) {
+      return '<option value="' + escapeHtml(l.id) + '">' + escapeHtml(l.nome) + " (" + escapeHtml(l.id) + ")</option>";
+    });
+    // Loja do rascunho que não veio na lista (ex.: clone): continua escolhida.
+    if (atual && !lojas.some(function (l) { return String(l.id) === atual; })) {
+      opts.unshift('<option value="' + escapeHtml(atual) + '">Loja ' + escapeHtml(atual) + "</option>");
+    }
+    sel.innerHTML = '<option value="">Selecione...</option>' + opts.join("");
+    sel.value = atual || "";
   }
 
   function somenteLeitura() {
@@ -587,6 +614,10 @@
       });
       aplicarModoConta();
     }
+    el("cam-pend-card").hidden = ro;
+    el("cam-validate").hidden = ro;
+    el("cam-publish").hidden = ro;
+    preencherCabecalho();
     atualizarBotoesEditor();
   }
 
@@ -595,8 +626,11 @@
     var podePublicar = !!(CAM.conta && CAM.conta.podePublicar);
     var bloqueantes = CAM.pendencias ? CAM.pendencias.bloqueantes : 0;
     var pub = el("cam-publish");
-    pub.disabled = ro || CAM.ocupado || CAM.conflito || !podePublicar || bloqueantes > 0;
-    pub.title = !podePublicar ? "A conta não está apta a publicar." : bloqueantes > 0 ? "Resolva as pendências que bloqueiam a publicação." : "";
+    var recusado = !!CAM.validacaoRecusada;
+    pub.disabled = ro || CAM.ocupado || CAM.conflito || !podePublicar || bloqueantes > 0 || recusado;
+    pub.title = !podePublicar ? "A conta não está apta a publicar."
+      : bloqueantes > 0 ? "Resolva as pendências que bloqueiam a publicação."
+      : recusado ? "O Mercado Livre recusou a última validação. Corrija o anúncio e valide de novo." : "";
     el("cam-validate").disabled = ro || CAM.ocupado || CAM.conflito || !(CAM.conta && CAM.conta.tokenValido);
   }
 
@@ -623,6 +657,7 @@
       el("cam-title-count").textContent = String(el("cam-title").value.length);
       el("cam-sku").value = texto(d.seller_custom_field);
       el("cam-condition").value = d.condition || "new";
+      renderLojas(d.official_store_id != null ? d.official_store_id : "");
       el("cam-price").value = d.price != null ? d.price : "";
       el("cam-qty").value = d.available_quantity != null ? d.available_quantity : "";
       el("cam-custo").value = d.custo != null ? d.custo : "";
@@ -975,6 +1010,10 @@
     d.custo = numeroOuNull(el("cam-custo").value);
     var sku = texto(el("cam-sku").value);
     d.seller_custom_field = sku || undefined;
+    if (contaMarca()) {
+      var loja = el("cam-loja").value;
+      d.official_store_id = loja ? Number(loja) || loja : undefined;
+    }
     d.pictures = CAM.imagesForm ? CAM.imagesForm.getPictures() : d.pictures || [];
     d.attributes = coletarAtributos();
     if (CAM.attrsForm && CAM.attrsCarregados) d.requiredAttributeIds = CAM.attrsForm.getRequiredIds();
@@ -1024,6 +1063,10 @@
   function agendarSalvar() {
     if (CAM.carregandoForm || !CAM.rascunho || somenteLeitura() || CAM.conflito) return;
     CAM.sujo = true;
+    if (CAM.validacaoRecusada) {
+      CAM.validacaoRecusada = false;
+      atualizarBotoesEditor();
+    }
     atualizarSaveState();
     clearTimeout(CAM.salvarTimer);
     CAM.salvarTimer = setTimeout(function () { salvarAgora(); }, SALVAR_APOS_MS);
@@ -1143,6 +1186,7 @@
     family_name: "cam-title",
     category_id: "cam-category-q",
     condition: "cam-condition",
+    official_store_id: "cam-loja",
     price: "cam-price",
     available_quantity: "cam-qty",
     custo: "cam-custo",
@@ -1260,6 +1304,10 @@
       });
       var data = resp.data || {};
       box.hidden = false;
+      // Recusa do ML (ou validação local) trava Publicar até mudar algo ou
+      // validar de novo; falha de conexão/servidor (5xx) não trava.
+      var aceito = !!(resp.ok && data.ok && data.valido);
+      CAM.validacaoRecusada = !aceito && (data.valido === false || (resp.status >= 400 && resp.status < 500));
       if (resp.ok && data.ok && data.valido) {
         var avisos = (data.avisos || []).filter(function (a) { return a && a.mensagem; });
         box.innerHTML = '<div class="vf-alert is-success">O Mercado Livre aceitaria este anúncio como está.' +

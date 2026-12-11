@@ -21,7 +21,7 @@ const USER_DATA_DIR = path.join(os.platform() === "win32" ? "C:\\tmp" : "/tmp", 
 const FAKE = `<script>
 (function () {
   localStorage.setItem("vf-token", "tk");
-  var F = window.F = { chamadas: [], up: sessionStorage.getItem("up") === "1", conflito: false, validarErros: null, seq: 2, db: {} };
+  var F = window.F = { chamadas: [], up: sessionStorage.getItem("up") === "1", lojas: JSON.parse(sessionStorage.getItem("lojas") || "null"), conflito: false, validarErros: null, seq: 2, db: {} };
   F.db[1] = { id: 1, clienteSlug: "loja", clienteContaId: 7, origem: "zero", origemRef: null, titulo: "Garrafa térmica",
     status: "rascunho", versao: 3, temErro: true, ultimoErro: { motivo: "Atributo inválido", erros: [] },
     atualizadoEm: new Date(Date.now() - 3600e3).toISOString(),
@@ -51,7 +51,7 @@ const FAKE = `<script>
     var p = u.pathname, qs = u.searchParams;
     if (p === "/anuncios-meli/clientes") return [200, { ok: true, clientes: [{ slug: "loja", nome: "Loja <b>X</b>", mlConectado: true }] }];
     if (p === "/clientes/loja/contas") return [200, { contas: [{ id: 7, nome: "Conta 7" }] }];
-    if (p === "/anuncios-meli/criacao/status") return [200, { ok: true, mlConectado: true, tokenValido: true, podePublicar: true, nickname: "LOJAX", mlUserId: "99", contaId: 7, precoAtacadoElegivel: false, modeloUserProducts: F.up }];
+    if (p === "/anuncios-meli/criacao/status") return [200, { ok: true, mlConectado: true, tokenValido: true, podePublicar: true, nickname: "LOJAX", mlUserId: "99", contaId: 7, precoAtacadoElegivel: false, modeloUserProducts: F.up, contaMarca: !!F.lojas, lojasOficiais: F.lojas || [] }];
     if (p === "/anuncios-meli/criacao/listing-types") return [200, { ok: true, listingTypes: [{ id: "gold_special", name: "Clássico" }, { id: "gold_pro", name: "Premium" }] }];
     if (p === "/anuncios-meli/criacao/categorias") return [200, { ok: true, categorias: [{ category_id: "MLB2", category_name: "Fones", domain_name: "Fones" }] }];
     if (/\\/atributos$/.test(p)) return [200, { ok: true, atributos: ATRIBUTOS }];
@@ -345,9 +345,13 @@ async function run() {
       assert.match(ordem[0], /^PUT /);
       assert.match(ordem[1], /\/validar$/);
       assert.match(await cdp.evaluate(texto("#cam-errors")), /O Mercado Livre recusaria.*Cor inválida/);
+      await waitFor(cdp, `!${q("#cam-validate")}.disabled`);
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-publish")}.disabled`), true, "Publicar liberado após recusa do ML");
+      assert.match(await cdp.evaluate(`${q("#cam-publish")}.title`), /recusou/);
       await cdp.evaluate(`F.validarErros = null`);
       await clicar(cdp, "#cam-validate");
       await waitFor(cdp, `/aceitaria/.test(${texto("#cam-validacao")})`, "aceite não apareceu");
+      await waitFor(cdp, `!${q("#cam-publish")}.disabled`, "Publicar não voltou depois do aceite");
       assert.strictEqual(await cdp.evaluate(`${q("#cam-errors")}.hidden`), true);
     });
 
@@ -365,6 +369,9 @@ async function run() {
       assert.strictEqual(await cdp.evaluate(`${q("#cam-title")}.disabled`), true);
       assert.strictEqual(await cdp.evaluate(`${q("#cam-publish")}.disabled`), true);
       assert.strictEqual(await cdp.evaluate(texto("#cam-save-state")), "Publicado");
+      assert.match(await cdp.evaluate(texto("#cam-ed-eyebrow")), /^Publicado ·/, "cabeçalho ainda diz Rascunho");
+      assert.strictEqual(await cdp.evaluate(visivel("#cam-pend-list")), false, "Pronto para publicar? continua visível");
+      assert.strictEqual(await cdp.evaluate(visivel("#cam-publish")), false, "botão Publicar continua visível");
       await foto(cdp, "upagem-publicado");
     });
 
@@ -444,6 +451,31 @@ async function run() {
       assert.strictEqual(await cdp.evaluate(`${q("#cam-publish")}.disabled`), true, "Publicar liberado com bloqueio");
       assert.strictEqual(await cdp.evaluate(`${q("#cam-validate")}.disabled`), false, "Validar travado");
       await cdp.evaluate(`sessionStorage.removeItem("up"); F.up = false`);
+    });
+
+    await check("B1 — conta de marca: escolher a loja oficial (uma só já vem marcada) e ela entra no rascunho", async () => {
+      await cdp.evaluate(`sessionStorage.setItem("lojas", JSON.stringify([{ id: 3555, nome: "Flamengo" }, { id: 447884, nome: "Rikam" }]))`);
+      await abrir(cdp, porta, "?cliente=loja");
+      await waitFor(cdp, `!${q("#cam-zero-go")}.disabled`);
+      await clicar(cdp, "#cam-zero-go");
+      await waitFor(cdp, `!${q("#cam-editor")}.hidden`);
+      assert.strictEqual(await cdp.evaluate(visivel("#cam-loja")), true, "seletor de loja escondido");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-loja")}.options.length`), 3);
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-loja")}.value`), "", "com duas lojas não escolhe sozinho");
+      await cdp.evaluate(`(function(){ var s = ${q("#cam-loja")}; s.value = "447884"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      await waitFor(cdp, `${puts}.length && ${puts}.pop().corpo.dados.official_store_id === 447884`, "loja não salva");
+      await cdp.evaluate(`sessionStorage.setItem("lojas", JSON.stringify([{ id: 447884, nome: "Rikam" }]))`);
+      await abrir(cdp, porta, "?cliente=loja");
+      await waitFor(cdp, `!${q("#cam-zero-go")}.disabled`);
+      await clicar(cdp, "#cam-zero-go");
+      await waitFor(cdp, `!${q("#cam-editor")}.hidden`);
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-loja")}.value`), "447884", "loja única não veio marcada");
+      await cdp.evaluate(`sessionStorage.removeItem("lojas")`);
+      await abrir(cdp, porta, "?cliente=loja");
+      await waitFor(cdp, `!${q("#cam-zero-go")}.disabled`);
+      await clicar(cdp, "#cam-zero-go");
+      await waitFor(cdp, `!${q("#cam-editor")}.hidden`);
+      assert.strictEqual(await cdp.evaluate(visivel("#cam-loja")), false, "seletor aparece em conta comum");
     });
 
     await check("E1 — modo escuro troca as superfícies pelos tokens", async () => {

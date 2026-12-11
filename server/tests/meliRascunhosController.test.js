@@ -6,13 +6,15 @@ const Module = require("module");
 const eventos = [];
 let criarItemImpl = async () => ({ ok: true, item_id: "MLB1", permalink: "https://p", publicacaoId: 9, status: "active" });
 
+let statusContaImpl = () => ({ ok: true, mlUserId: "99", modeloUserProducts: false });
 const stubs = {
   "meliAnunciosService": {
     resolverCliente: async (slug) => (slug === "loja-a" ? { id: 1, slug: "loja-a" } : slug === "loja-b" ? { id: 2, slug: "loja-b" } : null),
     resolverContextoConta: async () => ({ mlUserId: "99", contaId: null }),
   },
   "meliCriacaoService": {
-    obterStatusConta: async () => ({ ok: true, mlUserId: "99", modeloUserProducts: false }),
+    obterStatusConta: async () => statusContaImpl(),
+    completarLojaOficial: require("../services/meliAnuncios/meliCriacaoService").completarLojaOficial,
     obterAtributosCategoria: async () => ({ ok: true, atributos: [] }),
     validarNoMercadoLivre: async () => ({ ok: true, valido: true, erros: [] }),
     createMercadoLivreItem: (...a) => criarItemImpl(...a),
@@ -116,6 +118,21 @@ function resFake() {
     assert.ok(Array.isArray(res.corpo.itens));
     assert.ok(res.corpo.itens.some((i) => i.id === "categoria"));
     console.log("ok — pendências do rascunho");
+  }
+
+  // 7) Conta de marca: várias lojas → pendência; uma loja só → preenchida, sem pendência.
+  {
+    statusContaImpl = () => ({ ok: true, mlUserId: "99", contaMarca: true, lojasOficiais: [{ id: 3555 }, { id: 447884 }] });
+    let res = resFake();
+    await ctrl.pendencias({ params: { id: "7" }, query: { clienteSlug: "loja-a" } }, res);
+    const loja = res.corpo.itens.find((i) => i.id === "loja_oficial");
+    assert.ok(loja && loja.bloqueia === true);
+    statusContaImpl = () => ({ ok: true, mlUserId: "99", contaMarca: true, lojasOficiais: [{ id: 447884 }] });
+    res = resFake();
+    await ctrl.pendencias({ params: { id: "7" }, query: { clienteSlug: "loja-a" } }, res);
+    assert.ok(!res.corpo.itens.some((i) => i.id === "loja_oficial"));
+    statusContaImpl = () => ({ ok: true, mlUserId: "99", modeloUserProducts: false });
+    console.log("ok — loja oficial nas pendências");
   }
 
   console.log("\nTodos os testes de meliRascunhosController passaram.");

@@ -205,6 +205,15 @@ function validarDadosPublicacao(dados, opcoes = {}) {
   const d = dados || {};
   const modeloUP = !!(opcoes && opcoes.modeloUserProducts);
 
+  // Conta de marca: o ML recusa sem a loja oficial.
+  if (opcoes && opcoes.lojaOficialObrigatoria && !String(d.official_store_id == null ? "" : d.official_store_id).trim()) {
+    erros.push({
+      campo: "official_store_id",
+      mensagem: "Escolha a loja oficial do anúncio.",
+      sugestao: "Esta conta é de marca: o Mercado Livre exige dizer em qual loja oficial o anúncio entra.",
+    });
+  }
+
   const title = String(d.title || "").trim();
   if (modeloUP) {
     if (!nomeDaFamilia(d)) {
@@ -632,6 +641,24 @@ async function obterStatusConta(clienteId, clienteContaId = null) {
     (siteStatus === "active" || siteStatus === "") && listAllow !== false;
   const tags = Array.isArray(me && me.tags) ? me.tags.map(String) : [];
 
+  // Conta de marca: todo anúncio precisa de official_store_id ("Users type
+  // brand have to provide a official store id"). As lojas vêm de
+  // /users/{id}/brands; o status da loja não é filtro (a Rikam publica numa
+  // loja "deactivated").
+  const contaMarca = tags.includes("brand") || String(me.user_type || "") === "brand";
+  let lojasOficiais = [];
+  if (contaMarca) {
+    try {
+      const rb = await mlFetch(clienteId, `/users/${encodeURIComponent(me.id || mlUserId)}/brands`, { mlUserId });
+      const marcas = rb && rb.ok && rb.data && Array.isArray(rb.data.brands) ? rb.data.brands : [];
+      lojasOficiais = marcas
+        .filter((b) => b && b.official_store_id != null)
+        .map((b) => ({ id: Number(b.official_store_id), nome: b.fantasy_name || b.name || String(b.official_store_id), status: b.status || null }));
+    } catch (_) {
+      lojasOficiais = [];
+    }
+  }
+
   return {
     ok: true,
     mlConectado: true,
@@ -647,7 +674,20 @@ async function obterStatusConta(clienteId, clienteContaId = null) {
     permalink: me.permalink || null,
     precoAtacadoElegivel: tags.includes("business"),
     modeloUserProducts: tags.includes("user_product_seller"),
+    contaMarca,
+    lojasOficiais,
   };
+}
+
+// Conta de marca com uma loja só: a loja vai sozinha. Com várias, quem escolhe
+// é a operação (validarDadosPublicacao aponta a falta).
+function completarLojaOficial(dados, statusConta) {
+  const d = dados || {};
+  const lojas = (statusConta && statusConta.lojasOficiais) || [];
+  if (statusConta && statusConta.contaMarca && !String(d.official_store_id == null ? "" : d.official_store_id).trim() && lojas.length === 1) {
+    return { ...d, official_store_id: lojas[0].id };
+  }
+  return d;
 }
 
 async function buscarCategorias(clienteId, q, mlUserId = null) {
@@ -1197,7 +1237,11 @@ async function createMercadoLivreItem({
     };
   }
 
-  const opcoesModelo = { modeloUserProducts: !!statusConta.modeloUserProducts };
+  dados = completarLojaOficial(dados, statusConta);
+  const opcoesModelo = {
+    modeloUserProducts: !!statusConta.modeloUserProducts,
+    lojaOficialObrigatoria: !!statusConta.contaMarca,
+  };
   const errosValidacao = validarDadosPublicacao(dados, opcoesModelo);
   if (errosValidacao.length) {
     return {
@@ -1407,7 +1451,11 @@ async function validarNoMercadoLivre({ clienteId, clienteContaId = null, dados }
       http: 400,
     };
   }
-  const opcoesModelo = { modeloUserProducts: !!statusConta.modeloUserProducts };
+  dados = completarLojaOficial(dados, statusConta);
+  const opcoesModelo = {
+    modeloUserProducts: !!statusConta.modeloUserProducts,
+    lojaOficialObrigatoria: !!statusConta.contaMarca,
+  };
   const errosLocais = validarDadosPublicacao(dados, opcoesModelo);
   if (errosLocais.length) {
     return {
@@ -1586,6 +1634,7 @@ module.exports = {
   validarPrecoAtacado,
   normalizarFaixasPrecoAtacado,
   montarPayloadItem,
+  completarLojaOficial,
   montarPayloadPrecoAtacado,
   cadastrarPrecosAtacado,
   mapearErroMl,
