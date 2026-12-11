@@ -1,6 +1,7 @@
 // Fechamento Shopee via API (MVP): assinatura, extração com gateway falso,
 // cálculo puro e Excel. Valores SINTÉTICOS; nenhuma rede, nenhum banco.
 const assert = require("assert");
+const { repoShopeeFechamentoMemoria } = require("./helpers/repoShopeeFechamentoMemoria");
 const crypto = require("crypto");
 const XLSX = require("xlsx");
 
@@ -256,6 +257,7 @@ async function testarExtracao() {
     createShopeeShopApi: (o) => createShopeeShopApi({ ...o, gateway, esperar: async () => {} }),
     lerGrantLive: async () => ({ status: "active", shop_id: 55, access_token_expires_at: new Date(now() + 3600e3) }),
     contaLiberada: () => true,
+    repo: repoShopeeFechamentoMemoria(),
     now,
   };
   await assert.rejects(() => gerarFechamentoShopeeApi({ clienteSlugRaw: "cli", clienteContaIdRaw: 9, periodoRaw: "2026-11" }, baseDeps), (e) => e.code === "FECHAMENTO_API_SO_SHOPEE");
@@ -269,7 +271,7 @@ async function testarExtracao() {
   await assert.rejects(() => gerarFechamentoShopeeApi({ clienteSlugRaw: "cli", clienteContaIdRaw: 7, periodoRaw: "2026-11" }, { ...baseDeps, contaLiberada: () => false }), (e) => e.code === "FECHAMENTO_API_FORA_DO_PILOTO");
   checks += 1;
   console.log("  ok  conta fora do piloto recusada");
-  eq("piloto: env ausente = ninguém; lista; *", [contaLiberada(7, {}), contaLiberada(7, { SHOPEE_FECHAMENTO_API_CONTAS: "3, 7" }), contaLiberada(9, { SHOPEE_FECHAMENTO_API_CONTAS: "3,7" }), contaLiberada(9, { SHOPEE_FECHAMENTO_API_CONTAS: "*" })], [false, true, false, true]);
+  eq("piloto: env ausente = ninguém; lista; \"*\" NÃO é curinga", [contaLiberada(7, {}), contaLiberada(7, { SHOPEE_FECHAMENTO_API_CONTAS: "3, 7" }), contaLiberada(9, { SHOPEE_FECHAMENTO_API_CONTAS: "3,7" }), contaLiberada(9, { SHOPEE_FECHAMENTO_API_CONTAS: "*" })], [false, true, false, false]);
   const out = await gerarFechamentoShopeeApi({ clienteSlugRaw: "cli", clienteContaIdRaw: 7, periodoRaw: "2026-11" }, baseDeps);
   eq("serviço: 22 pedidos com escrow calculados", out.detailedRows.length, 22);
   ok("serviço: Excel gerado", typeof out.excelBase64 === "string" && out.excelBase64.length > 100);
