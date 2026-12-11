@@ -19,6 +19,7 @@ import { useMemo, useState } from "react";
 import { formatarValor, tomDoValor } from "../shared/ValorFinanceiro.jsx";
 import { VFButton } from "../../ui/VFButton/index.js";
 import { formatarDataHora } from "../../../utils/dates.js";
+import { GRUPOS_PENDENCIA_SHOPEE, classificarPendenciasShopee } from "../../../utils/financeiro/pendenciasShopeeApi.js";
 
 const FAIXA = {
   utilizavel: { rotulo: "Utilizável", tom: "is-success" },
@@ -34,13 +35,15 @@ const POR_PAGINA = 20;
 const vazio = (v) => v === null || v === undefined || !Number.isFinite(Number(v));
 const num = (v) => (vazio(v) ? 0 : Number(v));
 const r2 = (v) => Math.round(v * 100) / 100;
+// MC/MC final: fração do motor → "13,64%" (duas casas, sem arredondar a 13,6%).
+const mc2 = (v) => (vazio(v) ? "—" : `${(Number(v) * 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`);
 const pct = (v) => (vazio(v) ? "—" : `${Number(v).toLocaleString("pt-BR", { maximumFractionDigits: 2 })}%`);
 
-function Kpi({ rotulo, valor, tipo = "moeda", apoio = null, chave }) {
+function Kpi({ rotulo, valor, tipo = "moeda", apoio = null, chave, texto = null, tom = null }) {
   return (
-    <div className="vf-fin-mesa-kpi" data-kpi={chave}>
+    <div className={`vf-fin-mesa-kpi${tom ? ` is-${tom}` : ""}`} data-kpi={chave}>
       <span className="vf-fin-mesa-kpi__rotulo">{rotulo}</span>
-      <span className="vf-fin-mesa-kpi__valor">{formatarValor(valor, tipo)}</span>
+      <span className="vf-fin-mesa-kpi__valor">{texto ?? formatarValor(valor, tipo)}</span>
       {apoio && <span className="vf-fin-mesa-kpi__apoio">{apoio}</span>}
     </div>
   );
@@ -94,7 +97,7 @@ export function degrausShopee(summary) {
   });
   mov("cmv", "(−) CMV", -num(c.cmv));
   mov("imposto", "(−) Impostos", -num(c.imposto));
-  total("lc", "Lucro de contribuição", c.lc, { soma: true, nota: `MC ${formatarValor(c.mc, "fracao")} sobre a receita com custo` });
+  total("lc", "Lucro de contribuição", c.lc, { soma: true, nota: `MC ${mc2(c.mc)} sobre a receita com custo` });
   const desp = [
     ["ads", "(−) Ads", s.adsTotal],
     ["venforce", "(−) Venforce", s.venforceTotal],
@@ -165,7 +168,7 @@ function CascataShopee({ summary, onBaixarExcel }) {
       <p className="vf-field__hint" data-testid="legenda-cascata">
         Comissão e taxa de serviço brutas (antes dos incentivos da Shopee) · repasse liquidado{" "}
         {formatarValor(summary?.shopee?.concluidas?.repasseLiquidado, "moeda")}, previsto {formatarValor(summary?.shopee?.concluidas?.repassePrevisto, "moeda")} ·
-        MC {formatarValor(summary?.shopee?.concluidas?.mc, "fracao")} sobre a receita com custo. Despesas vazias ficam pendentes (vazio não é zero).
+        MC {mc2(summary?.shopee?.concluidas?.mc)} sobre a receita com custo. Despesas vazias ficam pendentes (vazio não é zero).
       </p>
     </section>
   );
@@ -178,6 +181,8 @@ function DesempenhoComercial({ summary }) {
   const pc = x.porClasse || {};
   const rot = x.rotulosClasse || {};
   const a = x.emAndamento || {};
+  const CLASSES_PERDA = ["canceladaPaga", "canceladaNaoPaga", "naoPaga", "devolucaoIntegral", "devolucaoEmAndamento"];
+  const perdasPedidos = CLASSES_PERDA.reduce((t, k) => t + num(pc[k]?.pedidos), 0);
   const perdas = r2(num(pc.canceladaPaga?.aposCupons) + num(pc.canceladaNaoPaga?.aposCupons) + num(pc.naoPaga?.aposCupons) + num(pc.devolucaoIntegral?.aposCupons) + num(pc.devolucaoEmAndamento?.aposCupons));
   return (
     <section className="vf-card vf-stack vf-stack--sm" aria-labelledby="vf-shopee-api-comercial" data-testid="comercial-shopee-api">
@@ -198,14 +203,14 @@ function DesempenhoComercial({ summary }) {
           </tr>
         </thead>
         <tbody>
-          <tr data-classe="todos" style={{ fontWeight: 600 }}>
+          <tr data-classe="todos" className="is-total">
             <th scope="row">Todos os pedidos (bruto comercial)</th>
             <td className="vf-num">{bc.pedidos ?? 0}</td>
             <td className="vf-num">{formatarValor(bc.antesCupons, "moeda")}</td>
             <td className="vf-num">{formatarValor(bc.cupons, "moeda")}</td>
             <td className="vf-num">{formatarValor(bc.aposCupons, "moeda")}</td>
           </tr>
-          <tr data-classe="pagos">
+          <tr data-classe="pagos" className="is-total">
             <th scope="row">Pagos (faturamento pago)</th>
             <td className="vf-num">{bp.pedidos ?? 0}</td>
             <td className="vf-num">{formatarValor(bp.antesCupons, "moeda")}</td>
@@ -214,7 +219,7 @@ function DesempenhoComercial({ summary }) {
           </tr>
           {ORDEM_CLASSES.filter((k) => pc[k]?.pedidos > 0 || k === "concluida").map((k) => (
             <tr key={k} data-classe={k}>
-              <th scope="row" style={{ paddingLeft: 24 }}>{rot[k] || k}</th>
+              <th scope="row" className="vf-fin-shopee-classe">{rot[k] || k}</th>
               <td className="vf-num">{pc[k]?.pedidos ?? 0}</td>
               <td className="vf-num">{formatarValor(pc[k]?.antesCupons, "moeda")}</td>
               <td className="vf-num">{formatarValor(pc[k]?.cupons, "moeda")}</td>
@@ -222,17 +227,22 @@ function DesempenhoComercial({ summary }) {
             </tr>
           ))}
         </tbody>
+        <tfoot>
+          <tr data-classe="perdas">
+            <th scope="row">Perdas comerciais</th>
+            <td className="vf-num">{perdasPedidos}</td>
+            <td colSpan={2} className="vf-field__hint">canceladas, não pagas e devoluções</td>
+            <td className="vf-num">{formatarValor(perdas, "moeda")}</td>
+          </tr>
+        </tfoot>
       </table>
-      <table className="vf-table vf-table--compact">
-        <tbody>
-          <Linha rotulo="Perdas comerciais" valor={perdas} nota="canceladas, não pagas e devoluções (após cupons)" />
-          <Linha
-            rotulo="Em andamento — resultado previsto"
-            valor={a.lc}
-            nota={`${a.pedidos ?? 0} pedidos · receita ${formatarValor(a.receitaAposCupons, "moeda")} · MC ${formatarValor(a.mc, "fracao")} · fora do LC até concluir`}
-          />
-        </tbody>
-      </table>
+      <div className="vf-fin-shopee-andamento" data-testid="andamento-shopee-api">
+        <span className="vf-fin-mesa__rotulo-grupo">Em andamento · resultado previsto</span>
+        <span className="vf-fin-shopee-andamento__valor">{formatarValor(a.lc, "moeda")}</span>
+        <span className="vf-field__hint">
+          {a.pedidos ?? 0} pedidos · receita {formatarValor(a.receitaAposCupons, "moeda")} · MC {mc2(a.mc)} · entra no LC quando concluir
+        </span>
+      </div>
     </section>
   );
 }
@@ -428,12 +438,14 @@ export function ResultadoShopeeApi({ processamento, periodoLabel, salvoEm = null
   const naoRepresentativa = s.coberturaCustos === "nao_representativa";
   const pendencias = processamento?.pendencias || [];
   const bloqueantes = pendencias.filter((p) => p.severidade === "bloqueante");
+  const { grupos } = classificarPendenciasShopee(pendencias);
   const pendentes = x.despesasPendentes || [];
   const k = x.composicaoConcluidas || {};
   const cob = s.cobertura || {};
   const ext = processamento?.extracao || null;
   const semVendas = (bc.pedidos ?? 0) === 0 && bloqueantes.length === 0;
   const tom = tomDoValor(s.finalResult);
+  const finalPendente = vazio(s.finalResult);
   const origem = [
     salvoEm ? `fechamento salvo em ${formatarDataHora(salvoEm)}` : null,
     "vendas: API Shopee",
@@ -472,22 +484,43 @@ export function ResultadoShopeeApi({ processamento, periodoLabel, salvoEm = null
       )}
 
       <section className="vf-card vf-fin-mesa-destaque" aria-label="Resultado do fechamento Shopee pela API" data-testid="kpis-shopee-api">
-        <div className={`vf-fin-mesa-destaque__resultado is-${tom}`} data-kpi="finalResult">
-          <span className="vf-fin-mesa-destaque__rotulo">Resultado final · {periodoLabel}</span>
-          <span className="vf-fin-mesa-destaque__valor">{vazio(s.finalResult) ? "Pendente" : formatarValor(s.finalResult, "moeda")}</span>
-          <span className="vf-fin-mesa-destaque__apoio">
-            {vazio(s.finalResult)
-              ? `Informe ${pendentes.join(", ") || "as despesas"} (vazio não é zero)`
-              : <>MC final <strong>{formatarValor(s.finalMarginCalculated, "fracao")}</strong> · LC − Ads − Venforce − afiliados − FULL</>}
-          </span>
-          <span className="vf-fin-mesa-destaque__origem">{origem}</span>
-        </div>
+        {finalPendente ? (
+          // Despesas não informadas: o destaque é o LC já calculado; o
+          // resultado final aparece na grade como pendente (vazio não é zero).
+          <div className={`vf-fin-mesa-destaque__resultado is-${tomDoValor(c.lc)}`} data-kpi="destaque-lc">
+            <span className="vf-fin-mesa-destaque__rotulo">Lucro de contribuição · {periodoLabel}</span>
+            <span className="vf-fin-mesa-destaque__valor">{formatarValor(c.lc, "moeda")}</span>
+            <span className="vf-fin-mesa-destaque__apoio">
+              MC <strong>{mc2(c.mc)}</strong> · vendas concluídas{naoRepresentativa ? " · parcial, não representativo" : ""}
+            </span>
+            <span className="vf-fin-mesa-destaque__origem">{origem}</span>
+          </div>
+        ) : (
+          <div className={`vf-fin-mesa-destaque__resultado is-${tom}`} data-kpi="destaque-final">
+            <span className="vf-fin-mesa-destaque__rotulo">Resultado final · {periodoLabel}</span>
+            <span className="vf-fin-mesa-destaque__valor">{formatarValor(s.finalResult, "moeda")}</span>
+            <span className="vf-fin-mesa-destaque__apoio">
+              MC final <strong>{mc2(s.finalMarginCalculated)}</strong> · LC {formatarValor(c.lc, "moeda")} − Ads − Venforce − afiliados − FULL
+            </span>
+            <span className="vf-fin-mesa-destaque__origem">{origem}</span>
+          </div>
+        )}
         <div className="vf-fin-mesa-destaque__grade">
           <Kpi chave="brutoComercial" rotulo="Faturamento bruto comercial" valor={bc.aposCupons} apoio={`${bc.pedidos ?? 0} pedidos · após cupons`} />
           <Kpi chave="faturamentoPago" rotulo="Faturamento pago" valor={bp.aposCupons} apoio={`${bp.pedidos ?? 0} pedidos pagos · após cupons`} />
           <Kpi chave="receitaConcluida" rotulo="Receita concluída" valor={c.receitaAposCupons} apoio={`${c.pedidos ?? 0} vendas concluídas`} />
-          <Kpi chave="lc" rotulo="Lucro de contribuição" valor={c.lc} apoio={naoRepresentativa ? "parcial — não representativo" : c.coberturaCustos === "parcial" ? "parcial — cobertura incompleta" : "só vendas concluídas"} />
-          <Kpi chave="mc" rotulo="Margem de contribuição" valor={c.mc} tipo="fracao" apoio={`sobre ${formatarValor(c.receitaComCusto, "moeda")} com custo`} />
+          {finalPendente ? (
+            <Kpi
+              chave="finalResult"
+              rotulo="Resultado final"
+              texto="Pendente"
+              tom="pendente"
+              apoio={`falta ${pendentes.join(", ") || "despesas"} (vazio não é zero)`}
+            />
+          ) : (
+            <Kpi chave="lc" rotulo="Lucro de contribuição" valor={c.lc} apoio={naoRepresentativa ? "parcial — não representativo" : "só vendas concluídas"} />
+          )}
+          <Kpi chave="mc" rotulo="Margem de contribuição" texto={mc2(c.mc)} apoio={`sobre ${formatarValor(c.receitaComCusto, "moeda")} com custo`} />
           <div className="vf-fin-mesa-kpi" data-kpi="cobertura">
             <span className="vf-fin-mesa-kpi__rotulo">Cobertura de custos</span>
             <span className="vf-fin-mesa-kpi__valor">{pct(c.coberturaCustosPercent)}</span>
@@ -532,7 +565,15 @@ export function ResultadoShopeeApi({ processamento, periodoLabel, salvoEm = null
               <Linha rotulo="Taxa de serviço bruta / líquida" valor={k.servicoBruto} nota={`líquida ${formatarValor(k.servico, "moeda")}`} />
               <Linha rotulo="Cupom Shopee (pago pela Shopee)" valor={k.cupomShopee} />
               <Linha rotulo="Moedas · PIX · promoção de cartão" valor={r2(num(k.moedas) + num(k.pix) + num(k.promocaoCartao))} nota={`${formatarValor(k.moedas, "moeda")} · ${formatarValor(k.pix, "moeda")} · ${formatarValor(k.promocaoCartao, "moeda")}`} />
-              <Linha rotulo="Frete: comprador · subsídio · real" valor={k.freteFinal} nota={`${formatarValor(k.freteComprador, "moeda")} · ${formatarValor(k.freteRebateShopee, "moeda")} · ${formatarValor(k.freteReal, "moeda")}`} />
+              <Linha rotulo="Frete pago pelo comprador" valor={k.freteComprador} nota="entra no repasse" />
+              <Linha rotulo="Subsídio de frete Shopee" valor={k.freteRebateShopee} nota="entra no repasse" />
+              <Linha rotulo="Frete real (cobrado pela transportadora)" valor={vazio(k.freteReal) ? null : -Math.abs(Number(k.freteReal))} nota="sai do repasse" />
+              <Linha
+                rotulo="Efeito do frete no repasse"
+                valor={vazio(k.freteReal) ? null : r2(num(k.freteComprador) + num(k.freteRebateShopee) - Math.abs(num(k.freteReal)))}
+                forte
+                nota={`comprador + subsídio − frete real. O campo final_shipping_fee da Shopee (${formatarValor(k.freteFinal, "moeda")}) é subsídio − frete real e não inclui o que o comprador pagou.`}
+              />
               <Linha rotulo="Afiliados (AMS)" valor={k.afiliados} nota="já no repasse — não lançar de novo em Afiliados" />
               <Linha rotulo="Recarga de Ads no repasse" valor={k.recargaAds} nota="já no repasse — não lançar de novo em Ads" />
               <Linha rotulo="Reembolsos · compensações · frete reverso" valor={r2(num(k.devolucaoVendedor) + num(k.compensacaoExtravio) + num(k.freteReverso))} />
@@ -552,20 +593,42 @@ export function ResultadoShopeeApi({ processamento, periodoLabel, salvoEm = null
           <p className="vf-field__hint">Cobertura da extração (pedidos com dados) é independente da cobertura de custos (receita com custo).</p>
         </details>
 
-        {pendencias.length > 0 && (
-          <details className="vf-fin-disclosure" id="pendencias-shopee-api">
-            <summary>Pendências ({pendencias.length})</summary>
-            <ul className="vf-stack vf-stack--sm">
-              {pendencias.slice(0, 50).map((p, i) => (
-                <li key={`${p.codigo}-${p.pedido || i}`} className="vf-field__hint">
-                  <span className={`vf-status ${p.severidade === "bloqueante" ? "is-danger" : p.severidade === "atencao" ? "is-warning" : "is-info"}`}>{p.severidade}</span>{" "}
-                  {p.mensagem}
-                </li>
-              ))}
-            </ul>
-            {pendencias.length > 50 && <p className="vf-field__hint">E mais {pendencias.length - 50} — veja a aba 12 do Excel.</p>}
-          </details>
-        )}
+        <details className="vf-fin-disclosure" id="pendencias-shopee-api" data-testid="pendencias-shopee-api">
+          <summary>Pendências ({pendencias.length}) e homologação</summary>
+          <div className="vf-stack vf-stack--sm">
+            {GRUPOS_PENDENCIA_SHOPEE.map((g) => {
+              const itens = grupos[g.id];
+              return (
+                <div key={g.id} className="vf-fin-shopee-pendgrupo" data-grupo={g.id}>
+                  <p className="vf-fin-shopee-pendgrupo__titulo">
+                    <span className={`vf-status ${itens.some((x) => x.severidade === "bloqueante") ? "is-danger" : itens.length ? "is-warning" : "is-success"}`}>
+                      {itens.length}
+                    </span>{" "}
+                    {g.rotulo}
+                    <span className="vf-field__hint"> · {itens.length ? g.acao : "nada pendente"}</span>
+                  </p>
+                  {itens.length > 0 && (
+                    <ul className="vf-fin-shopee-pendgrupo__lista">
+                      {itens.slice(0, 20).map((p, i) => (
+                        <li key={`${p.codigo}-${p.pedido || i}`} className="vf-field__hint">
+                          {p.severidade === "bloqueante" && <strong>Bloqueante: </strong>}
+                          {p.mensagem}
+                        </li>
+                      ))}
+                      {itens.length > 20 && <li className="vf-field__hint">E mais {itens.length - 20} — veja a aba 12 do Excel.</li>}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+            <div className="vf-fin-shopee-pendgrupo" data-grupo="homologacao">
+              <p className="vf-fin-shopee-pendgrupo__titulo">
+                <span className="vf-status is-info">!</span> Homologação
+                <span className="vf-field__hint"> · o link para o cliente de fechamentos pela API Shopee fica bloqueado até a homologação; salvar como rascunho funciona normalmente</span>
+              </p>
+            </div>
+          </div>
+        </details>
       </section>
     </div>
   );

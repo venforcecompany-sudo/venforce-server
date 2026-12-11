@@ -1625,6 +1625,82 @@ describe("Mesa · origem API Shopee", () => {
     expect(screen.queryByTestId("resultado-shopee-api")).not.toBeInTheDocument();
   });
 
+  it("resultado final pendente: o destaque é o LC (MC 2 casas) e o final fica pendente na grade", async () => {
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    const kpis = await screen.findByTestId("kpis-shopee-api");
+    const destaque = kpis.querySelector('[data-kpi="destaque-lc"]');
+    expect(destaque).toHaveTextContent("Lucro de contribuição");
+    expect(destaque).toHaveTextContent("R$ 6.354,85");
+    expect(destaque).toHaveTextContent("13,64%");
+    expect(kpis.querySelector('[data-kpi="finalResult"]')).toHaveTextContent("Pendente");
+    expect(kpis.querySelector('[data-kpi="mc"]')).toHaveTextContent("13,64%");
+  });
+
+  it("etapas: despesas vazias deixam Ajustes em atenção; pendências financeiras não contam como 'sem pendência de custo'", async () => {
+    shopeeApi.processar.mockResolvedValue(respostaShopeeApi({
+      pendencias: [
+        { codigo: "DEVOLUCAO_PARCIAL", severidade: "atencao", mensagem: "Pedido X tem devolução" },
+        { codigo: "DESPESAS_NAO_INFORMADAS", severidade: "atencao", mensagem: "Ads não informado" },
+      ],
+    }));
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    await screen.findByTestId("resultado-shopee-api");
+    const ajustes = painel().querySelector('[data-etapa="ajustes"]');
+    expect(ajustes).toHaveAttribute("data-estado", "atencao");
+    expect(ajustes).toHaveTextContent(/Falta Ads, taxa Venforce, FULL · resultado final pendente/);
+    const pend = painel().querySelector('[data-etapa="pendencias"]');
+    expect(pend).toHaveAttribute("data-estado", "atencao");
+    expect(pend).toHaveTextContent("Despesas complementares 1 · Financeiras 1");
+    const grupos = screen.getByTestId("pendencias-shopee-api");
+    expect(grupos.querySelector('[data-grupo="custo"]')).toHaveTextContent("nada pendente");
+    expect(grupos.querySelector('[data-grupo="financeira"]')).toHaveTextContent("Pedido X tem devolução");
+    expect(grupos.querySelector('[data-grupo="homologacao"]')).toHaveTextContent(/bloqueado até a homologação/);
+  });
+
+  it("Produtos lista um por Item ID + Model ID (productRows do motor), sem MLB; sem custo não vira LC zero", async () => {
+    shopeeApi.processar.mockResolvedValue(respostaShopeeApi({
+      productRows: [
+        { "ID do item": "100000000001", "ID do model": "200000000002", Produto: "Produto Teste", Variação: "Azul", SKU: "SKU-T", Quantidade: 3, "Receita bruta": 300, "Receita após cupons": 297, "Receita líquida": 200, CMV: 90, Imposto: 30, LC: 80, "Receita com custo": 297, "Linhas sem LC": 0, "MC (%)": 26.94 },
+        { "ID do item": "100000000003", "ID do model": "", Produto: "Sem Custo", Variação: "", SKU: "SKU-S", Quantidade: 2, "Receita bruta": 100, "Receita após cupons": 100, "Receita líquida": 70, CMV: 0, Imposto: 0, LC: 0, "Receita com custo": 0, "Linhas sem LC": 2, "MC (%)": null },
+      ],
+    }));
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    await screen.findByTestId("resultado-shopee-api");
+    expect(screen.getByPlaceholderText("Título, Item ID, Model ID ou SKU")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/MLB/)).not.toBeInTheDocument();
+    expect(screen.getByText("Produto Teste · Azul")).toBeInTheDocument();
+    expect(screen.getByText("Model 200000000002")).toBeInTheDocument();
+    expect(screen.getByText("Item 100000000001")).toBeInTheDocument();
+    // granularidade de produto: nenhuma linha da lista de Produtos é de pedido
+    const produtos = screen.getByRole("region", { name: "Produtos" });
+    expect(within(produtos).queryByText(/^Pedido /)).not.toBeInTheDocument();
+  });
+
+  it("frete nas evidências: componentes com sinal certo e o final_shipping_fee explicado", async () => {
+    const base = respostaShopeeApi();
+    shopeeApi.processar.mockResolvedValue({
+      ...base,
+      summary: { ...base.summary, shopee: { ...base.summary.shopee, composicaoConcluidas: { freteComprador: 2261.6, freteRebateShopee: 2522.33, freteReal: 4340.79, freteFinal: -1818.46 } } },
+    });
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    await screen.findByTestId("resultado-shopee-api");
+    const linha = screen.getByText("Efeito do frete no repasse").closest("tr");
+    expect(linha).toHaveTextContent("R$ 443,14");
+    expect(linha).toHaveTextContent(/final_shipping_fee da Shopee \(−R\$ 1\.818,46\) é subsídio − frete real/);
+  });
+
   it("conta fora do piloto: mostra o motivo e não deixa processar", async () => {
     shopeeApi.status.mockRejectedValue(new FechamentoApiError("Conta #42 fora do piloto.", { status: 403, codigo: "FECHAMENTO_API_FORA_DO_PILOTO" }));
     const usuario = userEvent.setup();

@@ -52,6 +52,7 @@ import { ResultadoTab } from "./ResultadoTab.jsx";
 import { ConciliacaoTab } from "./ConciliacaoTab.jsx";
 import { ResultadoDestaque } from "./mesa/ResultadoDestaque.jsx";
 import { ResultadoShopeeApi, StatusShopeeApi, OrigemExtracaoShopee } from "./mesa/ResultadoShopeeApi.jsx";
+import { classificarPendenciasShopee, resumoPendenciasShopee } from "../../utils/financeiro/pendenciasShopeeApi.js";
 import { ReceitaAoResultado } from "./mesa/ReceitaAoResultado.jsx";
 import { PainelEtapas, AcaoPrincipal, ICONES } from "./mesa/PainelEtapas.jsx";
 import { ProdutosMesa } from "./mesa/ProdutosMesa.jsx";
@@ -190,7 +191,9 @@ export function MesaFechamento({
   // receita após cupons (a mesma base da MC).
   const linhasMemoria = useMemo(() => {
     const rows = pv?.fonteVendas === "api" && pv?.marketplace === "shopee"
-      ? (pv.detailedRows || []).filter((r) => r["Classificação"] === "Concluída")
+      ? // Produtos = um por Item ID + Model ID (somado pelo motor, só vendas concluídas);
+        // as linhas de pedido ficam em "Pedidos" no detalhamento.
+        pv.productRows || []
       : pv?.detailedRows;
     return normalizarLinhas(rows, { ambiguousIds: pv?.summary?.ambiguousCostIds });
   }, [pv]);
@@ -427,6 +430,30 @@ export function MesaFechamento({
     pendencias: summary && pend.produtos > 0 ? { rotulo: "Ver", onClick: verPendencias } : null,
     publicar: entrega && !(entregaShopeeApi && !entrega.publicado) ? { rotulo: "Apresentação", onClick: () => setDrawer("entrega") } : null,
   };
+
+  // API Shopee: "concluída" só quando de fato não falta nada. Despesas vazias
+  // deixam o resultado final pendente, e as pendências do motor não são só de
+  // custo — a etapa fica em "atenção" e diz o quê (a regra das etapas do
+  // Mercado Livre não muda).
+  const resultadoShopee = shopeeApi ? pv : null;
+  if (resultadoShopee) {
+    const despesasFaltando = resultadoShopee.summary?.shopee?.despesasPendentes || [];
+    const pendShopee = classificarPendenciasShopee(resultadoShopee.pendencias);
+    const semDespesas = pendShopee.total - pendShopee.grupos.despesas.length;
+    for (const e of etapas) {
+      if (e.id === "ajustes" && despesasFaltando.length) {
+        e.estado = "atencao";
+        detalhes.ajustes = `Falta ${despesasFaltando.join(", ")} · resultado final pendente`;
+      }
+      if (e.id === "pendencias") {
+        detalhes.pendencias = resumoPendenciasShopee(resultadoShopee.pendencias);
+        if (semDespesas > 0) e.estado = "atencao";
+        acoes.pendencias = pendShopee.total
+          ? { rotulo: "Ver", onClick: () => { const el = document.getElementById("pendencias-shopee-api"); el?.setAttribute("open", ""); el?.scrollIntoView?.({ behavior: "smooth", block: "center" }); } }
+          : null;
+      }
+    }
+  }
 
   const etapasDoPainel = etapas.map((e) => ({
     ...e,
@@ -750,7 +777,7 @@ export function MesaFechamento({
   ) : null;
 
   return (
-    <div className="vf-fin-mesa">
+    <div className={`vf-fin-mesa${shopeeApi ? " vf-fin-mesa--compacta" : ""}`}>
       <div className="vf-fin-mesa__topo">
         <div className={`vf-fin-mesa__principal${processando && p ? " is-atualizando" : ""}`} aria-busy={processando ? "true" : undefined}>
           {f.erro && (

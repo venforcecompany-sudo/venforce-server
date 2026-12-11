@@ -50,6 +50,8 @@ function saudeDaMargem(mcPontos) {
 function formatoDaLinha(row) {
   if (!row || typeof row !== "object") return "desconhecido";
   // Fechamento Shopee via API (shopee-api-calculo/2.0): Item ID + Model ID + SKU da própria API.
+  // …agrupado por produto (Item + Model) pelo motor: uma linha por produto.
+  if ("Linhas sem LC" in row && "ID do item" in row) return "shopee_api_produto";
   if ("ID do model" in row && "ID do item" in row) return "shopee_api";
   if ("ID do pedido" in row || "Match de custo" in row) return "shopee_orderall";
   if ("Vendas (Pedido pago) (BRL)" in row || "ID Model" in row) return "shopee_performance";
@@ -111,6 +113,28 @@ export function normalizarLinhaProduto(row, { ambiguousIds = [] } = {}) {
       // anúncio em "LC POR ANÚNCIO" — a tabela mostra o total.
       lc: numOuNull(row["LC POR ANÚNCIO"] !== undefined ? row["LC POR ANÚNCIO"] : row.LC),
       mc: numOuNull(row.MC),
+      statusPedido: null,
+    };
+  } else if (formato === "shopee_api_produto") {
+    // Produto (Item ID + Model ID) somado pelo motor. Sem custo em nenhuma
+    // linha → CMV/LC/MC ficam vazios (o motor soma 0; ausente nunca vira zero).
+    const semCusto = numOuNull(row["Linhas sem LC"]) > 0 && !(numOuNull(row["Receita com custo"]) > 0);
+    const variacao = textoOuNull(row["Variação"]);
+    base = {
+      titulo: textoOuNull(row.Produto) ? `${row.Produto}${variacao ? ` · ${variacao}` : ""}` : null,
+      itemId: textoOuNull(row["ID do item"]),
+      sku: textoOuNull(row.SKU),
+      modelId: textoOuNull(row["ID do model"]),
+      pedidoId: null,
+      unidades: numOuNull(row.Quantidade),
+      receita: numOuNull(row["Receita após cupons"]),
+      repasse: numOuNull(row["Receita líquida"]),
+      custoUnitario: null,
+      custoTotal: semCusto ? null : numOuNull(row.CMV),
+      impostoPercentual: null,
+      impostoValor: semCusto ? null : numOuNull(row.Imposto),
+      lc: semCusto ? null : numOuNull(row.LC),
+      mc: semCusto ? null : numOuNull(row["MC (%)"]),
       statusPedido: null,
     };
   } else if (formato === "shopee_api") {

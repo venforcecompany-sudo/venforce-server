@@ -11,7 +11,8 @@ const CHECK = (
   </svg>
 );
 
-const ROTULO_ESTADO = { feita: "concluída", atual: "próximo passo", pendente: "pendente" };
+// "atencao": feita, mas com algo em aberto que a etapa explica (usado pela API Shopee).
+const ROTULO_ESTADO = { feita: "concluída", atual: "próximo passo", pendente: "pendente", atencao: "atenção" };
 
 export function PainelEtapas({ titulo, subtitulo, etapas, children }) {
   return (
@@ -24,7 +25,7 @@ export function PainelEtapas({ titulo, subtitulo, etapas, children }) {
         {etapas.map((e, i) => (
           <li key={e.id} className={`vf-fin-mesa-etapa is-${e.estado}`} data-etapa={e.id} data-estado={e.estado}>
             <span className="vf-fin-mesa-etapa__marca" aria-hidden="true">
-              {e.estado === "feita" ? CHECK : i + 1}
+              {e.estado === "feita" ? CHECK : e.estado === "atencao" ? "!" : i + 1}
             </span>
             <div className="vf-fin-mesa-etapa__texto">
               <span className="vf-fin-mesa-etapa__titulo">
