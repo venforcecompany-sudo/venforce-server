@@ -1615,6 +1615,16 @@ describe("Mesa · origem API Shopee", () => {
     expect(within(screen.getByTestId("kpis-shopee-api")).getByText("NÃO representativa")).toBeInTheDocument();
   });
 
+  it("limite da Shopee (429): mensagem operacional, sem resultado inventado", async () => {
+    shopeeApi.processar.mockRejectedValue(new FechamentoApiError("error_rate_limit", { status: 429, codigo: "SHOPEE_API_LIMITE" }));
+    const usuario = userEvent.setup();
+    const drawer = await escolherApiShopee(usuario);
+    await within(drawer).findByText("Conta autorizada e apta ao processamento");
+    await usuario.click(within(drawer).getByRole("button", { name: "Processar fechamento" }));
+    expect(await screen.findByText(/A Shopee limitou as consultas desta loja/)).toBeInTheDocument();
+    expect(screen.queryByTestId("resultado-shopee-api")).not.toBeInTheDocument();
+  });
+
   it("conta fora do piloto: mostra o motivo e não deixa processar", async () => {
     shopeeApi.status.mockRejectedValue(new FechamentoApiError("Conta #42 fora do piloto.", { status: 403, codigo: "FECHAMENTO_API_FORA_DO_PILOTO" }));
     const usuario = userEvent.setup();

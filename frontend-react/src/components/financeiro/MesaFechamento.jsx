@@ -190,9 +190,7 @@ export function MesaFechamento({
   // receita após cupons (a mesma base da MC).
   const linhasMemoria = useMemo(() => {
     const rows = pv?.fonteVendas === "api" && pv?.marketplace === "shopee"
-      ? (pv.detailedRows || [])
-          .filter((r) => r["Classificação"] === "Concluída")
-          .map((r) => ({ ...r, "ID resolvido pela ponte": r["ID do item"], "Receita bruta": r["Receita após cupons"] }))
+      ? (pv.detailedRows || []).filter((r) => r["Classificação"] === "Concluída")
       : pv?.detailedRows;
     return normalizarLinhas(rows, { ambiguousIds: pv?.summary?.ambiguousCostIds });
   }, [pv]);
@@ -866,7 +864,7 @@ export function MesaFechamento({
           marketplace={f.marketplace}
           baseDeCustos={baseParaCustoRapido}
           onAbrirPendencias={p ? () => setDrawer("pendencias") : null}
-          onReprocessar={p ? f.reprocessarComBaseAtual : null}
+          onReprocessar={p || pSalvoShopee ? f.reprocessarComBaseAtual : null}
           reprocessando={processando}
         />}
 

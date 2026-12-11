@@ -64,6 +64,20 @@ const MENSAGEM_POR_CODIGO = {
   CUSTOS_ARQUIVO_GRANDE: "A planilha de custos passa do limite de 20 MB. Envie uma versão menor (só anúncio, custo e imposto).",
   UPLOAD_INVALIDO: "O envio da planilha de custos chegou incompleto. Escolha o arquivo de novo e processe.",
   CUSTOS_ORIGEM_INVALIDA: "O servidor não aceitou a origem dos custos. Escolha de novo a planilha ou a base e processe.",
+  // Fechamento Shopee via API — o que aconteceu, o que ficou preservado, o que fazer.
+  EXTRACAO_EM_ANDAMENTO: "Já existe uma extração da Shopee em andamento para esta conta. Aguarde terminar: ela fica gravada e depois é usada sem consultar a Shopee de novo.",
+  SHOPEE_API_LIMITE: "A Shopee limitou as consultas desta loja (limite de requisições). Nada desta tentativa foi gravado. Tente de novo em alguns minutos — ou use a extração gravada, se houver, em Preparar.",
+  SHOPEE_API_TIMEOUT: "A Shopee não respondeu a tempo. Nada desta tentativa foi gravado. Tente de novo; se persistir, use a extração gravada em Preparar.",
+  SHOPEE_API_5XX: "A Shopee está instável agora (erro do lado dela). Nada desta tentativa foi gravado. Tente de novo em alguns minutos.",
+  SHOPEE_API_GATEWAY: "O gateway de acesso à Shopee não respondeu. Nada desta tentativa foi gravado. Tente de novo; se persistir, avise o time técnico.",
+  SHOPEE_API_PATH_FORA_DA_ALLOWLIST: "O gateway da Shopee ainda não libera uma consulta que o fechamento precisa. Avise o time técnico (nenhum dado foi alterado).",
+  SHOPEE_API_TOKEN_INVALIDO: "A autorização da loja no app ERP da Shopee expirou ou foi revogada. Reautorize a loja em Clientes e Contas e processe de novo.",
+  SHOPEE_API_SEM_PERMISSAO: "O app ERP da Shopee não tem permissão para esta consulta nesta loja. Confira a autorização da loja (somente o app ERP é usado no fechamento).",
+  SHOPEE_API_NAO_CONFIGURADO: "O app ERP da Shopee não está configurado no servidor. Avise o time técnico.",
+  SEM_EXTRACAO_SALVA: "Não há extração gravada deste mês. Em Preparar, escolha “Nova extração da Shopee”.",
+  RESULTADO_DIVERGENTE: "A base de custos (ou a extração) mudou desde este processamento. Recalcule e salve de novo — o que vai salvo é sempre o resultado conferido no servidor.",
+  FECHAMENTO_API_FORA_DO_PILOTO: "Esta conta ainda não está no piloto do fechamento Shopee via API.",
+  PUBLICACAO_SHOPEE_API_NAO_HOMOLOGADA: "O link para o cliente de fechamentos pela API Shopee ainda está em homologação. O fechamento segue salvo como rascunho.",
 };
 
 // Erros do processamento que são sobre os CUSTOS: aparecem no card Custos
@@ -152,7 +166,12 @@ export function useFechamentoNativo({ clienteSlug, clienteNome, clienteId = null
   const statusApi = useStatusFechamentoApi({ clienteSlug, clienteContaId, periodo, habilitado: modoApi });
   // Modo API Shopee: status da conta (app ERP, grant, base). Só lê.
   const statusShopee = useStatusFechamentoShopeeApi({ clienteSlug, clienteContaId, periodo, habilitado: modoShopeeApi });
-  const ultimaExtracaoShopee = statusShopee.dados?.ultimaExtracao ?? null;
+  // A extração recém-gravada vale já, antes do status recarregar: "Recalcular"
+  // logo depois de uma nova extração não pode extrair de novo.
+  const extracaoRecente = modoShopeeApi && processamento?.extracao?.id ? processamento.extracao : null;
+  const extracaoDoStatus = statusShopee.dados?.ultimaExtracao ?? null;
+  const ultimaExtracaoShopee =
+    extracaoRecente && (!extracaoDoStatus || Number(extracaoRecente.id) > Number(extracaoDoStatus.id)) ? extracaoRecente : extracaoDoStatus;
   const origemShopee =
     origemShopeeEscolhida === "shopee" || !ultimaExtracaoShopee ? "shopee" : "salva";
   useEffect(() => {

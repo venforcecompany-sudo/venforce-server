@@ -49,6 +49,8 @@ function saudeDaMargem(mcPontos) {
 
 function formatoDaLinha(row) {
   if (!row || typeof row !== "object") return "desconhecido";
+  // Fechamento Shopee via API (shopee-api-calculo/2.0): Item ID + Model ID + SKU da própria API.
+  if ("ID do model" in row && "ID do item" in row) return "shopee_api";
   if ("ID do pedido" in row || "Match de custo" in row) return "shopee_orderall";
   if ("Vendas (Pedido pago) (BRL)" in row || "ID Model" in row) return "shopee_performance";
   if ("# de anúncio" in row || "Venda Total" in row) return "meli";
@@ -110,6 +112,27 @@ export function normalizarLinhaProduto(row, { ambiguousIds = [] } = {}) {
       lc: numOuNull(row["LC POR ANÚNCIO"] !== undefined ? row["LC POR ANÚNCIO"] : row.LC),
       mc: numOuNull(row.MC),
       statusPedido: null,
+    };
+  } else if (formato === "shopee_api") {
+    // Identidade preservada (Item + Model + SKU): o "+ Custo" grava no registro
+    // certo da base. Receita = após cupons (a mesma base do LC/MC do motor).
+    base = {
+      titulo: textoOuNull(row.Produto),
+      itemId: textoOuNull(row["ID do item"]),
+      sku: textoOuNull(row.SKU),
+      modelId: textoOuNull(row["ID do model"]),
+      pedidoId: textoOuNull(row["ID do pedido"]),
+      unidades: numOuNull(row.Quantidade),
+      receita: numOuNull(row["Receita após cupons"]),
+      repasse: numOuNull(row["Receita líquida"]),
+      custoUnitario: numOuNull(row["Custo unitário"]),
+      custoTotal: numOuNull(row.CMV),
+      impostoPercentual: numOuNull(row["Alíquota (%)"]),
+      impostoValor: numOuNull(row.Imposto),
+      lc: numOuNull(row.LC),
+      mc: numOuNull(row.MC),
+      statusPedido: textoOuNull(row["Status Shopee"]),
+      matchDeCusto: textoOuNull(row["Match de custo"]),
     };
   } else if (formato === "shopee_orderall") {
     base = {
