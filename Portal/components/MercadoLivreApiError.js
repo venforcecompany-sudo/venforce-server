@@ -52,11 +52,16 @@
         "</ul>";
     }
 
+    // O motivo costuma ser a mensagem do primeiro erro: com a lista na tela,
+    // repeti-lo em cima mostrava a mesma frase duas vezes.
+    const motivoNaLista = erros.some(function (e) {
+      return String((e && e.mensagem) || "").trim() === String(motivo).trim();
+    });
+
     container.innerHTML =
       '<div class="vf-banner is-danger cam-api-error" role="alert"><div class="vf-banner__content">' +
-      '<p class="vf-banner__title">Falha na publicação</p><p class="vf-banner__description">' +
-      escapeHtml(motivo) +
-      "</p>" +
+      '<p class="vf-banner__title">Falha na publicação</p>' +
+      (motivoNaLista ? "" : '<p class="vf-banner__description">' + escapeHtml(motivo) + "</p>") +
       items +
       "</div></div>";
     container.hidden = false;

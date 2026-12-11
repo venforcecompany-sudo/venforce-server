@@ -90,7 +90,7 @@ const FAKE = `<script>
       if (!acao && metodo === "DELETE") { r.status = "arquivado"; return [200, { ok: true, rascunho: resumo(r) }]; }
       if (acao === "pendencias") return [200, Object.assign({ rascunhoId: r.id, versao: r.versao }, pendencias(r.dados || {}))];
       if (acao === "validar") {
-        if (F.validarErros) return [400, { ok: false, codigo: "ML_VALIDATION", motivo: "O ML recusou.", erros: F.validarErros }];
+        if (F.validarErros) return [400, { ok: false, codigo: "ML_VALIDATION", motivo: F.validarMotivo || "O ML recusou.", erros: F.validarErros }];
         return [200, { ok: true, valido: true, erros: [] }];
       }
       if (acao === "publicar") {
@@ -345,6 +345,12 @@ async function run() {
       assert.match(ordem[0], /^PUT /);
       assert.match(ordem[1], /\/validar$/);
       assert.match(await cdp.evaluate(texto("#cam-errors")), /O Mercado Livre recusaria.*Cor inválida/);
+      // Motivo igual à mensagem do erro (como o ML manda): a frase sai uma vez só.
+      await cdp.evaluate(`F.validarMotivo = "Cor inválida"`);
+      await clicar(cdp, "#cam-validate");
+      await waitFor(cdp, `!${q("#cam-validate")}.disabled`);
+      assert.strictEqual(await cdp.evaluate(`(${texto("#cam-errors")}.match(/Cor inválida/g) || []).length`), 1, "erro repetido");
+      await cdp.evaluate(`F.validarMotivo = null`);
       await waitFor(cdp, `!${q("#cam-validate")}.disabled`);
       assert.strictEqual(await cdp.evaluate(`${q("#cam-publish")}.disabled`), true, "Publicar liberado após recusa do ML");
       assert.match(await cdp.evaluate(`${q("#cam-publish")}.title`), /recusou/);
