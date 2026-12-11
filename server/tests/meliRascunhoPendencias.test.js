@@ -21,6 +21,7 @@ function completo(over) {
       condition: "new",
       price: 299.9,
       custo: 150,
+      imposto_pct: 10,
       available_quantity: 10,
       listing_type_id: "gold_pro",
       pictures: [{ source: "https://a/1.jpg" }, { source: "https://a/2.jpg" }, { source: "https://a/3.jpg" }],
@@ -103,7 +104,8 @@ function completo(over) {
   console.log("ok — fotos: aviso e bloqueio");
 }
 
-// 6) Modelo User Products: nome do produto basta (sem title) e variações bloqueiam.
+// 6) Modelo User Products: nome do produto basta (sem title) e variações são
+//    aceitas (cada uma vira um anúncio da família). Variação sem o que muda bloqueia.
 {
   const r = calcularPendencias(
     completo({ title: "", family_name: "Fone JBL Tune 520BT", variations: [{ attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] }] }),
@@ -111,9 +113,32 @@ function completo(over) {
   );
   const ids = r.itens.map((i) => i.id);
   assert.ok(!ids.includes("titulo"));
-  assert.ok(ids.includes("variacoes_up"));
-  assert.strictEqual(r.itens.find((i) => i.id === "variacoes_up").bloqueia, true);
+  assert.strictEqual(r.bloqueantes, 0, "variação bem preenchida não bloqueia");
+  const vazia = calcularPendencias(
+    completo({ family_name: "Fone", variations: [{ attribute_combinations: [] }] }),
+    { atributosCategoria: ATRIBUTOS, modeloUserProducts: true }
+  );
+  assert.ok(vazia.itens.find((i) => i.id === "variacao:0").bloqueia);
   console.log("ok — modelo User Products");
+}
+
+// 6b) Cor obrigatória na ficha preenchida pelas variações; estoque só nelas.
+{
+  const attrs = ATRIBUTOS.map((a) => (a.id === "COLOR" ? { ...a, required: true, tags: { required: true } } : a));
+  const r = calcularPendencias(
+    completo({
+      available_quantity: null,
+      variations: [
+        { attribute_combinations: [{ id: "COLOR", value_name: "Preto" }], available_quantity: 3 },
+        { attribute_combinations: [{ id: "COLOR", value_name: "Azul" }], available_quantity: 2 },
+      ],
+    }),
+    { atributosCategoria: attrs, modeloUserProducts: true }
+  );
+  assert.strictEqual(r.bloqueantes, 0);
+  const semImposto = calcularPendencias(completo({ imposto_pct: "" }), { atributosCategoria: ATRIBUTOS });
+  assert.ok(semImposto.itens.some((i) => i.id === "imposto" && !i.bloqueia));
+  console.log("ok — variações cobrem cor e estoque; imposto recomendado");
 }
 
 // 7) Medidas da embalagem: a categoria real as traz "hidden" e sem required,

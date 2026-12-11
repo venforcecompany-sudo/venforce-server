@@ -32,7 +32,11 @@
 //   DELETE /anuncios-meli/criacao/rascunhos/:id        (arquiva)
 //   GET    /anuncios-meli/criacao/rascunhos/:id/pendencias (o que falta e quem resolve)
 //   POST   /anuncios-meli/criacao/rascunhos/:id/validar    (POST /items/validate, sem publicar)
-//   POST   /anuncios-meli/criacao/rascunhos/:id/publicar   (escrita real no ML)
+//   POST   /anuncios-meli/criacao/rascunhos/:id/publicar   (escrita real no ML; variações = família)
+//   POST   /anuncios-meli/criacao/rascunhos/:id/promocao   (tenta de novo a promoção pós-publicação)
+//   POST   /anuncios-meli/criacao/margem                   (margem cotada no ML, só leitura)
+//   GET    /anuncios-meli/criacao/custos-padrao            (imposto/taxa padrão da Base)
+//   GET    /anuncios-meli/criacao/promocoes                (promoções DEAL/SELLER_CAMPAIGN da conta)
 //   POST   /anuncios-meli/:itemId/otimizar        (Otimizador IA — admin-only)
 //   POST   /anuncios-meli/:itemId/seo/titulos     (Title Engine SEO — admin-only, sem escrita)
 //   POST   /anuncios-meli/:itemId/seo/termos-complementares (Termos Complementares SEO — admin-only, sem IA, sem escrita)
@@ -261,6 +265,12 @@ router.delete("/criacao/rascunhos/:id", rascunhosCtrl.arquivar);
 router.get("/criacao/rascunhos/:id/pendencias", rascunhosCtrl.pendencias);
 router.post("/criacao/rascunhos/:id/validar", rascunhosCtrl.validar);
 router.post("/criacao/rascunhos/:id/publicar", rascunhosCtrl.publicar);
+router.post("/criacao/rascunhos/:id/promocao", rascunhosCtrl.tentarPromocao);
+// Tela de upagem: margem cotada no ML (só leitura), imposto/taxa padrão da
+// Base e promoções em que o vendedor define o preço.
+router.post("/criacao/margem", rascunhosCtrl.margem);
+router.get("/criacao/custos-padrao", rascunhosCtrl.custosPadrao);
+router.get("/criacao/promocoes", rascunhosCtrl.promocoes);
 router.post(
   "/criacao/:itemId/precos-atacado",
   ctrl.retryPrecosAtacado

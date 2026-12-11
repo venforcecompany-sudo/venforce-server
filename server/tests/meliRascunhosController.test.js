@@ -4,6 +4,8 @@ const assert = require("assert");
 const Module = require("module");
 
 const eventos = [];
+let reservaDados = { title: "Fone" };
+let reservaItens = null;
 let criarItemImpl = async () => ({ ok: true, item_id: "MLB1", permalink: "https://p", publicacaoId: 9, status: "active" });
 
 let statusContaImpl = () => ({ ok: true, mlUserId: "99", modeloUserProducts: false });
@@ -18,6 +20,17 @@ const stubs = {
     obterAtributosCategoria: async () => ({ ok: true, atributos: [] }),
     validarNoMercadoLivre: async () => ({ ok: true, valido: true, erros: [] }),
     createMercadoLivreItem: (...a) => criarItemImpl(...a),
+    publicarAnuncio: (...a) => criarItemImpl(...a),
+  },
+  "meliCriacaoExtrasService": {
+    salvarCustoNaBase: async (a) => { eventos.push(["custo", a.itens.map((i) => i.item_id).join(","), a.aliquota]); return { ok: true, salvo: true }; },
+    aplicarPromocaoNosItens: async (a) => {
+      eventos.push(["promo", a.promocao.id, a.itens.map((i) => i.item_id).join(",")]);
+      return a.itens.map((i) => ({ item_id: i.item_id, status: i.item_id === "MLB2" ? "aguardando" : "ok" }));
+    },
+    custosPadrao: async () => ({ ok: true, base: { slug: "b1", nome: "Base 1" }, aliquota: 0.085, taxaFixa: 2 }),
+    cotarMargem: async (a) => ({ ok: true, faltando: [], resultados: [{ preco: a.precos[0], aliquota: a.aliquota }] }),
+    promocoesDaConta: async () => ({ ok: true, promocoes: [{ id: "P1", tipo: "SELLER_CAMPAIGN" }] }),
   },
   "meliRascunhosService": {
     lerRascunho: async ({ id, clienteId }) => {
@@ -26,8 +39,9 @@ const stubs = {
     },
     reservarParaPublicar: async ({ id, clienteId }) => {
       eventos.push(["reservar", id, clienteId]);
-      return { id: Number(id), cliente_conta_id: null, dados_json: { title: "Fone" } };
+      return { id: Number(id), cliente_conta_id: null, dados_json: reservaDados, itens_json: reservaItens };
     },
+    registrarPosPublicacao: async (a) => { eventos.push(["pos"]); return { id: a.id, status: "publicado", pos: a.pos }; },
     concluirPublicacao: async (a) => { eventos.push(["concluir", a.itemId]); return { id: a.id, status: "publicado" }; },
     registrarFalhaPublicacao: async (a) => { eventos.push(["falha", a.erro.codigo]); return { id: a.id }; },
   },
@@ -80,8 +94,61 @@ function resFake() {
     await ctrl.publicar({ params: { id: "7" }, query: {}, body: { clienteSlug: "loja-a" }, user: { id: 3 } }, res);
     assert.strictEqual(res.statusCode, 201);
     assert.strictEqual(res.corpo.item_id, "MLB1");
-    assert.deepStrictEqual(eventos.map((e) => e[0]), ["reservar", "concluir"]);
+    assert.deepStrictEqual(eventos.map((e) => e[0]), ["reservar", "concluir", "custo", "pos"]);
     console.log("ok — publicar rascunho");
+  }
+
+  // 3b) Família com promoção: custo na Base para cada MLB, promoção em todos,
+  //     imposto em % vira fração; já publicados seguem para a retomada.
+  {
+    eventos.length = 0;
+    reservaDados = { family_name: "Camiseta", price: 100, custo: 30, imposto_pct: 10, promocao: { id: "P1", tipo: "DEAL", preco: 90 } };
+    reservaItens = [{ chave: "v1", item_id: "MLB1" }];
+    let recebido = null;
+    criarItemImpl = async (a) => {
+      recebido = a;
+      return { ok: true, item_id: "MLB1", permalink: "https://p", mlUserId: "99",
+        itens: [{ chave: "v1", item_id: "MLB1", preco: 100 }, { chave: "v2", item_id: "MLB2", preco: 110 }] };
+    };
+    const res = resFake();
+    await ctrl.publicar({ params: { id: "7" }, query: {}, body: { clienteSlug: "loja-a" } }, res);
+    assert.strictEqual(res.statusCode, 201);
+    assert.deepStrictEqual(recebido.jaPublicados, [{ chave: "v1", item_id: "MLB1" }]);
+    assert.deepStrictEqual(eventos.find((e) => e[0] === "custo"), ["custo", "MLB1,MLB2", 0.1]);
+    assert.deepStrictEqual(eventos.find((e) => e[0] === "promo"), ["promo", "P1", "MLB1,MLB2"]);
+    assert.strictEqual(res.corpo.pos.promocao.itens.find((i) => i.item_id === "MLB2").status, "aguardando");
+    assert.strictEqual(res.corpo.itens.length, 2);
+
+    // Falha no meio da família: os criados vão para o rascunho.
+    eventos.length = 0;
+    let falhaRecebida = null;
+    stubs.meliRascunhosService.registrarFalhaPublicacao = async (a) => { falhaRecebida = a; return { id: a.id, itens: a.itens }; };
+    criarItemImpl = async () => ({ ok: false, codigo: "ML_API_ERROR", motivo: "Variação 2: x", http: 400, parcial: true, itens: [{ chave: "v1", item_id: "MLB1" }] });
+    const r2 = resFake();
+    await ctrl.publicar({ params: { id: "7" }, query: {}, body: { clienteSlug: "loja-a" } }, r2);
+    assert.strictEqual(r2.statusCode, 400);
+    assert.deepStrictEqual(falhaRecebida.itens, [{ chave: "v1", item_id: "MLB1" }]);
+    assert.strictEqual(r2.corpo.publicados, 1);
+    stubs.meliRascunhosService.registrarFalhaPublicacao = async (a) => { eventos.push(["falha", a.erro.codigo]); return { id: a.id }; };
+    reservaDados = { title: "Fone" };
+    reservaItens = null;
+    criarItemImpl = async () => ({ ok: true, item_id: "MLB1", permalink: "https://p", publicacaoId: 9, status: "active" });
+    console.log("ok — família: custo, promoção e retomada");
+  }
+
+  // 3c) Rotas da tela: custos padrão em %, margem com imposto em fração.
+  {
+    let res = resFake();
+    await ctrl.custosPadrao({ query: { clienteSlug: "loja-a" } }, res);
+    assert.strictEqual(res.corpo.imposto_pct, 8.5);
+    assert.strictEqual(res.corpo.taxa_fixa, 2);
+    res = resFake();
+    await ctrl.margem({ query: {}, body: { clienteSlug: "loja-a", imposto_pct: 12, precos: [50] } }, res);
+    assert.strictEqual(res.corpo.resultados[0].aliquota, 0.12);
+    res = resFake();
+    await ctrl.promocoes({ query: { clienteSlug: "loja-a" } }, res);
+    assert.strictEqual(res.corpo.promocoes[0].id, "P1");
+    console.log("ok — custos padrão, margem e promoções");
   }
 
   // 4) ML recusa: o rascunho volta a ser editável com o erro guardado.

@@ -62,6 +62,10 @@ async function ensureSchema() {
       publicado_em      TIMESTAMPTZ
     );
   `);
+  // Variações no modelo novo: um anúncio por variação (itens_json) e o que
+  // veio depois de publicar — promoção e custo na Base (pos_json).
+  await db.query(`ALTER TABLE meli_anuncio_rascunhos ADD COLUMN IF NOT EXISTS itens_json JSONB;`);
+  await db.query(`ALTER TABLE meli_anuncio_rascunhos ADD COLUMN IF NOT EXISTS pos_json JSONB;`);
   await db.query(
     `CREATE INDEX IF NOT EXISTS idx_meli_rascunhos_cliente
        ON meli_anuncio_rascunhos (cliente_id, status, updated_at DESC);`
@@ -112,6 +116,8 @@ function paraApi(row, { comDados = true } = {}) {
     versao: row.versao,
     itemId: row.item_id,
     permalink: row.permalink,
+    itens: Array.isArray(row.itens_json) ? row.itens_json : [],
+    pos: row.pos_json || null,
     capa: capaDe(dados),
     temErro: !!row.ultimo_erro_json,
     ultimoErro: row.ultimo_erro_json || null,
@@ -243,26 +249,44 @@ async function reservarParaPublicar({ id, clienteId }) {
   return rows[0];
 }
 
-async function concluirPublicacao({ id, clienteId, itemId, permalink, publicacaoId = null, userId = null }) {
+async function concluirPublicacao({ id, clienteId, itemId, permalink, publicacaoId = null, userId = null, itens = null }) {
+  await ensureSchema();
   const { rows } = await db.query(
     `UPDATE meli_anuncio_rascunhos
         SET status = 'publicado', item_id = $1, permalink = $2, publicacao_id = $3,
-            ultimo_erro_json = NULL, publicado_em = NOW(), updated_by = $4, updated_at = NOW()
+            ultimo_erro_json = NULL, publicado_em = NOW(), updated_by = $4, updated_at = NOW(),
+            itens_json = COALESCE($7::jsonb, itens_json)
       WHERE id = $5 AND cliente_id = $6
       RETURNING *`,
-    [itemId, permalink, publicacaoId, userId, id, clienteId]
+    [itemId, permalink, publicacaoId, userId, id, clienteId, itens ? JSON.stringify(itens) : null]
   );
   return paraApi(rows[0]);
 }
 
-// Publicação falhou: volta a ser rascunho editável, guardando o erro.
-async function registrarFalhaPublicacao({ id, clienteId, erro, userId = null }) {
+// Publicação falhou: volta a ser rascunho editável, guardando o erro. `itens`
+// = anúncios da família que JÁ foram criados (não são recriados depois).
+async function registrarFalhaPublicacao({ id, clienteId, erro, userId = null, itens = null }) {
+  await ensureSchema();
   const { rows } = await db.query(
     `UPDATE meli_anuncio_rascunhos
-        SET status = 'rascunho', ultimo_erro_json = $1::jsonb, updated_by = $2, updated_at = NOW()
+        SET status = 'rascunho', ultimo_erro_json = $1::jsonb, updated_by = $2, updated_at = NOW(),
+            itens_json = COALESCE($5::jsonb, itens_json)
       WHERE id = $3 AND cliente_id = $4
       RETURNING *`,
-    [JSON.stringify(erro || {}), userId, id, clienteId]
+    [JSON.stringify(erro || {}), userId, id, clienteId, itens && itens.length ? JSON.stringify(itens) : null]
+  );
+  return paraApi(rows[0]);
+}
+
+// Resultado do que roda depois de publicar (promoção, custo na Base).
+async function registrarPosPublicacao({ id, clienteId, pos }) {
+  await ensureSchema();
+  const { rows } = await db.query(
+    `UPDATE meli_anuncio_rascunhos
+        SET pos_json = $1::jsonb, updated_at = NOW()
+      WHERE id = $2 AND cliente_id = $3
+      RETURNING *`,
+    [JSON.stringify(pos || {}), id, clienteId]
   );
   return paraApi(rows[0]);
 }
@@ -401,6 +425,7 @@ module.exports = {
   reservarParaPublicar,
   concluirPublicacao,
   registrarFalhaPublicacao,
+  registrarPosPublicacao,
   lerItemParaClonar,
   itemParaDados,
   normalizarItemId,

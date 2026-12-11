@@ -47,6 +47,13 @@
     saleTermsCarregados: false,
     imagesForm: null,
     variations: [],
+    atributosCategoria: [], // atributos da categoria (os de variação vêm daqui)
+    varEixos: [], // ids dos atributos que mudam entre as variações
+    margem: null, // última resposta de /criacao/margem
+    margemSeq: 0,
+    margemTimer: null,
+    promocoes: null, // promoções da conta (carregadas ao ligar a promoção)
+    custosPadrao: null,
     wholesaleRanges: [],
     wholesaleRetry: null,
     pendencias: null,
@@ -476,6 +483,8 @@
     CAM.sujo = false;
     CAM.salvoEm = rascunho.atualizadoEm || null;
     CAM.pendencias = null;
+    CAM.margem = null;
+    CAM.promocoes = null;
     el("cam-conflict").hidden = true;
     el("cam-success").hidden = true;
     el("cam-validacao").hidden = true;
@@ -509,8 +518,19 @@
       });
     }
     if (rascunho.status === "publicado") {
-      mostrarSucesso({ item_id: rascunho.itemId, permalink: rascunho.permalink, status: "publicado" });
+      mostrarSucesso({ item_id: rascunho.itemId, permalink: rascunho.permalink, status: "publicado", itens: rascunho.itens, pos: rascunho.pos });
     }
+    // Imposto e outros custos: o padrão da Base do cliente, se o rascunho não tem.
+    if (!somenteLeitura()) {
+      CAM.carregandoForm = true;
+      try {
+        await aplicarCustosPadrao();
+      } finally {
+        CAM.carregandoForm = false;
+      }
+    }
+    if (el("cam-promo-enabled").checked) carregarPromocoes();
+    calcularMargem();
     carregarPendencias();
     // Padrões que a tela aplica (tipo de anúncio, condição, obrigatórios da
     // categoria) entram no rascunho já, para as pendências baterem com a tela.
@@ -548,12 +568,11 @@
     var up = modeloUP();
     el("cam-title-label").textContent = up ? "Nome do produto" : "Título";
     el("cam-title-hint").textContent = up
-      ? "Nome genérico do produto (ex.: Fone JBL Tune 520BT). O Mercado Livre monta o título a partir dele."
+      ? "Nome genérico do produto (ex.: Fone JBL Tune 520BT). É ele que agrupa as variações; o Mercado Livre monta o título de cada anúncio."
       : "Use um título claro e objetivo.";
     el("cam-var-desc").textContent = up
-      ? "Esta conta usa o modelo novo do Mercado Livre: cada variação (cor, tamanho) vira um anúncio próprio, com o mesmo nome do produto."
-      : "Opcional: cor, tamanho, modelo. Preço e estoque podem ser por variação.";
-    el("cam-var-add").hidden = up;
+      ? "Opcional. Conta no modelo novo do Mercado Livre: cada variação vira um anúncio próprio (MLB), e todas ficam agrupadas na mesma família pelo nome do produto."
+      : "Opcional: cor, tamanho, modelo. Preço, estoque e fotos podem ser por variação.";
     renderLojas();
 
     var elegivel = !!(CAM.conta && CAM.conta.precoAtacadoElegivel === true);
@@ -661,6 +680,15 @@
       el("cam-price").value = d.price != null ? d.price : "";
       el("cam-qty").value = d.available_quantity != null ? d.available_quantity : "";
       el("cam-custo").value = d.custo != null ? d.custo : "";
+      el("cam-imposto").value = d.imposto_pct != null ? d.imposto_pct : "";
+      el("cam-taxa-fixa").value = d.taxa_fixa != null ? d.taxa_fixa : "";
+      var frete = d.frete || (d.shipping && d.shipping.free_shipping === true ? "gratis" : "comprador");
+      el(frete === "gratis" ? "cam-frete-gratis" : "cam-frete-comprador").checked = true;
+      var promo = d.promocao && d.promocao.id ? d.promocao : null;
+      el("cam-promo-enabled").checked = !!promo;
+      el("cam-promo-config").hidden = !promo;
+      el("cam-promo-preco").value = promo && promo.preco != null ? promo.preco : "";
+      renderPromocoes(promo);
       el("cam-description").value = d.description || "";
       el("cam-category-q").value = "";
       el("cam-category-results").hidden = true;
@@ -669,12 +697,20 @@
 
       CAM.variations = (Array.isArray(d.variations) ? d.variations : []).map(function (v) {
         return {
+          id: texto(v.id) || novoIdVariacao(),
           attribute_combinations: v.attribute_combinations || [],
           price: v.price != null ? v.price : null,
           available_quantity: v.available_quantity != null ? v.available_quantity : null,
+          seller_custom_field: v.seller_custom_field || "",
+          gtin: v.gtin || "",
+          pictures: Array.isArray(v.pictures) ? v.pictures : [],
           picture_ids: v.picture_ids,
         };
       });
+      CAM.varEixos = eixosDasVariacoes(CAM.variations);
+      CAM.atributosCategoria = [];
+      CAM.attrsCarregados = false;
+      CAM.categoryId = d.category_id || null;
       renderVariations();
 
       var atacado = d.precoAtacado && d.precoAtacado.habilitado ? d.precoAtacado : null;
@@ -708,14 +744,14 @@
       var resp = await api("/anuncios-meli/criacao/listing-types?" + qsCliente() + qsClienteConta());
       if (resp.ok && resp.data && resp.data.ok) tipos = resp.data.listingTypes || [];
     }
+    // Só Clássico e Premium (os outros tipos do ML não servem à operação).
+    tipos = tipos.filter(function (t) { return t && (t.id === "gold_special" || t.id === "gold_pro"); });
     if (!tipos.length) {
       tipos = [{ id: "gold_special", name: "Clássico" }, { id: "gold_pro", name: "Premium" }];
     }
     CAM.listingTypes = tipos;
     var escolhido = atual || "gold_special";
-    if (!tipos.some(function (t) { return t.id === escolhido; })) {
-      tipos = tipos.concat([{ id: escolhido, name: escolhido }]);
-    }
+    if (!tipos.some(function (t) { return t.id === escolhido; })) escolhido = tipos[0].id;
     var desc = { gold_special: "Tarifa menor, sem parcelamento sem juros.", gold_pro: "Parcelamento sem juros; tarifa maior e mais exposição." };
     box.innerHTML = tipos.map(function (t) {
       var id = "cam-lt-" + escapeHtml(t.id);
@@ -803,6 +839,9 @@
       valoresIniciais: valoresIniciaisAtributos(valores),
     });
     CAM.attrsCarregados = true;
+    CAM.atributosCategoria = resp.data.atributos || [];
+    if (!CAM.varEixos.length && CAM.variations.length) CAM.varEixos = eixosPadrao();
+    renderVariations();
     if (somenteLeitura()) aplicarSomenteLeitura();
   }
 
@@ -894,58 +933,202 @@
   }
 
   // ─── Variações ─────────────────────────────────────────────────────────────
+  // Cada variação: { id, attribute_combinations[{id,name,value_id,value_name}],
+  // price, available_quantity, seller_custom_field, gtin, pictures[{source}] }.
+  // Vazio em preço/estoque/fotos = usa o do anúncio principal. No modelo novo
+  // do ML cada variação vira um anúncio da família (mesmo nome do produto).
+  var EIXOS_PREFERIDOS = ["COLOR", "SIZE"];
+
+  function novoIdVariacao() {
+    return "v" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+
   function descreverCombinacao(combos) {
-    return (combos || []).map(function (c) { return (c.name || c.id) + ": " + (c.value_name || c.value_id || "?"); }).join(" · ");
+    return (combos || []).filter(function (c) { return c && (texto(c.value_name) || texto(c.value_id)); })
+      .map(function (c) { return texto(c.value_name) || texto(c.value_id); }).join(" · ");
+  }
+
+  function atributosDeVariacao() {
+    return (CAM.atributosCategoria || []).filter(function (a) { return a && a.variationAttribute; });
+  }
+
+  function atributoPorId(id) {
+    return (CAM.atributosCategoria || []).find(function (a) { return a && a.id === id; }) || null;
+  }
+
+  function eixosDasVariacoes(lista) {
+    var ids = [];
+    (lista || []).forEach(function (v) {
+      (v.attribute_combinations || []).forEach(function (c) {
+        if (c && c.id && ids.indexOf(c.id) < 0) ids.push(c.id);
+      });
+    });
+    return ids;
+  }
+
+  function eixosPadrao() {
+    var disp = atributosDeVariacao().map(function (a) { return a.id; });
+    var pref = EIXOS_PREFERIDOS.filter(function (id) { return disp.indexOf(id) >= 0; });
+    return pref.length ? pref.slice(0, 1) : disp.slice(0, 1);
+  }
+
+  function normNome(v) {
+    return texto(v).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  }
+
+  function comboDeTexto(attrId, valor) {
+    var nome = texto(valor);
+    if (!nome) return null;
+    var attr = atributoPorId(attrId);
+    var achado = attr && (attr.values || []).find(function (v) { return normNome(v.name) === normNome(nome); });
+    var out = { id: attrId, name: attr ? attr.name : attrId, value_name: achado ? achado.name : nome };
+    if (achado && achado.id != null) out.value_id = String(achado.id);
+    return out;
+  }
+
+  function valorDoEixo(v, attrId) {
+    var c = (v.attribute_combinations || []).find(function (x) { return x && x.id === attrId; });
+    return c ? texto(c.value_name) || texto(c.value_id) : "";
+  }
+
+  function publicadasDaFamilia() {
+    var r = CAM.rascunho || {};
+    return r.status === "rascunho" && Array.isArray(r.itens) ? r.itens.filter(function (i) { return i && i.item_id; }) : [];
   }
 
   function renderVariations() {
     var box = el("cam-variations");
-    if (!CAM.variations.length) {
-      box.innerHTML = emptyState(modeloUP() ? "Sem variações. Para outra cor ou tamanho, crie outro rascunho." : "Nenhuma variação. O anúncio sai como produto único.");
+    var addBtn = el("cam-var-add");
+    var disponiveis = atributosDeVariacao();
+    var temCategoria = !!CAM.categoryId;
+    addBtn.hidden = !temCategoria || (CAM.attrsCarregados && !disponiveis.length && !CAM.variations.length);
+    if (!temCategoria) {
+      box.innerHTML = emptyState("Escolha a categoria para ver o que pode variar (cor, tamanho…).");
       return;
     }
-    var aviso = modeloUP()
-      ? '<div class="vf-alert is-warning cam-var-aviso">Esta conta não aceita variações num anúncio. Remova-as e publique cada uma como um anúncio separado.</div>'
-      : "";
-    box.innerHTML = aviso + CAM.variations.map(function (v, idx) {
+    if (CAM.attrsCarregados && !disponiveis.length && !CAM.variations.length) {
+      box.innerHTML = emptyState("Esta categoria não tem atributos de variação no Mercado Livre. O anúncio sai como produto único.");
+      return;
+    }
+    if (!CAM.variations.length) {
+      box.innerHTML = emptyState(modeloUP()
+        ? "Nenhuma variação. Adicione uma para cada cor, tamanho etc.: cada uma vira um anúncio da mesma família."
+        : "Nenhuma variação. O anúncio sai como produto único.");
+      return;
+    }
+
+    var html = "";
+    var publicadas = publicadasDaFamilia();
+    if (publicadas.length) {
+      html += '<div class="vf-alert is-info cam-var-aviso">' + publicadas.length + " de " + CAM.variations.length +
+        " variações já estão no Mercado Livre (" + publicadas.map(function (i) { return escapeHtml(i.item_id); }).join(", ") +
+        "). Ao publicar de novo, só as que faltam são enviadas.</div>";
+    }
+    // O que muda entre as variações (os atributos de variação da categoria).
+    var eixosHtml = disponiveis.map(function (a) {
+      var marcado = CAM.varEixos.indexOf(a.id) >= 0;
+      return '<label class="cam-var-eixo"><input type="checkbox" class="cam-var-eixo-input" value="' + escapeHtml(a.id) + '"' +
+        (marcado ? " checked" : "") + "> " + escapeHtml(a.name || a.id) + "</label>";
+    }).join("");
+    // Eixos de um rascunho antigo que a categoria (ou o ML agora) não listou.
+    CAM.varEixos.forEach(function (id) {
+      if (disponiveis.some(function (a) { return a.id === id; })) return;
+      eixosHtml += '<label class="cam-var-eixo"><input type="checkbox" class="cam-var-eixo-input" value="' + escapeHtml(id) + '" checked> ' + escapeHtml(id) + "</label>";
+    });
+    if (eixosHtml) {
+      html += '<fieldset class="cam-var-eixos"><legend class="vf-field__label">O que muda entre as variações</legend><div class="cam-var-eixos-lista">' + eixosHtml + "</div></fieldset>";
+    }
+    // Sugestões de valor (o ML aceita texto livre na maioria).
+    CAM.varEixos.forEach(function (id) {
+      var attr = atributoPorId(id);
+      if (!attr || !(attr.values || []).length) return;
+      html += '<datalist id="cam-var-dl-' + escapeHtml(id) + '">' +
+        attr.values.map(function (v) { return '<option value="' + escapeHtml(v.name) + '"></option>'; }).join("") + "</datalist>";
+    });
+    var temGtin = !!atributoPorId("GTIN");
+    var precoBase = el("cam-price").value;
+    var qtdBase = el("cam-qty").value;
+    var publicadasPorChave = {};
+    publicadas.forEach(function (i) { publicadasPorChave[i.chave] = i; });
+
+    html += CAM.variations.map(function (v, idx) {
       var resumo = descreverCombinacao(v.attribute_combinations);
+      var pub = publicadasPorChave[v.id];
+      var campos = CAM.varEixos.map(function (id) {
+        var attr = atributoPorId(id);
+        var fid = "cam-var-" + idx + "-" + id;
+        var lista = attr && (attr.values || []).length ? ' list="cam-var-dl-' + escapeHtml(id) + '"' : "";
+        return '<div class="vf-field"><label class="vf-field__label" for="' + escapeHtml(fid) + '">' + escapeHtml(attr ? attr.name : id) + ' <span class="vf-field__required">*</span></label>' +
+          '<input type="text" class="vf-input cam-var-attr" id="' + escapeHtml(fid) + '" data-idx="' + idx + '" data-attr="' + escapeHtml(id) + '"' + lista +
+          ' value="' + escapeHtml(valorDoEixo(v, id)) + '" autocomplete="off"></div>';
+      }).join("");
+      var fotos = (v.pictures || []).map(function (p) { return p && p.source; }).filter(Boolean).join("\n");
       return '<div class="cam-var-card" data-idx="' + idx + '">' +
         '<div class="cam-var-head"><span>Variação ' + (idx + 1) + (resumo ? ' <span class="cam-var-resumo">' + escapeHtml(resumo) + "</span>" : "") +
-        '</span><button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-var-remove" data-idx="' + idx + '">Remover</button></div>' +
-        '<div class="cam-grid-3">' +
-        '<div class="vf-field"><label class="vf-field__label" for="cam-var-combos-' + idx + '">Combinação (JSON)</label>' +
-        '<input type="text" class="vf-input vf-mono cam-var-combos" id="cam-var-combos-' + idx + '" data-idx="' + idx + '" value="' +
-        escapeHtml(JSON.stringify(v.attribute_combinations || [])) + '" placeholder=\'[{"id":"COLOR","value_name":"Preto"}]\'></div>' +
-        '<div class="vf-field"><label class="vf-field__label" for="cam-var-price-' + idx + '">Preço</label>' +
-        '<input type="number" class="vf-input cam-var-price" id="cam-var-price-' + idx + '" data-idx="' + idx + '" min="0.01" step="0.01" value="' + escapeHtml(v.price != null ? v.price : "") + '"></div>' +
+        (pub ? ' <span class="vf-tag is-success">' + escapeHtml(pub.item_id) + "</span>" : "") +
+        '</span><button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-var-remove" data-idx="' + idx + '"' + (pub ? " disabled title=\"Já publicada no Mercado Livre\"" : "") + ">Remover</button></div>" +
+        '<div class="cam-grid-3">' + campos +
+        '<div class="vf-field"><label class="vf-field__label" for="cam-var-price-' + idx + '">Preço</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span>' +
+        '<input type="number" class="vf-input num cam-var-price" id="cam-var-price-' + idx + '" data-idx="' + idx + '" min="0.01" step="0.01" placeholder="' + escapeHtml(precoBase || "Igual ao principal") + '" value="' + escapeHtml(v.price != null ? v.price : "") + '"></div></div>' +
         '<div class="vf-field"><label class="vf-field__label" for="cam-var-qty-' + idx + '">Estoque</label>' +
-        '<input type="number" class="vf-input cam-var-qty" id="cam-var-qty-' + idx + '" data-idx="' + idx + '" min="1" step="1" value="' + escapeHtml(v.available_quantity != null ? v.available_quantity : "") + '"></div>' +
-        "</div></div>";
+        '<input type="number" class="vf-input num cam-var-qty" id="cam-var-qty-' + idx + '" data-idx="' + idx + '" min="0" step="1" placeholder="' + escapeHtml(qtdBase || "Igual ao principal") + '" value="' + escapeHtml(v.available_quantity != null ? v.available_quantity : "") + '"></div>' +
+        '<div class="vf-field"><label class="vf-field__label" for="cam-var-sku-' + idx + '">SKU</label>' +
+        '<input type="text" class="vf-input vf-mono cam-var-sku" id="cam-var-sku-' + idx + '" data-idx="' + idx + '" autocomplete="off" value="' + escapeHtml(v.seller_custom_field || "") + '"></div>' +
+        (temGtin ? '<div class="vf-field"><label class="vf-field__label" for="cam-var-gtin-' + idx + '">Código de barras (EAN)</label>' +
+          '<input type="text" class="vf-input vf-mono cam-var-gtin" id="cam-var-gtin-' + idx + '" data-idx="' + idx + '" inputmode="numeric" autocomplete="off" value="' + escapeHtml(v.gtin || "") + '"></div>' : "") +
+        "</div>" +
+        '<div class="vf-field cam-var-fotos"><label class="vf-field__label" for="cam-var-fotos-' + idx + '">Fotos desta variação</label>' +
+        '<textarea class="vf-textarea cam-var-fotos-input" id="cam-var-fotos-' + idx + '" data-idx="' + idx + '" rows="2" placeholder="Uma URL por linha. Vazio = usa as fotos do anúncio.">' + escapeHtml(fotos) + "</textarea></div>" +
+        "</div>";
     }).join("");
+    box.innerHTML = html;
+    if (somenteLeitura()) aplicarSomenteLeitura();
   }
 
   function syncVariationsFromDom() {
+    var box = el("cam-variations");
+    if (!box.querySelector(".cam-var-card")) return;
     CAM.variations = CAM.variations.map(function (v, idx) {
-      var combosEl = document.querySelector('.cam-var-combos[data-idx="' + idx + '"]');
-      var priceEl = document.querySelector('.cam-var-price[data-idx="' + idx + '"]');
-      var qtyEl = document.querySelector('.cam-var-qty[data-idx="' + idx + '"]');
+      var q = function (cls) { return box.querySelector("." + cls + '[data-idx="' + idx + '"]'); };
+      // Combinações: só dos eixos marcados; sem a ficha carregada, mantém as salvas.
       var combos = v.attribute_combinations || [];
-      if (combosEl) {
-        try {
-          var lido = JSON.parse(combosEl.value || "[]");
-          if (Array.isArray(lido)) combos = lido;
-          combosEl.classList.remove("is-invalid");
-        } catch (e) {
-          combosEl.classList.add("is-invalid");
-        }
+      if (CAM.varEixos.length) {
+        combos = CAM.varEixos.map(function (id) {
+          var input = box.querySelector('.cam-var-attr[data-idx="' + idx + '"][data-attr="' + id.replace(/"/g, "") + '"]');
+          if (!input) return (v.attribute_combinations || []).find(function (c) { return c && c.id === id; }) || null;
+          return comboDeTexto(id, input.value);
+        }).filter(Boolean);
       }
+      var priceEl = q("cam-var-price");
+      var qtyEl = q("cam-var-qty");
+      var skuEl = q("cam-var-sku");
+      var gtinEl = q("cam-var-gtin");
+      var fotosEl = q("cam-var-fotos-input");
       return {
+        id: v.id || novoIdVariacao(),
         attribute_combinations: combos,
         price: priceEl ? numeroOuNull(priceEl.value) : v.price,
         available_quantity: qtyEl ? numeroOuNull(qtyEl.value) : v.available_quantity,
+        seller_custom_field: skuEl ? texto(skuEl.value) : v.seller_custom_field,
+        gtin: gtinEl ? texto(gtinEl.value).replace(/\s+/g, "") : v.gtin,
+        pictures: fotosEl
+          ? fotosEl.value.split(/\s*\n\s*/).map(texto).filter(function (u) { return /^https?:\/\//i.test(u); }).map(function (u) { return { source: u }; })
+          : v.pictures || [],
         picture_ids: v.picture_ids,
       };
     });
+  }
+
+  // Variação pronta para o rascunho (sem campos vazios).
+  function variacaoParaDados(v) {
+    var out = { id: v.id, attribute_combinations: v.attribute_combinations || [] };
+    if (v.price != null) out.price = v.price;
+    if (v.available_quantity != null) out.available_quantity = v.available_quantity;
+    if (texto(v.seller_custom_field)) out.seller_custom_field = texto(v.seller_custom_field);
+    if (texto(v.gtin)) out.gtin = texto(v.gtin);
+    if (v.pictures && v.pictures.length) out.pictures = v.pictures;
+    if (v.picture_ids && v.picture_ids.length) out.picture_ids = v.picture_ids;
+    return out;
   }
 
   // ─── Preço de atacado ──────────────────────────────────────────────────────
@@ -1008,6 +1191,10 @@
     d.price = numeroOuNull(el("cam-price").value);
     d.available_quantity = numeroOuNull(el("cam-qty").value);
     d.custo = numeroOuNull(el("cam-custo").value);
+    d.imposto_pct = numeroOuNull(el("cam-imposto").value);
+    d.taxa_fixa = numeroOuNull(el("cam-taxa-fixa").value);
+    d.frete = freteEscolhido();
+    d.promocao = promocaoEscolhida() || undefined;
     var sku = texto(el("cam-sku").value);
     d.seller_custom_field = sku || undefined;
     if (contaMarca()) {
@@ -1019,15 +1206,258 @@
     if (CAM.attrsForm && CAM.attrsCarregados) d.requiredAttributeIds = CAM.attrsForm.getRequiredIds();
     d.sale_terms = coletarSaleTerms();
     d.description = el("cam-description").value || "";
-    var variacoes = CAM.variations.filter(function (v) {
-      return (v.attribute_combinations && v.attribute_combinations.length) || v.price != null || v.available_quantity != null;
-    });
+    var variacoes = CAM.variations.map(variacaoParaDados);
     d.variations = variacoes.length ? variacoes : undefined;
     d.precoAtacado = el("cam-wholesale-enabled").checked ? { habilitado: true, faixas: collectWholesaleRanges() } : undefined;
     Object.keys(d).forEach(function (k) {
       if (d[k] === undefined || d[k] === null) delete d[k];
     });
     return d;
+  }
+
+  function freteEscolhido() {
+    var r = document.querySelector('input[name="cam-frete"]:checked');
+    return r ? r.value : "comprador";
+  }
+
+  // ═══ Margem (cotada no ML) ═════════════════════════════════════════════════
+
+  function formatPct(v) {
+    return Number(v).toLocaleString("pt-BR", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + "%";
+  }
+
+  function formatValor(v) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return "—";
+    return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(n);
+  }
+
+  function tomMargem(pct) {
+    if (pct == null) return "";
+    if (pct < 0) return "is-danger";
+    if (pct < 10) return "is-warning";
+    return "is-success";
+  }
+
+  // Preços a cotar: o principal, o de cada variação e os da promoção.
+  function precosParaMargem(d) {
+    var base = numeroOuNull(d.price);
+    var lista = [];
+    if (base) lista.push(base);
+    (d.variations || []).forEach(function (v) { if (numeroOuNull(v.price)) lista.push(Number(v.price)); });
+    var promo = d.promocao && numeroOuNull(d.promocao.preco);
+    if (promo) {
+      lista.slice().forEach(function (p) { lista.push(base ? Math.round(p * (promo / base) * 100) / 100 : promo); });
+    }
+    return lista.filter(function (p, i) { return lista.indexOf(p) === i; });
+  }
+
+  function agendarMargem() {
+    clearTimeout(CAM.margemTimer);
+    CAM.margemTimer = setTimeout(calcularMargem, 700);
+  }
+
+  async function calcularMargem() {
+    if (!CAM.rascunho) return;
+    var d = coletarDados();
+    var precos = precosParaMargem(d);
+    var seq = ++CAM.margemSeq;
+    if (!CAM.conta || !CAM.conta.tokenValido) {
+      CAM.margem = { faltando: ["conta"], resultados: [] };
+      renderMargem();
+      return;
+    }
+    if (!precos.length || !d.category_id || !d.listing_type_id) {
+      CAM.margem = { faltando: [!precos.length ? "preco" : !d.category_id ? "categoria" : "tipo_anuncio"], resultados: [] };
+      renderMargem();
+      return;
+    }
+    el("cam-margem").setAttribute("aria-busy", "true");
+    var resp = await api("/anuncios-meli/criacao/margem", {
+      method: "POST",
+      body: {
+        clienteSlug: CAM.clienteSlug,
+        clienteContaId: CAM.contaMlId || undefined,
+        category_id: d.category_id,
+        listing_type_id: d.listing_type_id,
+        frete: d.frete,
+        condition: d.condition,
+        attributes: d.attributes || [],
+        custo: d.custo,
+        imposto_pct: d.imposto_pct,
+        taxa_fixa: d.taxa_fixa,
+        precos: precos,
+      },
+    });
+    if (seq !== CAM.margemSeq) return;
+    el("cam-margem").removeAttribute("aria-busy");
+    CAM.margem = resp.ok && resp.data && resp.data.ok
+      ? resp.data
+      : { erro: (resp.data && resp.data.motivo) || "Não foi possível calcular a margem agora.", resultados: [], faltando: [] };
+    renderMargem();
+  }
+
+  var FALTA_TEXTO = {
+    conta: "Conecte a conta do Mercado Livre para calcular a margem.",
+    preco: "Informe o preço de venda para calcular a margem.",
+    categoria: "Escolha a categoria para calcular a comissão.",
+    tipo_anuncio: "Escolha Clássico ou Premium.",
+    custo: "Informe o custo do produto para ver o lucro.",
+    imposto: "Informe o imposto (%) para ver o lucro.",
+    medidas_embalagem: "Preencha as medidas da embalagem (na Ficha técnica) para cotar o frete.",
+  };
+
+  function resultadoDoPreco(preco) {
+    var lista = (CAM.margem && CAM.margem.resultados) || [];
+    var n = Math.round(Number(preco) * 100) / 100;
+    return lista.find(function (r) { return Math.abs(r.preco - n) < 0.005; }) || null;
+  }
+
+  function htmlComposicao(r, titulo) {
+    var linhas = [
+      ["Preço de venda", formatValor(r.preco)],
+      ["Comissão do ML" + (r.comissaoPct != null ? " (" + formatPct(r.comissaoPct) + (r.comissaoFixa ? " + " + formatValor(r.comissaoFixa) : "") + ")" : ""), r.comissao != null ? "− " + formatValor(r.comissao) : "—"],
+      [r.freteGratis ? "Frete grátis (pago pelo vendedor)" : "Frete (pago pelo comprador)", r.frete != null ? (r.frete ? "− " + formatValor(r.frete) : formatValor(0)) : "—"],
+      ["Imposto", r.imposto != null ? "− " + formatValor(r.imposto) : "—"],
+      ["Custo do produto", r.custo != null ? "− " + formatValor(r.custo) : "—"],
+    ];
+    if (r.taxaFixa) linhas.push(["Outros custos", "− " + formatValor(r.taxaFixa)]);
+    var tom = tomMargem(r.margemPct);
+    return '<div class="cam-margem-card">' +
+      (titulo ? '<p class="cam-margem-titulo">' + escapeHtml(titulo) + "</p>" : "") +
+      '<dl class="cam-margem-linhas">' + linhas.map(function (l) {
+        return "<div><dt>" + escapeHtml(l[0]) + "</dt><dd>" + escapeHtml(l[1]) + "</dd></div>";
+      }).join("") + "</dl>" +
+      '<div class="cam-margem-total ' + tom + '"><span>Lucro por venda <strong>' + escapeHtml(r.lucro != null ? formatValor(r.lucro) : "—") + "</strong></span>" +
+      '<span class="cam-margem-pct">' + escapeHtml(r.margemPct != null ? formatPct(r.margemPct) : "—") + "</span></div>" +
+      (r.freteObrigatorio && freteEscolhido() === "comprador" ? '<p class="vf-field__hint">Acima de R$ 79 o Mercado Livre obriga o frete grátis: ele entra na conta.</p>' : "") +
+      "</div>";
+  }
+
+  function htmlFaltando(faltando) {
+    var msgs = (faltando || []).map(function (f) { return FALTA_TEXTO[f]; }).filter(Boolean);
+    return msgs.length ? '<ul class="cam-margem-falta">' + msgs.map(function (m) { return "<li>" + escapeHtml(m) + "</li>"; }).join("") + "</ul>" : "";
+  }
+
+  function renderMargem() {
+    var m = CAM.margem;
+    var box = el("cam-margem");
+    var pv = el("cam-pv-margem");
+    if (!m) {
+      box.innerHTML = "";
+      pv.textContent = "";
+      return;
+    }
+    if (m.erro) {
+      box.innerHTML = '<p class="vf-field__hint">' + escapeHtml(m.erro) + "</p>";
+      pv.textContent = "";
+      renderPromoMargem();
+      return;
+    }
+    var d = coletarDados();
+    var base = numeroOuNull(d.price);
+    var r = base ? resultadoDoPreco(base) : null;
+    var html = "";
+    if (r) html += htmlComposicao(r, "Margem no preço de venda");
+    // Variações com outro preço: uma linha por preço.
+    var outros = [];
+    (d.variations || []).forEach(function (v, i) {
+      var p = numeroOuNull(v.price);
+      if (!p || p === base) return;
+      var rv = resultadoDoPreco(p);
+      outros.push('<li><span>Variação ' + (i + 1) + (descreverCombinacao(v.attribute_combinations) ? " · " + escapeHtml(descreverCombinacao(v.attribute_combinations)) : "") +
+        " · " + escapeHtml(formatValor(p)) + '</span><span class="' + tomMargem(rv && rv.margemPct) + '">' +
+        escapeHtml(rv && rv.margemPct != null ? formatPct(rv.margemPct) + " · " + formatValor(rv.lucro) : "—") + "</span></li>");
+    });
+    if (outros.length) html += '<ul class="cam-margem-variacoes">' + outros.join("") + "</ul>";
+    html += htmlFaltando(m.faltando);
+    box.innerHTML = html;
+    pv.className = "cam-pv-margem " + tomMargem(r && r.margemPct);
+    pv.textContent = r && r.margemPct != null ? "Margem " + formatPct(r.margemPct) + " · lucro " + formatValor(r.lucro) : "";
+    renderPromoMargem();
+  }
+
+  // ═══ Promoção depois de publicar ═══════════════════════════════════════════
+
+  function promocaoEscolhida() {
+    if (!el("cam-promo-enabled").checked) return null;
+    var id = el("cam-promo-id").value;
+    if (!id) {
+      // Lista ainda não carregou: mantém a escolha salva.
+      var salvo = CAM.dados && CAM.dados.promocao;
+      return salvo && salvo.id ? Object.assign({}, salvo, { preco: numeroOuNull(el("cam-promo-preco").value) }) : null;
+    }
+    var p = (CAM.promocoes || []).find(function (x) { return x.id === id; }) || (CAM.dados.promocao && CAM.dados.promocao.id === id ? CAM.dados.promocao : { id: id });
+    return { id: p.id, tipo: p.tipo || null, nome: p.nome || null, preco: numeroOuNull(el("cam-promo-preco").value) };
+  }
+
+  function rotuloPromocao(p) {
+    var tipo = p.tipo === "DEAL" ? "Oferta" : p.tipo === "SELLER_CAMPAIGN" ? "Campanha do vendedor" : p.tipo || "";
+    var status = p.status === "pending" ? "agendada" : p.status === "started" ? "ativa" : "";
+    return (p.nome || p.id) + (tipo ? " · " + tipo : "") + (status ? " (" + status + ")" : "");
+  }
+
+  function renderPromocoes(escolhida) {
+    var sel = el("cam-promo-id");
+    var atual = escolhida ? escolhida.id : sel.value || (CAM.dados.promocao && CAM.dados.promocao.id) || "";
+    var lista = (CAM.promocoes || []).slice();
+    if (atual && !lista.some(function (p) { return p.id === atual; })) {
+      var salva = (escolhida && escolhida.id === atual ? escolhida : CAM.dados.promocao) || { id: atual };
+      lista.unshift(salva);
+    }
+    var vazio = CAM.promocoes === null ? "Carregando..." : lista.length ? "Selecione..." : "Nenhuma promoção disponível";
+    sel.innerHTML = '<option value="">' + vazio + "</option>" + lista.map(function (p) {
+      return '<option value="' + escapeHtml(p.id) + '">' + escapeHtml(rotuloPromocao(p)) + "</option>";
+    }).join("");
+    sel.value = atual || "";
+  }
+
+  async function carregarPromocoes() {
+    if (CAM.promocoes !== null || !CAM.conta || !CAM.conta.tokenValido) {
+      renderPromocoes();
+      return;
+    }
+    var resp = await api("/anuncios-meli/criacao/promocoes?" + qsCliente() + qsClienteConta());
+    CAM.promocoes = resp.ok && resp.data && resp.data.ok ? resp.data.promocoes || [] : [];
+    if (!(resp.ok && resp.data && resp.data.ok)) {
+      el("cam-promo-id-hint").textContent = (resp.data && resp.data.motivo) || "Não foi possível ler as promoções da conta agora.";
+    }
+    renderPromocoes();
+  }
+
+  function renderPromoMargem() {
+    var box = el("cam-promo-margem");
+    var promo = promocaoEscolhida();
+    var preco = promo && numeroOuNull(promo.preco);
+    var base = numeroOuNull(el("cam-price").value);
+    if (!promo || !preco) {
+      box.innerHTML = "";
+      return;
+    }
+    if (base && preco >= base) {
+      box.innerHTML = '<div class="vf-alert is-warning">O preço da promoção precisa ser menor que o preço de venda (' + escapeHtml(formatValor(base)) + ").</div>";
+      return;
+    }
+    var r = resultadoDoPreco(preco);
+    var desconto = base ? Math.round((1 - preco / base) * 1000) / 10 : null;
+    var titulo = "Margem na promoção" + (desconto != null ? " (" + formatPct(desconto) + " de desconto)" : "");
+    box.innerHTML = r ? htmlComposicao(r, titulo) : '<p class="vf-field__hint">Calculando a margem na promoção...</p>';
+  }
+
+  // ═══ Custos padrão (Base do cliente) ═══════════════════════════════════════
+
+  async function aplicarCustosPadrao() {
+    var resp = await api("/anuncios-meli/criacao/custos-padrao?" + qsCliente() + qsClienteConta());
+    var data = resp.ok && resp.data && resp.data.ok ? resp.data : null;
+    CAM.custosPadrao = data;
+    if (!data || !data.base) {
+      el("cam-imposto-hint").textContent = "Alíquota do cliente sobre o preço de venda. Sem Base de custos vinculada à conta: informe à mão.";
+      return;
+    }
+    el("cam-imposto-hint").textContent = "Padrão da base de custos (" + (data.base.nome || data.base.slug) + "). Ajuste se este produto for diferente.";
+    el("cam-taxa-hint").textContent = "Embalagem, etiqueta e outros custos de cada venda. Padrão da base de custos (" + (data.base.nome || data.base.slug) + ").";
+    if (el("cam-imposto").value === "" && data.imposto_pct != null) el("cam-imposto").value = data.imposto_pct;
+    if (el("cam-taxa-fixa").value === "" && data.taxa_fixa != null) el("cam-taxa-fixa").value = data.taxa_fixa;
   }
 
   // ═══ Salvamento automático ═════════════════════════════════════════════════
@@ -1146,6 +1576,9 @@
     var tipo = tipoAnuncioEscolhido();
     var meta = [];
     if (tipo === "gold_pro") meta.push("Parcelado sem juros");
+    var precoPv = numeroOuNull(el("cam-price").value);
+    if (freteEscolhido() === "gratis" || (precoPv && precoPv >= 79)) meta.push("Frete grátis");
+    if (CAM.variations.length) meta.push(CAM.variations.length + (CAM.variations.length === 1 ? " variação" : " variações"));
     if (fotos.length) meta.push(fotos.length + (fotos.length === 1 ? " foto" : " fotos"));
     el("cam-pv-meta").textContent = meta.join(" · ");
     atualizarTituloCabecalho();
@@ -1178,6 +1611,7 @@
     preco: "cam-sec-preco",
     frete: "cam-sec-garantia",
     variacoes: "cam-sec-variacoes",
+    promocao: "cam-sec-promocao",
     descricao: "cam-sec-descricao",
   };
 
@@ -1190,6 +1624,7 @@
     price: "cam-price",
     available_quantity: "cam-qty",
     custo: "cam-custo",
+    imposto_pct: "cam-imposto",
     description: "cam-description",
   };
 
@@ -1354,8 +1789,15 @@
       });
       var data = resp.data || {};
       if (!resp.ok || !data.ok) {
+        if (Array.isArray(data.itens) && data.itens.length) {
+          // Parte da família já foi criada: guarda para não recriar.
+          CAM.rascunho = Object.assign({}, CAM.rascunho, { itens: data.itens });
+          renderVariations();
+        }
+        var publicadas = Array.isArray(data.itens) ? data.itens.length : 0;
         window.MercadoLivreApiError.render(el("cam-errors"), {
-          motivo: data.motivo || "Falha ao publicar o anúncio.",
+          motivo: (data.motivo || "Falha ao publicar o anúncio.") +
+            (publicadas ? " " + publicadas + (publicadas === 1 ? " variação já foi publicada" : " variações já foram publicadas") + "; ao publicar de novo, só as que faltam são enviadas." : ""),
           erros: data.erros || [],
         });
         window.MercadoLivreApiError.highlightFields(el("cam-root"), data.erros || []);
@@ -1366,7 +1808,8 @@
       aplicarSomenteLeitura();
       atualizarSaveState();
       mostrarSucesso(data, dadosEnviados);
-      toast("Anúncio publicado: " + data.item_id, "success");
+      var qtd = Array.isArray(data.itens) ? data.itens.length : 1;
+      toast(qtd > 1 ? qtd + " anúncios publicados na mesma família." : "Anúncio publicado: " + data.item_id, "success");
     } finally {
       btn.classList.remove("is-loading");
       btn.setAttribute("aria-busy", "false");
@@ -1388,6 +1831,8 @@
     nota.textContent = data.descricaoSalva === false
       ? "A descrição não foi aceita: " + ((data.descricaoErro && (data.descricaoErro.motivo || data.descricaoErro)) || "erro do ML") + ". Ajuste pela tela de Anúncios."
       : "";
+    renderItensPublicados(data.itens || []);
+    renderPosPublicacao(data.pos || null);
 
     var pediuAtacado = data.precoAtacadoSolicitado === true || !!(dados && dados.precoAtacado);
     var result = el("cam-wholesale-result");
@@ -1410,6 +1855,73 @@
       };
     }
     box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // Família publicada: um MLB por variação, com link.
+  function renderItensPublicados(itens) {
+    var box = el("cam-success-itens");
+    var lista = (itens || []).filter(function (i) { return i && i.item_id; });
+    if (lista.length < 2) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = '<p class="cam-success-sub">' + lista.length + " anúncios na mesma família:</p><ul>" + lista.map(function (i) {
+      return "<li>" + (i.permalink ? '<a href="' + escapeHtml(i.permalink) + '" target="_blank" rel="noopener" class="vf-mono">' + escapeHtml(i.item_id) + "</a>" : '<span class="vf-mono">' + escapeHtml(i.item_id) + "</span>") +
+        (i.rotulo ? " · " + escapeHtml(i.rotulo) : "") + (i.preco ? " · " + escapeHtml(formatValor(i.preco)) : "") + "</li>";
+    }).join("") + "</ul>";
+  }
+
+  var STATUS_PROMO = { ok: "entrou", aguardando: "aguardando o ML", erro: "não entrou" };
+
+  function renderPosPublicacao(pos) {
+    var box = el("cam-success-pos");
+    if (!pos) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    var html = "";
+    var custo = pos.custo;
+    if (custo && custo.salvo) {
+      html += '<p class="cam-success-note">Custo salvo na base de custos' + (custo.base && custo.base.nome ? " (" + escapeHtml(custo.base.nome) + ")" : "") + ", para a margem aparecer na lista de anúncios.</p>";
+    } else if (custo && custo.motivo === "sem_base") {
+      html += '<p class="cam-success-note">O custo não foi para a Base: a conta não tem Base de custos vinculada.</p>';
+    }
+    var promo = pos.promocao;
+    if (promo && Array.isArray(promo.itens) && promo.itens.length) {
+      var pendentes = promo.itens.filter(function (r) { return r.status !== "ok"; });
+      html += '<div class="vf-alert ' + (pendentes.length ? "is-warning" : "is-success") + ' cam-promo-resultado"><div><strong>Promoção ' + escapeHtml(promo.nome || promo.id) + "</strong><ul>" +
+        promo.itens.map(function (r) {
+          return '<li><span class="vf-mono">' + escapeHtml(r.item_id) + "</span>" + (r.preco ? " · " + escapeHtml(formatValor(r.preco)) : "") +
+            " · " + escapeHtml(STATUS_PROMO[r.status] || r.status) + (r.status !== "ok" && r.motivo ? ": " + escapeHtml(r.motivo) : "") + "</li>";
+        }).join("") + "</ul></div>" +
+        (pendentes.length ? '<button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" id="cam-promo-retry">Tentar a promoção de novo</button>' : "") + "</div>";
+    }
+    box.hidden = !html;
+    box.innerHTML = html;
+  }
+
+  async function tentarPromocaoDeNovo(btn) {
+    if (!CAM.rascunho) return;
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    var resp = await api("/anuncios-meli/criacao/rascunhos/" + encodeURIComponent(CAM.rascunho.id) + "/promocao", {
+      method: "POST",
+      body: { clienteSlug: CAM.clienteSlug },
+    });
+    btn.disabled = false;
+    btn.classList.remove("is-loading");
+    var data = resp.data || {};
+    if (!resp.ok || !data.ok) {
+      toast(data.motivo || "Não foi possível enviar para a promoção.", "danger");
+      return;
+    }
+    if (data.rascunho) CAM.rascunho = Object.assign({}, CAM.rascunho, data.rascunho, { dados: undefined });
+    renderPosPublicacao(data.pos);
+    var faltam = ((data.pos && data.pos.promocao && data.pos.promocao.itens) || []).filter(function (r) { return r.status !== "ok"; }).length;
+    toast(faltam ? "Ainda faltam " + faltam + " na promoção." : "Tudo na promoção.", faltam ? "warning" : "success");
   }
 
   async function retryWholesalePrices() {
@@ -1492,6 +2004,23 @@
     }
     form.addEventListener("input", aoMudar);
     form.addEventListener("change", aoMudar);
+    // Margem: recalcula ao mudar preço, custo, imposto, tipo, frete, ficha
+    // (medidas da embalagem), variações ou promoção.
+    form.addEventListener("input", function (ev) {
+      if (ev && ev.target && (ev.target.id === "cam-category-q" || ev.target.id === "cam-image-url")) return;
+      if (!CAM.carregandoForm) agendarMargem();
+    });
+    form.addEventListener("change", function () { if (!CAM.carregandoForm) agendarMargem(); });
+
+    el("cam-promo-enabled").addEventListener("change", function () {
+      var on = el("cam-promo-enabled").checked;
+      el("cam-promo-config").hidden = !on;
+      if (on) carregarPromocoes();
+    });
+    el("cam-success-pos").addEventListener("click", function (ev) {
+      var btn = ev.target.closest("#cam-promo-retry");
+      if (btn) tentarPromocaoDeNovo(btn);
+    });
 
     el("cam-wholesale-enabled").addEventListener("change", function () {
       var on = el("cam-wholesale-enabled").checked;
@@ -1516,12 +2045,12 @@
 
     el("cam-var-add").addEventListener("click", function () {
       syncVariationsFromDom();
-      CAM.variations.push({
-        attribute_combinations: [],
-        price: numeroOuNull(el("cam-price").value),
-        available_quantity: numeroOuNull(el("cam-qty").value),
-      });
+      if (!CAM.varEixos.length) CAM.varEixos = eixosPadrao();
+      CAM.variations.push({ id: novoIdVariacao(), attribute_combinations: [], price: null, available_quantity: null, pictures: [] });
       renderVariations();
+      var ultimo = el("cam-variations").querySelector('.cam-var-card:last-of-type .vf-input');
+      if (ultimo) ultimo.focus();
+      agendarSalvar();
     });
     el("cam-variations").addEventListener("click", function (ev) {
       var btn = ev.target.closest(".cam-var-remove");
@@ -1530,6 +2059,20 @@
       CAM.variations.splice(Number(btn.getAttribute("data-idx")), 1);
       renderVariations();
       agendarSalvar();
+      agendarMargem();
+    });
+    el("cam-variations").addEventListener("change", function (ev) {
+      var eixo = ev.target.closest(".cam-var-eixo-input");
+      if (!eixo) return;
+      syncVariationsFromDom();
+      var id = eixo.value;
+      if (eixo.checked && CAM.varEixos.indexOf(id) < 0) CAM.varEixos.push(id);
+      if (!eixo.checked) CAM.varEixos = CAM.varEixos.filter(function (x) { return x !== id; });
+      // Sem o eixo, a combinação dele sai de todas as variações.
+      CAM.variations.forEach(function (v) {
+        v.attribute_combinations = (v.attribute_combinations || []).filter(function (c) { return c && CAM.varEixos.indexOf(c.id) >= 0; });
+      });
+      renderVariations();
     });
 
     el("cam-pend-list").addEventListener("click", function (ev) {

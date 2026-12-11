@@ -103,9 +103,10 @@
                 <a href="#cam-sec-produto" data-secao="produto">Produto<span class="cam-nav-badge"></span></a>
                 <a href="#cam-sec-ficha" data-secao="ficha">Ficha técnica<span class="cam-nav-badge"></span></a>
                 <a href="#cam-sec-fotos" data-secao="fotos">Fotos<span class="cam-nav-badge"></span></a>
-                <a href="#cam-sec-preco" data-secao="preco">Preço e estoque<span class="cam-nav-badge"></span></a>
+                <a href="#cam-sec-preco" data-secao="preco">Preço e margem<span class="cam-nav-badge"></span></a>
                 <a href="#cam-sec-garantia" data-secao="frete">Garantia<span class="cam-nav-badge"></span></a>
                 <a href="#cam-sec-variacoes" data-secao="variacoes">Variações<span class="cam-nav-badge"></span></a>
+                <a href="#cam-sec-promocao" data-secao="promocao">Promoção<span class="cam-nav-badge"></span></a>
                 <a href="#cam-sec-descricao" data-secao="descricao">Descrição<span class="cam-nav-badge"></span></a>
               </nav>
 
@@ -147,17 +148,30 @@
                 </section>
 
                 <section class="vf-card cam-card" id="cam-sec-preco" aria-labelledby="cam-title-preco">
-                  <div class="vf-card__header"><h2 class="vf-card__title" id="cam-title-preco">Preço e estoque</h2></div>
+                  <div class="vf-card__header"><div><h2 class="vf-card__title" id="cam-title-preco">Preço, frete e margem</h2><p class="vf-card__description">A margem é calculada com a comissão e o frete que o Mercado Livre cobraria neste preço.</p></div></div>
                   <div class="vf-card__body cam-card-body-stack">
                     <div class="cam-grid-3">
                       <div class="vf-field"><label class="vf-field__label" for="cam-price">Preço de venda <span class="vf-field__required">*</span></label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-price" class="vf-input num" min="0.01" step="0.01" placeholder="0,00"></div></div>
                       <div class="vf-field"><label class="vf-field__label" for="cam-qty">Estoque <span class="vf-field__required">*</span></label><input type="number" id="cam-qty" class="vf-input num" min="1" step="1" placeholder="0"></div>
-                      <div class="vf-field"><label class="vf-field__label" for="cam-custo">Custo do produto</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-custo" class="vf-input num" min="0" step="0.01" placeholder="0,00" aria-describedby="cam-custo-hint"></div><p class="vf-field__hint" id="cam-custo-hint">Fica só no rascunho; não vai para o Mercado Livre.</p></div>
+                      <div class="vf-field"><label class="vf-field__label" for="cam-custo">Custo do produto</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-custo" class="vf-input num" min="0" step="0.01" placeholder="0,00" aria-describedby="cam-custo-hint"></div><p class="vf-field__hint" id="cam-custo-hint">Não vai para o Mercado Livre. Ao publicar, entra na Base de custos do cliente.</p></div>
                     </div>
                     <fieldset class="cam-tipo-fieldset">
                       <legend class="vf-field__label">Tipo de anúncio <span class="vf-field__required">*</span></legend>
                       <div class="cam-tipo-grid" id="cam-listing-type"></div>
                     </fieldset>
+                    <fieldset class="cam-tipo-fieldset">
+                      <legend class="vf-field__label">Frete <span class="vf-field__required">*</span></legend>
+                      <div class="cam-tipo-grid" id="cam-frete">
+                        <label class="cam-tipo-card" for="cam-frete-comprador"><input type="radio" name="cam-frete" id="cam-frete-comprador" value="comprador" checked><span class="cam-tipo-text"><strong>Frete por conta do comprador</strong><span>O comprador paga o envio. Vale para preços abaixo de R$ 79.</span></span></label>
+                        <label class="cam-tipo-card" for="cam-frete-gratis"><input type="radio" name="cam-frete" id="cam-frete-gratis" value="gratis"><span class="cam-tipo-text"><strong>Oferecer frete grátis</strong><span>O vendedor paga o envio, e o custo entra na margem.</span></span></label>
+                      </div>
+                      <p class="vf-field__hint" id="cam-frete-hint">A partir de R$ 79 o Mercado Livre obriga o frete grátis.</p>
+                    </fieldset>
+                    <div class="cam-grid-2">
+                      <div class="vf-field"><label class="vf-field__label" for="cam-imposto">Imposto sobre a venda</label><div class="vf-input-group"><input type="number" id="cam-imposto" class="vf-input num" min="0" max="99" step="0.01" placeholder="0" aria-describedby="cam-imposto-hint"><span class="vf-input-suffix">%</span></div><p class="vf-field__hint" id="cam-imposto-hint">Alíquota do cliente sobre o preço de venda.</p></div>
+                      <div class="vf-field"><label class="vf-field__label" for="cam-taxa-fixa">Outros custos por venda</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-taxa-fixa" class="vf-input num" min="0" step="0.01" placeholder="0,00" aria-describedby="cam-taxa-hint"></div><p class="vf-field__hint" id="cam-taxa-hint">Embalagem, etiqueta e outros custos fixos de cada venda.</p></div>
+                    </div>
+                    <div class="cam-margem" id="cam-margem" aria-live="polite"></div>
                     <div class="cam-wholesale" id="cam-sec-wholesale">
                       <label class="vf-switch">
                         <input type="checkbox" id="cam-wholesale-enabled" role="switch" aria-controls="cam-wholesale-config" aria-describedby="cam-wholesale-eligibility" disabled>
@@ -183,6 +197,24 @@
                   <div class="vf-card__body"><div id="cam-variations"></div></div>
                 </section>
 
+                <section class="vf-card cam-card" id="cam-sec-promocao" aria-labelledby="cam-title-promocao">
+                  <div class="vf-card__header"><div><h2 class="vf-card__title" id="cam-title-promocao">Promoção depois de publicar</h2><p class="vf-card__description">Opcional. Assim que o anúncio for publicado, ele entra na promoção que você escolher.</p></div></div>
+                  <div class="vf-card__body cam-card-body-stack">
+                    <label class="vf-switch">
+                      <input type="checkbox" id="cam-promo-enabled" role="switch" aria-controls="cam-promo-config">
+                      <span>Colocar numa promoção logo após publicar</span>
+                    </label>
+                    <div id="cam-promo-config" class="cam-card-body-stack" hidden>
+                      <div class="cam-grid-2">
+                        <div class="vf-field"><label class="vf-field__label" for="cam-promo-id">Promoção</label><select id="cam-promo-id" class="vf-select"><option value="">Carregando...</option></select><p class="vf-field__hint" id="cam-promo-id-hint">Só aparecem as promoções em que o vendedor define o preço (campanhas do vendedor e ofertas), ativas ou agendadas.</p></div>
+                        <div class="vf-field"><label class="vf-field__label" for="cam-promo-preco">Preço na promoção</label><div class="vf-input-group"><span class="vf-input-prefix">R$</span><input type="number" id="cam-promo-preco" class="vf-input num" min="0.01" step="0.01" placeholder="0,00" aria-describedby="cam-promo-preco-hint"></div><p class="vf-field__hint" id="cam-promo-preco-hint">Variações com outro preço recebem o mesmo desconto em %.</p></div>
+                      </div>
+                      <div class="cam-margem" id="cam-promo-margem" aria-live="polite"></div>
+                      <p class="vf-field__hint">O Mercado Livre pode levar alguns minutos para aceitar um anúncio novo na promoção. Se ele não entrar na hora, dá para tentar de novo depois de publicar.</p>
+                    </div>
+                  </div>
+                </section>
+
                 <section class="vf-card cam-card" id="cam-sec-descricao" aria-labelledby="cam-title-descricao">
                   <div class="vf-card__header"><h2 class="vf-card__title" id="cam-title-descricao">Descrição</h2></div>
                   <div class="vf-card__body"><div class="vf-field"><label class="vf-field__label" for="cam-description">Descrição do produto</label><textarea id="cam-description" class="vf-textarea cam-textarea" rows="8" placeholder="Diferenciais, conteúdo da embalagem, medidas..." aria-describedby="cam-description-help"></textarea><p class="vf-field__hint" id="cam-description-help">Só texto, sem links nem contatos. O Mercado Livre recebe a descrição logo depois de criar o anúncio.</p></div></div>
@@ -197,6 +229,7 @@
                     <p class="cam-pv-title" id="cam-pv-title">Título do anúncio</p>
                     <p class="cam-pv-price" id="cam-pv-price">R$ —</p>
                     <p class="cam-pv-meta" id="cam-pv-meta"></p>
+                    <p class="cam-pv-margem" id="cam-pv-margem"></p>
                   </div>
                 </section>
 
@@ -219,6 +252,8 @@
                       <div><strong>Status:</strong> <span id="cam-success-status">—</span></div>
                       <p id="cam-success-desc" class="cam-success-note" hidden></p>
                     </div>
+                    <div id="cam-success-itens" class="cam-success-itens" hidden></div>
+                    <div id="cam-success-pos" class="cam-success-pos" hidden></div>
                     <div id="cam-wholesale-result" class="vf-alert cam-wholesale-result" hidden><div><strong id="cam-wholesale-result-title"></strong><p id="cam-wholesale-result-description" class="cam-wholesale-result-description"></p></div><button type="button" class="vf-btn vf-btn--secondary vf-btn--sm" id="cam-wholesale-retry" hidden>Tentar cadastrar de novo</button></div>
                     <div class="vf-banner__actions cam-success-actions">
                       <a class="vf-btn vf-btn--primary vf-btn--sm" id="cam-open-link" href="#" target="_blank" rel="noopener">Ver anúncio</a>
