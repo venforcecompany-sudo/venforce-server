@@ -89,13 +89,15 @@ function linha(over) {
   // 3) lerItemParaClonar: item + descrição; 404 vira erro legível.
   {
     mlImpl = async (_c, path) => {
-      if (path.startsWith("/items/MLB5512345678?")) return { ok: true, status: 200, data: { id: "MLB5512345678", title: "T", pictures: [] } };
+      if (path.startsWith("/items/MLB5512345678?")) return { ok: true, status: 200, data: { id: "MLB5512345678", title: "T", category_id: "MLB108791", pictures: [] } };
+      if (path === "/categories/MLB108791") return { ok: true, status: 200, data: { id: "MLB108791", name: "Meias" } };
       if (path === "/items/MLB5512345678/description") return { ok: true, status: 200, data: { plain_text: "D" } };
       return { ok: false, status: 404, data: null };
     };
     const r = await svc.lerItemParaClonar({ clienteId: 1, mlUserId: "9", itemId: "MLB-5512345678" });
     assert.strictEqual(r.itemId, "MLB5512345678");
     assert.strictEqual(r.dados.description, "D");
+    assert.strictEqual(r.dados.category_name, "Meias", "nome da categoria para a tela");
     await assert.rejects(
       () => svc.lerItemParaClonar({ clienteId: 1, mlUserId: "9", itemId: "MLB999999" }),
       (e) => e.statusCode === 404 && e.codigo === "ANUNCIO_NAO_ENCONTRADO"

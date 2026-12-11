@@ -375,7 +375,19 @@ async function lerItemParaClonar({ clienteId, mlUserId, itemId }) {
     // Sem descrição o clone continua: é só um campo a mais para preencher.
   }
 
-  return { itemId: id, dados: itemParaDados(resp.data, descricao) };
+  const dados = itemParaDados(resp.data, descricao);
+
+  // O item só traz category_id; o nome é o que a tela mostra ("Meias (MLB108791)").
+  if (dados.category_id) {
+    try {
+      const cat = await mlFetch(clienteId, `/categories/${encodeURIComponent(dados.category_id)}`, { mlUserId });
+      if (cat.ok && cat.data && cat.data.name) dados.category_name = String(cat.data.name);
+    } catch (_) {
+      // Sem o nome a tela mostra só o código; o clone continua.
+    }
+  }
+
+  return { itemId: id, dados };
 }
 
 module.exports = {
