@@ -887,11 +887,11 @@
     vendidos:    { min: 84,  fr: 0,   rotulo: "Vendidos", ordem: "vendidos" },
     faturamento: { min: 116, fr: 0,   rotulo: "Faturamento", ordem: "faturamento" },
     lucro:       { min: 104, fr: 0,   rotulo: "Lucro", ordem: "lucro" },
-    margem:      { min: 124, fr: 0,   rotulo: "Margem atual", ordem: "margem" },
+    margem:      { min: 164, fr: 0,   rotulo: "Margem atual", ordem: "margem" },
     estoque:     { min: 84,  fr: 0,   rotulo: "Estoque" },
     score:       { min: 96,  fr: 0,   rotulo: "Score" },
     criado:      { min: 112, fr: 0,   rotulo: "Criado em", ordem: "criado" },
-    acoes:       { min: 44,  fr: 0,   rotulo: "" },
+    acoes:       { min: 36,  fr: 0,   rotulo: "" },
   };
 
   function lerColunasLigadas() {
