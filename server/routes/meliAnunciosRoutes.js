@@ -24,6 +24,15 @@
 //   GET    /anuncios-meli/criacao/categorias/:categoryId/sale-terms
 //   GET    /anuncios-meli/criacao/listing-types
 //   POST   /anuncios-meli/criacao/publicar
+//   GET    /anuncios-meli/criacao/rascunhos            (upagem: lista de rascunhos)
+//   POST   /anuncios-meli/criacao/rascunhos            (upagem: novo rascunho)
+//   POST   /anuncios-meli/criacao/rascunhos/clonar     (upagem: rascunho a partir de um MLB)
+//   GET    /anuncios-meli/criacao/rascunhos/:id
+//   PUT    /anuncios-meli/criacao/rascunhos/:id        (salvar, com versão)
+//   DELETE /anuncios-meli/criacao/rascunhos/:id        (arquiva)
+//   GET    /anuncios-meli/criacao/rascunhos/:id/pendencias (o que falta e quem resolve)
+//   POST   /anuncios-meli/criacao/rascunhos/:id/validar    (POST /items/validate, sem publicar)
+//   POST   /anuncios-meli/criacao/rascunhos/:id/publicar   (escrita real no ML)
 //   POST   /anuncios-meli/:itemId/otimizar        (Otimizador IA — admin-only)
 //   POST   /anuncios-meli/:itemId/seo/titulos     (Title Engine SEO — admin-only, sem escrita)
 //   POST   /anuncios-meli/:itemId/seo/termos-complementares (Termos Complementares SEO — admin-only, sem IA, sem escrita)
@@ -69,6 +78,7 @@ const { authMiddleware, requireAdmin } = require("../middlewares/authMiddleware"
 const { requireAutomacoesAccess } = require("../middlewares/accessMiddleware");
 const { requireClienteNaCarteira } = require("../middlewares/carteiraMiddleware");
 const ctrl = require("../controllers/meliAnunciosController");
+const rascunhosCtrl = require("../controllers/meliRascunhosController");
 const imagemValidator = require("../services/designImage/designImageValidator");
 
 // Upload de imagem do anúncio: memória, como o resto do servidor (o disco do
@@ -237,6 +247,20 @@ router.get(
 );
 router.get("/criacao/listing-types", ctrl.criacaoListingTypes);
 router.post("/criacao/publicar", ctrl.publicarAnuncio);
+
+// Rascunhos da tela de upagem (meliRascunhosService): o formulário salvo no
+// banco até publicar, "o que falta e quem resolve", checagem no ML sem
+// publicar (/items/validate) e clonar um anúncio existente. Mesmo acesso das
+// outras rotas de criação. "/clonar" antes de "/:id".
+router.get("/criacao/rascunhos", rascunhosCtrl.listar);
+router.post("/criacao/rascunhos", rascunhosCtrl.criar);
+router.post("/criacao/rascunhos/clonar", rascunhosCtrl.clonar);
+router.get("/criacao/rascunhos/:id", rascunhosCtrl.ler);
+router.put("/criacao/rascunhos/:id", rascunhosCtrl.salvar);
+router.delete("/criacao/rascunhos/:id", rascunhosCtrl.arquivar);
+router.get("/criacao/rascunhos/:id/pendencias", rascunhosCtrl.pendencias);
+router.post("/criacao/rascunhos/:id/validar", rascunhosCtrl.validar);
+router.post("/criacao/rascunhos/:id/publicar", rascunhosCtrl.publicar);
 router.post(
   "/criacao/:itemId/precos-atacado",
   ctrl.retryPrecosAtacado

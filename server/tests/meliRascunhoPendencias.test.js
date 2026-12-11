@@ -1,0 +1,119 @@
+// server/tests/meliRascunhoPendencias.test.js
+// "O que falta e quem resolve" de um rascunho — função pura.
+const assert = require("assert");
+const { calcularPendencias } = require("../services/meliAnuncios/meliRascunhoPendencias");
+
+const ATRIBUTOS = [
+  { id: "BRAND", name: "Marca", required: true, tags: { required: true } },
+  { id: "MODEL", name: "Modelo", required: true, tags: { required: true } },
+  { id: "GTIN", name: "Código universal de produto", required: true, tags: { required: true } },
+  { id: "SELLER_PACKAGE_WEIGHT", name: "Peso da embalagem", required: true, tags: { required: true } },
+  { id: "COLOR", name: "Cor", required: false, tags: {} },
+  { id: "BATTERY", name: "Bateria", required: false, tags: {} },
+  { id: "ITEM_CONDITION", name: "Condição", required: true, tags: { required: true, hidden: true } },
+];
+
+function completo(over) {
+  return Object.assign(
+    {
+      title: "Fone JBL Tune 520BT Preto",
+      category_id: "MLB1234",
+      condition: "new",
+      price: 299.9,
+      custo: 150,
+      available_quantity: 10,
+      listing_type_id: "gold_pro",
+      pictures: [{ source: "https://a/1.jpg" }, { source: "https://a/2.jpg" }, { source: "https://a/3.jpg" }],
+      attributes: [
+        { id: "BRAND", value_name: "JBL" },
+        { id: "MODEL", value_name: "Tune 520BT" },
+        { id: "GTIN", value_name: "7891234567890" },
+        { id: "SELLER_PACKAGE_WEIGHT", value_name: "210 g" },
+      ],
+      sale_terms: [{ id: "WARRANTY_TYPE", value_name: "Garantia do vendedor" }],
+      description: "Fone sem fio.",
+    },
+    over || {}
+  );
+}
+
+// 1) Rascunho completo: nada bloqueia, progresso 100, opcionais contados.
+{
+  const r = calcularPendencias(completo(), { atributosCategoria: ATRIBUTOS });
+  assert.strictEqual(r.bloqueantes, 0);
+  assert.strictEqual(r.total, 0);
+  assert.strictEqual(r.progresso, 100);
+  assert.strictEqual(r.opcionaisVazios, 2);
+  assert.strictEqual(r.fichaCarregada, true);
+  console.log("ok — rascunho completo sem pendências");
+}
+
+// 2) Quem resolve: GTIN, embalagem, custo e estoque vão para o seller.
+{
+  const r = calcularPendencias(
+    completo({
+      custo: null,
+      available_quantity: 0,
+      attributes: [{ id: "BRAND", value_name: "JBL" }],
+    }),
+    { atributosCategoria: ATRIBUTOS }
+  );
+  const porId = Object.fromEntries(r.itens.map((i) => [i.id, i]));
+  assert.strictEqual(porId["atributo:GTIN"].quem, "seller");
+  assert.strictEqual(porId["atributo:GTIN"].bloqueia, true);
+  assert.strictEqual(porId["atributo:SELLER_PACKAGE_WEIGHT"].quem, "seller");
+  assert.strictEqual(porId["atributo:MODEL"].quem, "operacao");
+  assert.strictEqual(porId.custo.quem, "seller");
+  assert.strictEqual(porId.custo.bloqueia, false, "custo não bloqueia o ML, só a margem");
+  assert.strictEqual(porId.estoque.quem, "seller");
+  assert.strictEqual(porId.estoque.bloqueia, true);
+  assert.ok(!porId["atributo:ITEM_CONDITION"], "atributo hidden não vira pendência");
+  assert.strictEqual(r.porQuem.seller, 4);
+  console.log("ok — pendências separadas por quem resolve");
+}
+
+// 3) GTIN obrigatório aceita a justificativa EMPTY_GTIN_REASON.
+{
+  const dados = completo();
+  dados.attributes = dados.attributes.filter((a) => a.id !== "GTIN").concat([{ id: "EMPTY_GTIN_REASON", value_id: "17055161" }]);
+  const r = calcularPendencias(dados, { atributosCategoria: ATRIBUTOS });
+  assert.ok(!r.itens.some((i) => i.id === "atributo:GTIN"));
+  console.log("ok — produto sem código de barras justificado");
+}
+
+// 4) Sem categoria carregada: não inventa ficha, mas aponta o resto.
+{
+  const r = calcularPendencias({ title: "X" });
+  assert.strictEqual(r.fichaCarregada, false);
+  const ids = r.itens.map((i) => i.id);
+  for (const id of ["categoria", "condicao", "fotos", "preco", "estoque", "tipo", "custo", "garantia", "descricao"]) {
+    assert.ok(ids.includes(id), `faltou ${id}`);
+  }
+  assert.ok(!ids.includes("titulo"));
+  console.log("ok — rascunho vazio lista o essencial");
+}
+
+// 5) Poucas fotos é aviso, zero foto bloqueia.
+{
+  const uma = calcularPendencias(completo({ pictures: [{ source: "https://a/1.jpg" }] }), { atributosCategoria: ATRIBUTOS });
+  const item = uma.itens.find((i) => i.id === "fotos_poucas");
+  assert.ok(item && item.bloqueia === false);
+  const zero = calcularPendencias(completo({ pictures: [] }), { atributosCategoria: ATRIBUTOS });
+  assert.ok(zero.itens.find((i) => i.id === "fotos").bloqueia);
+  console.log("ok — fotos: aviso e bloqueio");
+}
+
+// 6) Modelo User Products: nome do produto basta (sem title) e variações bloqueiam.
+{
+  const r = calcularPendencias(
+    completo({ title: "", family_name: "Fone JBL Tune 520BT", variations: [{ attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] }] }),
+    { atributosCategoria: ATRIBUTOS, modeloUserProducts: true }
+  );
+  const ids = r.itens.map((i) => i.id);
+  assert.ok(!ids.includes("titulo"));
+  assert.ok(ids.includes("variacoes_up"));
+  assert.strictEqual(r.itens.find((i) => i.id === "variacoes_up").bloqueia, true);
+  console.log("ok — modelo User Products");
+}
+
+console.log("\nTodos os testes de meliRascunhoPendencias passaram.");

@@ -58,6 +58,7 @@ const {
   cadastrarPrecosAtacado,
   createMercadoLivreItem,
   retryPrecosAtacado,
+  validarNoMercadoLivre,
   TITLE_MAX,
 } = require("../services/meliAnuncios/meliCriacaoService");
 
@@ -530,6 +531,104 @@ function respostaPrecos(faixas) {
     )
   );
   console.log("ok — retry cadastra faixas sem recriar o anúncio");
+
+  // --- Modelo User Products (tag user_product_seller) ----------------------
+  {
+    const opcoes = { modeloUserProducts: true };
+    const payloadUp = montarPayloadItem(baseDados({ family_name: "Fone Premium" }), opcoes);
+    assert.strictEqual(payloadUp.title, undefined, "UP: title não vai no POST");
+    assert.strictEqual(payloadUp.family_name, "Fone Premium");
+    const semFamilia = montarPayloadItem(baseDados(), opcoes);
+    assert.strictEqual(semFamilia.family_name, "Fone Bluetooth Premium Com Case", "sem family_name usa o título");
+    const legado = montarPayloadItem(baseDados({ family_name: "Fone Premium" }));
+    assert.strictEqual(legado.family_name, undefined, "legado: não manda family_name");
+    assert.strictEqual(legado.title, "Fone Bluetooth Premium Com Case");
+
+    const errosVar = validarDadosPublicacao(
+      baseDados({ variations: [{ attribute_combinations: [{ id: "COLOR", value_name: "Preto" }] }] }),
+      opcoes
+    );
+    assert.ok(errosVar.some((e) => e.campo === "variations"));
+    const errosNome = validarDadosPublicacao(baseDados({ title: "" }), opcoes);
+    assert.ok(errosNome.some((e) => e.campo === "family_name"));
+    const tituloLongo = validarDadosPublicacao(baseDados({ title: "x".repeat(TITLE_MAX + 5) }), opcoes);
+    assert.ok(!tituloLongo.some((e) => e.campo === "title"), "UP: limite de título não se aplica");
+    console.log("ok — modelo User Products no payload e na validação");
+  }
+
+  // Conta UP: o POST /items sai com family_name e sem title.
+  {
+    chamadasMl.length = 0;
+    mlFetchImpl = async (_c, path, options) => {
+      if (path === "/users/123456") {
+        const r = respostaUsuarioBusiness();
+        r.data.tags = ["normal", "user_product_seller"];
+        return r;
+      }
+      if (path === "/items" && options && options.method === "POST") {
+        return { ok: true, status: 201, data: { id: "MLBUP1", status: "active", title: "Fone Premium Preto" } };
+      }
+      return { ok: true, status: 200, data: {} };
+    };
+    const r = await createMercadoLivreItem({
+      clienteId: 1, clienteSlug: "cliente-teste", dados: baseDados({ family_name: "Fone Premium" }), createdBy: 1,
+    });
+    assert.strictEqual(r.ok, true);
+    const post = chamadasMl.find((c) => c[1] === "/items");
+    const corpo = JSON.parse(post[2].body);
+    assert.strictEqual(corpo.family_name, "Fone Premium");
+    assert.strictEqual(corpo.title, undefined);
+    console.log("ok — conta UP publica com family_name");
+  }
+
+  // --- /items/validate --------------------------------------------------------
+  {
+    // ML aceitaria (204): válido, e NUNCA chama POST /items.
+    chamadasMl.length = 0;
+    mlFetchImpl = async (_c, path) => {
+      if (path === "/users/123456") return respostaUsuarioBusiness();
+      if (path === "/items/validate") return { ok: true, status: 204, data: null };
+      throw new Error("Chamada inesperada: " + path);
+    };
+    const ok = await validarNoMercadoLivre({ clienteId: 1, dados: baseDados() });
+    assert.strictEqual(ok.ok, true);
+    assert.strictEqual(ok.valido, true);
+    assert.ok(!chamadasMl.some((c) => c[1] === "/items"));
+
+    // ML recusa (400): válido=false com o erro traduzido para o campo.
+    mlFetchImpl = async (_c, path) => {
+      if (path === "/users/123456") return respostaUsuarioBusiness();
+      if (path === "/items/validate") {
+        return {
+          ok: false, status: 400,
+          data: { message: "Validation error", cause: [{ code: "item.category_id.invalid", message: "Invalid category" }] },
+        };
+      }
+      throw new Error("Chamada inesperada: " + path);
+    };
+    const recusa = await validarNoMercadoLivre({ clienteId: 1, dados: baseDados() });
+    assert.strictEqual(recusa.ok, true);
+    assert.strictEqual(recusa.valido, false);
+    assert.strictEqual(recusa.origem, "mercado_livre");
+    assert.strictEqual(recusa.erros[0].campo, "category_id");
+
+    // Erro local (sem foto) nem chega ao ML.
+    chamadasMl.length = 0;
+    const local = await validarNoMercadoLivre({ clienteId: 1, dados: baseDados({ pictures: [] }) });
+    assert.strictEqual(local.valido, false);
+    assert.strictEqual(local.origem, "local");
+    assert.ok(!chamadasMl.some((c) => c[1] === "/items/validate"));
+
+    // ML fora do ar: falha de verdade (ok:false, 502), não "inválido".
+    mlFetchImpl = async (_c, path) => {
+      if (path === "/users/123456") return respostaUsuarioBusiness();
+      return { ok: false, status: 503, data: null };
+    };
+    const fora = await validarNoMercadoLivre({ clienteId: 1, dados: baseDados() });
+    assert.strictEqual(fora.ok, false);
+    assert.strictEqual(fora.http, 502);
+    console.log("ok — validar no ML sem publicar");
+  }
 
   console.log("\nTodos os testes de meliCriacaoService passaram.");
 })().catch((err) => {
