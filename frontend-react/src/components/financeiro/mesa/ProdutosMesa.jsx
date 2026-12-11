@@ -339,7 +339,9 @@ export function ProdutosMesa({
                   </span>
                   <span className="is-num">{imposto(l)}</span>
                   <span className="is-num is-forte">{formatarValor(l.lc, "moeda")}</span>
-                  <span className={`is-num vf-fin-mesa-produto__mc is-${tomDaMc(l.mc)}`}>{formatarValor(l.mc, "pontos")}</span>
+                  <span className={`is-num vf-fin-mesa-produto__mc is-${tomDaMc(l.mc)}`}>{marketplace === "shopee" && l.mc !== null && l.mc !== undefined && Number.isFinite(Number(l.mc))
+                    ? `${Number(l.mc).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`
+                    : formatarValor(l.mc, "pontos")}</span>
                   <span className="vf-fin-mesa-produto__chevron" aria-hidden="true">{CHEVRON}</span>
                 </div>
                 {expandida && (

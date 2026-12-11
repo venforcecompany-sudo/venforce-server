@@ -158,7 +158,7 @@ function CascataShopee({ summary, onBaixarExcel }) {
               <span className="vf-fin-mesa-cascata__trilho" aria-hidden="true">
                 {d.barra && <span className={`vf-fin-mesa-cascata__barra ${classe}`} style={{ left: `${d.barra.inicio}%`, width: `${Math.max(d.barra.largura, 0.5)}%` }} />}
               </span>
-              <span className={`vf-fin-mesa-cascata__valor${d.tipo === "saida" ? " is-negativo" : d.final ? (negativo ? " is-negativo" : " is-positivo") : ""}`}>
+              <span className={`vf-fin-mesa-cascata__valor${d.tipo === "pendente" || (d.final && vazio(d.valor)) ? " is-pendente" : d.tipo === "saida" ? " is-negativo" : d.final ? (negativo ? " is-negativo" : " is-positivo") : ""}`}>
                 {d.tipo === "pendente" || (d.final && vazio(d.valor)) ? "Pendente" : formatarValor(d.valor, "moeda")}
               </span>
             </div>

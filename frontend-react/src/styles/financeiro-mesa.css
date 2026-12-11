@@ -465,3 +465,4 @@
 @container fin-principal (max-width: 820px) {
   .vf-fin-shopee-andamento { grid-template-columns: minmax(0, 1fr); }
 }
+.vf-fin-mesa-cascata__valor.is-pendente { color: var(--vf-warning-strong); font-weight: var(--vf-fw-semibold, 600); }
