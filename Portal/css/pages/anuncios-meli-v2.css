@@ -6584,6 +6584,9 @@ body.vf-page-anuncios-meli.am-custos-savebar-on .vf-toast-stack {
   border-left: 1px solid var(--am-l-linha);
 }
 .vf-page-anuncios-meli .am-listagem--lucratto .am-c:first-child { border-left: 0; }
+/* O "⋯" é o fim da linha, não uma coluna: sem divisória, o cabeçalho e as
+   linhas de grupo (que não têm menu) não mostram uma coluna vazia. */
+.vf-page-anuncios-meli .am-listagem--lucratto .am-c--acoes { border-left: 0; padding-left: 0; }
 .vf-page-anuncios-meli .am-listagem--lucratto .am-c--anuncio { justify-content: flex-start; text-align: left; }
 .vf-page-anuncios-meli .am-listagem--lucratto .am-c--preco,
 .vf-page-anuncios-meli .am-listagem--lucratto .am-c--margem { overflow: visible; }

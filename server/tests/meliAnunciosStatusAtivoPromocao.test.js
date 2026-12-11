@@ -153,6 +153,7 @@ async function run() {
   anunciosService.resolverContextoConta = async () => ({ mlUserId: "111", contaId: 9 });
   anunciosService.itemIdsExistentes = async () => new Set(["MLB1", "MLB2", "MLB3"]);
   anunciosService.itemIdsNaoAtivos = async () => new Set(["MLB2"]);
+  anunciosService.itemIdsSemDataCriacao = async () => new Set(["MLB3"]);
   let salvos = [];
   anunciosService.upsertAnuncios = async (regs) => { salvos = regs; return regs.length; };
   familiaService.registrarUserProducts = async () => 0;
@@ -164,9 +165,9 @@ async function run() {
   };
   const sync = await syncService.sincronizar({ clienteId: 30, clienteSlug: "dm1", modo: "novos" });
   assert.strictEqual(sync.ok, true);
-  assert.deepStrictEqual(salvos.map((s) => s.item_id).sort(), ["MLB2", "MLB4"]);
+  assert.deepStrictEqual(salvos.map((s) => s.item_id), ["MLB2", "MLB4", "MLB3"], "novos e não ativos primeiro; sem data de criação por último");
   assert.strictEqual(salvos.find((s) => s.item_id === "MLB2").status, "active");
-  ok('sync "novos": traz o anúncio novo (MLB4) e rebusca o não ativo já gravado (MLB2); ativos intactos');
+  ok('sync "novos": traz o anúncio novo (MLB4), rebusca o não ativo (MLB2) e o sem data de criação (MLB3); MLB1 intacto');
 
   // atualizarItensConhecidos: só itens que o portal já tem.
   anunciosService.contextoDosItens = async () => [{ cliente_id: 30, cliente_slug: "dm1", cliente_conta_id: 9, ml_user_id: "111", item_id: "MLB2" }];
@@ -266,6 +267,7 @@ async function run() {
   // sync: item que o ML não devolveu é contado, não some em silêncio.
   anunciosService.itemIdsExistentes = async () => new Set();
   anunciosService.itemIdsNaoAtivos = async () => new Set();
+  anunciosService.itemIdsSemDataCriacao = async () => new Set();
   salvos = [];
   mlHandler = (c) => {
     if (/search_type=scan/.test(c.path)) return { ok: true, status: 200, data: { results: c.path.includes("scroll_id") ? [] : ["MLB1", "MLB2"], scroll_id: c.path.includes("scroll_id") ? null : "s1" } };

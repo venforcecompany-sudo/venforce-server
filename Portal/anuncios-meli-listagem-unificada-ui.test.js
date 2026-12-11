@@ -1167,6 +1167,11 @@ async function run() {
       })()`);
       await waitFor(cdp, "document.querySelector('.vf-toast.is-danger')", "a perda crítica não virou aviso na tela");
 
+      // O aviso de erro já podia estar na tela desde o 7g e o painel já tinha
+      // as 2 variações: espera a NOVA leitura acontecer de fato, sem corrida.
+      const inicio = Date.now();
+      while (chamadasVariacoesLegado.length <= antesGets && Date.now() - inicio < 5000) await new Promise((r) => setTimeout(r, 50));
+
       // A releitura forçada é assíncrona: espera o painel voltar a mostrar as
       // 2 variações (prova de que o GET de recarregamento completou).
       await waitFor(cdp, `(function(){

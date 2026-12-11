@@ -30,6 +30,7 @@ const SCAN_LIMIT = 100; // itens por página do search scan
 const MAX_PAGINAS = 120; // 120 * 100 = até 12.000 ids
 const LOTE_MULTIGET = 20; // máximo aceito pelo multiget de /items
 const MAX_ITENS = 6000; // teto de itens processados por sincronização
+const MAX_COMPLETAR_DATA = 2000; // já gravados sem data de criação relidos por sync "novos"
 
 // -----------------------------------------------------------------------------
 // Score VenForce — nota simples de qualidade (0 a 100).
@@ -324,6 +325,15 @@ async function sincronizar({ clienteId, clienteSlug, modo, clienteContaId = null
     const existentes = await anunciosService.itemIdsExistentes(clienteId);
     const naoAtivos = await anunciosService.itemIdsNaoAtivos(clienteId);
     ids = ids.filter((id) => !existentes.has(String(id)) || naoAtivos.has(String(id)));
+    // Já gravados sem data de criação entram por último e em parcela limitada:
+    // a coluna "Criado em" se completa em poucos dias sem pesar no sync
+    // diário, e nunca tiram a vez de um anúncio novo no teto MAX_ITENS.
+    const semData = await anunciosService.itemIdsSemDataCriacao(clienteId);
+    const jaNaFila = new Set(ids.map(String));
+    const completarData = coleta.ids
+      .filter((id) => semData.has(String(id)) && !jaNaFila.has(String(id)))
+      .slice(0, MAX_COMPLETAR_DATA);
+    ids = ids.concat(completarData);
   }
 
   if (ids.length === 0) {

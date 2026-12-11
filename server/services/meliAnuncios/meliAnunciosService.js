@@ -321,6 +321,18 @@ async function itemIdsNaoAtivos(clienteId) {
   return new Set(rows.map((r) => String(r.item_id)));
 }
 
+// Já gravados sem a data de criação no ML: ml_date_created só passou a ser
+// lido no sync de 10/12/2026, e o sync diário ("novos") não relê o que já
+// existe — sem isso a coluna "Criado em" ficava vazia para sempre.
+async function itemIdsSemDataCriacao(clienteId) {
+  const { rows } = await db.query(
+    `SELECT item_id FROM meli_anuncios
+      WHERE cliente_id = $1 AND ml_date_created IS NULL;`,
+    [clienteId]
+  );
+  return new Set(rows.map((r) => String(r.item_id)));
+}
+
 // Linhas já gravadas de um item para um vendedor do ML (user_id da
 // notificação). Só devolve o que o portal já conhece — nada é inferido.
 async function localizarItemPorVendedorMl(itemId, mlUserId) {
@@ -849,6 +861,7 @@ module.exports = {
   resolverContaDoAnuncio,
   itemIdsExistentes,
   itemIdsNaoAtivos,
+  itemIdsSemDataCriacao,
   localizarItemPorVendedorMl,
   contextoDosItens,
   listarAnuncios,
