@@ -356,6 +356,68 @@ function cardsShopee(summary) {
   ];
 }
 
+function resumoDoCalculo(s) {
+  return {
+      faturamentoBrutoComercial: s.shopee.faturamentoBrutoComercial,
+      faturamentoPago: s.shopee.faturamentoPago,
+      ...(s.visaoFinanceira
+        ? { visaoFinanceira: s.visaoFinanceira, receitaVendasValidas: s.grossRevenueTotal, receitaConcluida: s.shopee.concluidas.receitaAposCupons }
+        : { receitaConcluida: s.grossRevenueTotal }),
+      lc: s.contributionProfitTotal,
+      mc: s.contributionMarginCalculated,
+      resultadoFinal: s.finalResult,
+      cobertura: s.calculatedCoveragePercent,
+      statusResultado: s.statusResultado,
+      pedidos: s.ordersTotalCount,
+    };
+}
+
+// Payload da entrega. `extraApi`/`extraMetadados`: só o que muda entre salvar,
+// restaurar e gerar a partir de uma versão ajustada. É lido pelo link público:
+// nunca leva autor, justificativa ou comentário.
+function montarPayloadEntrega({ ctx, resultado, sha, calculoId, extracao, custos, ajustes, atual = null, extraApi = {}, extraMetadados = {}, agora }) {
+  const s = resultado.summary;
+  return {
+    versao: 1,
+    tipo: "fechamento_mensal",
+    titulo: "Fechamento Financeiro",
+    periodo: ctx.competencia,
+    marketplace: "shopee",
+    cliente: { slug: ctx.cliente.slug, nome: ctx.cliente.nome || null },
+    summary: s,
+    summaryNormalized: s,
+    detailedRows: resultado.detailedRows,
+    detailedRowsCompletas: true,
+    unmatchedIds: [],
+    cards: cardsShopee(s),
+    competencia: { periodoDetectado: ctx.competencia, divergente: false },
+    metadados: {
+      geradoEm: new Date(agora).toISOString(),
+      origem: "financeiro-v3-api-shopee",
+      fonteVendas: "api-shopee",
+      marketplace: "shopee",
+      versaoCalculo: s.versaoCalculo,
+      ajustes,
+      base: custos.base ? { id: custos.base.id ?? null, slug: custos.base.slug ?? null, nome: custos.base.nome ?? null } : null,
+      ...extraMetadados,
+      shopeeApi: {
+        calculoId,
+        extracaoId: extracao.id,
+        extracaoSha256: extracao.sha256,
+        extraidoEm: extracao.extraidoEm,
+        extracaoIntegral: extracao.integral,
+        resultadoSha256: sha,
+        ...(s.visaoFinanceira ? { visaoFinanceira: s.visaoFinanceira } : {}),
+        ...extraApi,
+        // O que estava salvo antes desta gravação (rastro da substituição).
+        ...(atual
+          ? { substituiu: { entregaId: atual.id, calculoId: atual.calculoId, legado: atual.legado, salvoEm: atual.atualizadoEm || atual.criadoEm } }
+          : {}),
+      },
+    },
+  };
+}
+
 // POST salvar. O servidor RECALCULA (extração gravada + base atual + ajustes) e
 // só grava se a impressão bater com a que o gestor viu (`resultadoSha256`):
 // nenhum número vem do navegador. Grava o cálculo (base congelada) e cria a
@@ -425,61 +487,15 @@ async function salvarFechamentoShopeeApi(
     base: custos.base,
     costRows: custos.costRows,
     ajustes,
-    resumo: {
-      faturamentoBrutoComercial: s.shopee.faturamentoBrutoComercial,
-      faturamentoPago: s.shopee.faturamentoPago,
-      ...(s.visaoFinanceira
-        ? { visaoFinanceira: s.visaoFinanceira, receitaVendasValidas: s.grossRevenueTotal, receitaConcluida: s.shopee.concluidas.receitaAposCupons }
-        : { receitaConcluida: s.grossRevenueTotal }),
-      lc: s.contributionProfitTotal,
-      mc: s.contributionMarginCalculated,
-      resultadoFinal: s.finalResult,
-      cobertura: s.calculatedCoveragePercent,
-      statusResultado: s.statusResultado,
-      pedidos: s.ordersTotalCount,
-    },
+    resumo: resumoDoCalculo(s),
     resultadoSha256: sha,
     criadoPor: userId,
   });
 
-  const payload = {
-    versao: 1,
-    tipo: "fechamento_mensal",
-    titulo: "Fechamento Financeiro",
-    periodo: ctx.competencia,
-    marketplace: "shopee",
-    cliente: { slug: ctx.cliente.slug, nome: ctx.cliente.nome || null },
-    summary: s,
-    summaryNormalized: s,
-    detailedRows: resultado.detailedRows,
-    detailedRowsCompletas: true,
-    unmatchedIds: [],
-    cards: cardsShopee(s),
-    competencia: { periodoDetectado: ctx.competencia, divergente: false },
-    metadados: {
-      geradoEm: new Date(deps.now()).toISOString(),
-      origem: "financeiro-v3-api-shopee",
-      fonteVendas: "api-shopee",
-      marketplace: "shopee",
-      versaoCalculo: s.versaoCalculo,
-      ajustes,
-      base: custos.base ? { id: custos.base.id ?? null, slug: custos.base.slug ?? null, nome: custos.base.nome ?? null } : null,
-      shopeeApi: {
-        calculoId: calculo.id,
-        extracaoId: extracao.id,
-        extracaoSha256: extracao.sha256,
-        extraidoEm: extracao.extraidoEm,
-        extracaoIntegral: extracao.integral,
-        resultadoSha256: sha,
-        ...(s.visaoFinanceira ? { visaoFinanceira: s.visaoFinanceira } : {}),
-        ...(calculoRestaurado ? { restauradoDoCalculo: calculoRestaurado.id } : {}),
-        // O que estava salvo antes desta gravação (rastro da substituição).
-        ...(atual
-          ? { substituiu: { entregaId: atual.id, calculoId: atual.calculoId, legado: atual.legado, salvoEm: atual.atualizadoEm || atual.criadoEm } }
-          : {}),
-      },
-    },
-  };
+  const payload = montarPayloadEntrega({
+    ctx, resultado, sha, calculoId: calculo.id, extracao, custos, ajustes, atual, agora: deps.now(),
+    extraApi: calculoRestaurado ? { restauradoDoCalculo: calculoRestaurado.id } : {},
+  });
 
   let salvo;
   try {
@@ -783,4 +799,14 @@ module.exports = {
   cardsShopee,
   reproduzirCalculoSalvo,
   APP,
+  // Reutilizados pela composição/ajustes (services/shopee/composicao).
+  defaultDeps,
+  resolverCustos,
+  carregarExtracaoSalva,
+  carregarCalculoComExtracao,
+  selecionarVisao,
+  validarVisao,
+  calcular,
+  resumoDoCalculo,
+  montarPayloadEntrega,
 };

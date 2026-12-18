@@ -73,6 +73,11 @@ const authoritative = [
   // Ads automático Shopee (migration 20261216): chaveado só pela Conta.
   "shopee_ads_diario",
   "shopee_ads_coletas",
+  // Financeiro V3 (migration 20261218): chaveadas só pela Conta.
+  "shopee_fechamento_ajustadas",
+  "financeiro_auditoria_eventos",
+  "financeiro_conferencias",
+  "financeiro_contestacoes",
 ];
 const registry = Object.fromEntries([
   ...move.map((t) => [t, "MOVE_TO_CANONICAL"]),

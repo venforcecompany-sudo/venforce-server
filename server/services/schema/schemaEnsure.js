@@ -516,6 +516,23 @@ async function ensureFinanceiroBibliotecaSchema(db = pool) {
     aplicarMigrationSerializada(chave, financeiroBibliotecaDdl(), FINANCEIRO_BIBLIOTECA_LOCK_KEY));
 }
 
+// Financeiro V3: versões ajustadas, conferências, contestações e auditoria.
+// Aditivo, 5 tabelas novas. Depende de 20261211. Garantida na primeira gravação.
+const FINANCEIRO_AJUSTES_MIGRATION = "20261218_financeiro_ajustes_auditoria.sql";
+const FINANCEIRO_AJUSTES_LOCK_KEY = "vf:schema:financeiro_ajustes_auditoria";
+const financeiroAjustesEmCurso = new WeakMap();
+
+function financeiroAjustesDdl() {
+  return fs.readFileSync(path.join(migrationsDir, FINANCEIRO_AJUSTES_MIGRATION), "utf8");
+}
+
+async function ensureFinanceiroAjustesSchema(db = pool) {
+  return singleFlight(financeiroAjustesEmCurso, db, async (chave) => {
+    await ensureShopeeFechamentoApiSchema(chave);
+    await aplicarMigrationSerializada(chave, financeiroAjustesDdl(), FINANCEIRO_AJUSTES_LOCK_KEY);
+  });
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // BLOCO 18 — GOVERNANÇA DE MIGRATIONS (inventário legível por máquina)
 // ───────────────────────────────────────────────────────────────────────────
@@ -850,6 +867,23 @@ const MIGRATIONS_INVENTARIO = [
     rollback: "DROP TABLE financeiro_biblioteca_itens, financeiro_biblioteca_pastas (nenhuma tabela existente é alterada)",
   },
   {
+    arquivo: FINANCEIRO_AJUSTES_MIGRATION,
+    descricao:
+      "cria shopee_fechamento_ajustadas (cálculo salvo + operações tipadas, imutável), " +
+      "financeiro_auditoria_eventos (somente inclusão), financeiro_conferencias, " +
+      "financeiro_contestacoes e financeiro_contestacao_mensagens",
+    tipo: "estrutural-aditiva",
+    auto: true,
+    runner: "schemaEnsure.ensureFinanceiroAjustesSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito: "20261211 (garantida antes pelo próprio runner); FK para cliente_contas guardada por to_regclass. Aplicada na primeira gravação, serializada por pg_advisory_xact_lock",
+    rollback:
+      "DROP TABLE financeiro_contestacao_mensagens, financeiro_contestacoes, financeiro_conferencias, " +
+      "financeiro_auditoria_eventos, shopee_fechamento_ajustadas; DROP FUNCTION financeiro_registro_imutavel(), " +
+      "shopee_ajustada_imutavel() (nenhuma tabela existente é alterada)",
+  },
+  {
     arquivo: FINANCEIRO_CENARIOS_REVISOES_MIGRATION,
     descricao:
       "cria entregas_cliente_revisoes (cópia imutável da entrega ANTES de substituir o conteúdo, " +
@@ -910,6 +944,7 @@ module.exports = {
   ensureFinanceiroCenariosRevisoesSchema,
   ensureShopeeAdsDiarioSchema,
   ensureFinanceiroBibliotecaSchema,
+  ensureFinanceiroAjustesSchema,
   ensureEntregasClienteSchema,
   ENTREGAS_CLIENTE_DDL,
   ensureAnunciosMargemProjetadaSnapshotSchema,
