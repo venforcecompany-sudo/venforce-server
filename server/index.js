@@ -123,6 +123,7 @@ const shopeeRoutes = require("./routes/shopeeRoutes");
 const shopeeFlashSaleRoutes = require("./routes/shopeeFlashSaleRoutes");
 const shopeeFlashSaleRecorrenciaRoutes = require("./routes/shopeeFlashSaleRecorrenciaRoutes");
 const integracoesMatrizRoutes = require("./routes/integracoesMatrizRoutes");
+const centralIntegracoesRoutes = require("./routes/centralIntegracoesRoutes");
 const sellerRoutes = require("./routes/sellerRoutes");
 const { ensureCentralVendasTables } = require("./services/centralVendas/centralVendasRepository");
 const centralVendasNoturnoScheduler = require("./services/centralVendas/centralVendasNoturnoScheduler");
@@ -908,6 +909,8 @@ app.use("/shopee", shopeeRoutes);
 app.use("/shopee/live/flash-sale", shopeeFlashSaleRoutes);
 app.use("/shopee/live/flash-sale", shopeeFlashSaleRecorrenciaRoutes);
 app.use("/integracoes", integracoesMatrizRoutes);
+// Central de Integrações: só responde com CENTRAL_INTEGRACOES_ENABLED=true.
+app.use("/integracoes", centralIntegracoesRoutes.createRouter());
 app.use("/", automacoesRoutes);
 app.use("/", entregasClienteRoutes);
 // Link do seller (upagem ML): GET/POST /public/pedidos-seller/:token, sem login.
