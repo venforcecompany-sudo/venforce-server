@@ -12,7 +12,8 @@
     "dev:cliente-360-v3": "vite --mode cliente-360-v3",
     "dev:painel-contas": "vite --mode painel-contas",
     "dev:chat-ia": "vite --mode chat-ia",
-    "build": "npm run build:cliente-360 && npm run build:full && npm run build:visao && npm run build:financeiro && npm run build:cliente-360-v3 && npm run build:painel-contas && npm run build:chat-ia",
+    "dev:central-integracoes": "vite --mode central-integracoes",
+    "build": "npm run build:cliente-360 && npm run build:full && npm run build:visao && npm run build:financeiro && npm run build:cliente-360-v3 && npm run build:painel-contas && npm run build:chat-ia && npm run build:central-integracoes",
     "build:cliente-360": "node scripts/clean-assets.mjs cliente-360-react && vite build --mode cliente-360-react",
     "build:full": "node scripts/clean-assets.mjs full-gestao && vite build --mode full-gestao",
     "build:visao": "node scripts/clean-assets.mjs visao && vite build --mode visao",
@@ -20,6 +21,7 @@
     "build:cliente-360-v3": "node scripts/clean-assets.mjs cliente-360-v3 && vite build --mode cliente-360-v3",
     "build:painel-contas": "node scripts/clean-assets.mjs painel-contas && vite build --mode painel-contas",
     "build:chat-ia": "node scripts/clean-assets.mjs chat-ia && vite build --mode chat-ia",
+    "build:central-integracoes": "node scripts/clean-assets.mjs central-integracoes && vite build --mode central-integracoes",
     "preview": "vite preview",
     "test": "vitest run"
   },

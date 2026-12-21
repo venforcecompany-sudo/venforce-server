@@ -27,11 +27,14 @@ function resolverApiBase() {
 export const API_BASE = resolverApiBase();
 
 export class ApiError extends Error {
-  constructor(mensagem, { status = 0, codigo = "erro_api" } = {}) {
+  constructor(mensagem, { status = 0, codigo = "erro_api", corpo = null } = {}) {
     super(mensagem);
     this.name = "ApiError";
     this.status = status;
     this.codigo = codigo;
+    // Código e texto como vieram do servidor (null quando não houve resposta).
+    this.codigoServidor = corpo?.code || corpo?.codigo || null;
+    this.mensagemServidor = corpo?.erro || null;
   }
 }
 
@@ -100,9 +103,6 @@ export async function requisitar(caminho, { metodo = "GET", params, body, signal
     irParaLogin();
     throw new ApiError("Sessão expirada. Faça login novamente.", { status: 401, codigo: "nao_autenticado" });
   }
-  if (resposta.status === 403) {
-    throw new ApiError("Você não tem permissão para ver este cliente.", { status: 403, codigo: "sem_permissao" });
-  }
 
   let dados = null;
   try {
@@ -111,10 +111,15 @@ export async function requisitar(caminho, { metodo = "GET", params, body, signal
     dados = null;
   }
 
+  if (resposta.status === 403) {
+    throw new ApiError("Você não tem permissão para ver este cliente.", { status: 403, codigo: "sem_permissao", corpo: dados });
+  }
+
   if (!resposta.ok || dados?.ok === false) {
     throw new ApiError(dados?.erro || `Falha na requisição (HTTP ${resposta.status}).`, {
       status: resposta.status,
       codigo: resposta.status === 404 ? "nao_encontrado" : "erro_api",
+      corpo: dados,
     });
   }
 
