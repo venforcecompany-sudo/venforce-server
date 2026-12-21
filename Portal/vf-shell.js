@@ -96,6 +96,9 @@ export const GLOBAIS = [
   // escolhidos antes (Auditoria Painel_Controle_Contas_Squads §13/§16).
   { id: "painel-contas", label: "Painel de Contas", rota: "painel-contas.html" },
   { id: "bases", label: "Bases", rota: "bases.html" },
+  // Central de Integrações — só entra no menu quando GET /integracoes/config diz
+  // que está liberada para quem está logado (CENTRAL_INTEGRACOES_ENABLED).
+  { id: "central-integracoes", label: "Central de Integrações", rota: "central-integracoes.html", integracoesUi: true },
   // Sentinel — fila de incidentes (margem/custo/leitura) por carteira. GLOBAL como
   // Carteira/Painel de Contas: filtra por Squad/conta na própria tela e aceita
   // ?cliente=&conta= como pré-filtro; a autorização é toda da API /sentinel.
@@ -216,6 +219,8 @@ const ICONS = {
   "clientes-contas": '<rect x="3" y="7" width="18" height="13" rx="2"></rect><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path><path d="M3 13h18"></path>',
   // Relatórios — documento com linhas
   relatorios: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><path d="M14 3v6h6"></path><path d="M8 13h8"></path><path d="M8 17h5"></path>',
+  // Central de Integrações — tomada (conexão)
+  "central-integracoes": '<path d="M9 2v6"></path><path d="M15 2v6"></path><path d="M6 8h12v3a6 6 0 0 1-12 0z"></path><path d="M12 17v5"></path>',
   sentinel: '<path d="M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z"></path><path d="M9 12l2 2 4-4"></path>',
   bases: '<ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M20 12c0 1.66-3.6 3-8 3s-8-1.34-8-3"></path><path d="M4 5v14c0 1.66 3.6 3 8 3s8-1.34 8-3V5"></path>',
   ferramentas: '<path d="M14.7 6.3a4 4 0 1 0-5.4 5.4L2 19l3 3 7.3-7.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"></path>',
@@ -395,7 +400,7 @@ export const GRUPOS_NAV = [
   { titulo: "Operação", ids: ["visao", "painel-contas"] },
   { titulo: "Performance", ids: ["central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc"] },
   { titulo: "Execução", ids: ["automacoes", "ferramentas", "shopee-flash-sale"] },
-  { titulo: "Gestão", ids: ["pessoas", "clientes-contas", "relatorios", "bases", "feedback"] },
+  { titulo: "Gestão", ids: ["pessoas", "clientes-contas", "central-integracoes", "relatorios", "bases", "feedback"] },
 ];
 
 // Navegação do ROLE global `admin`: o menu novo (GRUPOS_NAV) MAIS as ferramentas operacionais
@@ -693,6 +698,7 @@ export function createVfShell(options = {}) {
   const getUser = options.getUser || readUser;
   const storage = options.storage || safeLocalStorage();
   let unificacaoUiEnabled = options.unificacaoUiEnabled === true;
+  let integracoesUiEnabled = false;
 
   const dom = options.dom || buildShellDom();
   if (!dom) return null; // abortou: .vf-sidebar (layout.js) já presente
@@ -1208,7 +1214,7 @@ export function createVfShell(options = {}) {
     // disponível para quem era GLOBAIS) — só decidida por id agora.
     gruposNavPara(user.role).forEach((grupo) => {
       const papelAtual = String(user.role || "").toLowerCase();
-      const itens = grupo.ids.map(porId).filter(Boolean).filter((mod) => !mod.papeis || mod.papeis.includes(papelAtual));
+      const itens = grupo.ids.map(porId).filter(Boolean).filter((mod) => (!mod.papeis || mod.papeis.includes(papelAtual)) && (!mod.integracoesUi || integracoesUiEnabled));
       const disponiveis = [];
       const indisponiveis = [];
       itens.forEach((mod) => {
@@ -1808,6 +1814,12 @@ export function createVfShell(options = {}) {
       unificacaoUiEnabled = next;
       render(ctxStore.getSnapshot());
     },
+    setIntegracoesUiEnabled(value) {
+      const next = value === true;
+      if (next === integracoesUiEnabled) return;
+      integracoesUiEnabled = next;
+      render(ctxStore.getSnapshot());
+    },
     render,
     dom,
     abrirOperacao: () => abrirDropdown("operacao"),
@@ -1906,6 +1918,10 @@ function bootProduction() {
       }
     }).catch(() => { /* flag indisponível mantém apenas este item oculto */ });
   }
+  // O servidor decide (flag + papel). Sem resposta, o item continua fora do menu.
+  vfApi.get("/integracoes/config")
+    .then((r) => shell.setIntegracoesUiEnabled(r?.habilitada === true))
+    .catch(() => {});
   return shell;
 }
 
