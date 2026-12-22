@@ -694,6 +694,48 @@ async function esperarPutDepois(cdp, antes) {
   return cdp.evaluate(`${puts}.pop().corpo.dados`);
 }
 
+function rascunhoVariacoes(id, variations, dadosExtra) {
+  return {
+    id, clienteSlug: "loja", clienteContaId: 7, origem: "zero", origemRef: null,
+    titulo: "Produto variações " + id, status: "rascunho", versao: 1,
+    atualizadoEm: new Date().toISOString(),
+    dados: Object.assign({
+      title: "Produto variações " + id, category_id: "MLB2", category_name: "Fones",
+      condition: "new", listing_type_id: "gold_special", price: 50, available_quantity: 3,
+      pictures: [{ source: "https://img.test/principal-" + id + ".jpg" }],
+      attributes: [{ id: "BRAND", value_name: "Marca X" }, { id: "MODEL", value_name: "M1" }],
+      variations: variations,
+    }, dadosExtra || {}),
+  };
+}
+function varCom(rotulo, pictures, extra) {
+  const out = {
+    id: "v" + Math.random().toString(36).slice(2, 8),
+    attribute_combinations: rotulo ? [{ id: "COLOR", name: "Cor", value_id: "52049", value_name: rotulo }] : [],
+    pictures: pictures || [],
+  };
+  return Object.assign(out, extra || {});
+}
+const fotoSrc = (src) => ({ source: src });
+const fotoId = (id) => ({ id, url: "https://img.test/" + String(id).toLowerCase() + ".jpg" });
+
+async function abrirRascunhoVariacoes(cdp, porta, rascunho, esperarPut) {
+  await cdp.evaluate(`(function () {
+    F.db[${rascunho.id}] = ${JSON.stringify(rascunho)};
+    sessionStorage.setItem("fdb", "1");
+    sessionStorage.setItem("fdb-dados", JSON.stringify(F.db));
+  })()`);
+  await abrir(cdp, porta, "?cliente=loja&rascunho=" + rascunho.id);
+  await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q("#cam-attr-MODEL")} && document.querySelectorAll(".cam-var-card").length === ${rascunho.dados.variations.length} && ${q("#cam-var-add")}`, "rascunho de variações não abriu");
+  if (esperarPut === false) {
+    await sleep(250);
+    return cdp.evaluate(`${puts}.length`);
+  }
+  await waitFor(cdp, `${puts}.length >= 1`, "padrões iniciais não salvaram");
+  await sleep(250);
+  return cdp.evaluate(`${puts}.length`);
+}
+
 async function run() {
   let usarRealImagens = false;
   const server = await startServer({ usarRealImagens: () => usarRealImagens });
@@ -1707,10 +1749,579 @@ async function run() {
       assert.match(txt, /15 × 10 × 5 cm · 0,2 kg · 3×/);
     });
 
-    await check("CB1 — cache-bust ?v=20261221-2 no js e no css", async () => {
+    await check("CF1 — botão 'Copiar fotos de…' só com 2+ variações e some ao sobrar 1", async () => {
+      const r1 = rascunhoVariacoes(60, [varCom("Preto", [fotoSrc("https://img.test/cf1-a.jpg")])]);
+      await abrirRascunhoVariacoes(cdp, porta, r1);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".cam-var-copiar").length`), 0, "botão apareceu com 1 variação");
+      const r2 = rascunhoVariacoes(61, [
+        varCom("Preto", [fotoSrc("https://img.test/cf1-b.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf1-c.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r2);
+      const info = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-var-copiar")).map(function (b) {
+        return { texto: b.textContent, type: b.getAttribute("type"), classes: b.className, idx: b.getAttribute("data-idx") };
+      })`);
+      assert.strictEqual(info.length, 2, "deveria ter um botão por card");
+      info.forEach((b, i) => {
+        assert.strictEqual(b.texto, "Copiar fotos de…");
+        assert.strictEqual(b.type, "button");
+        assert.ok(/\bvf-btn\b/.test(b.classes) && /\bvf-btn--ghost\b/.test(b.classes) && /\bvf-btn--sm\b/.test(b.classes) && /\bcam-var-copiar\b/.test(b.classes), "classes erradas: " + b.classes);
+        assert.strictEqual(b.idx, String(i));
+      });
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-remove');
+      await waitFor(cdp, `document.querySelectorAll(".cam-var-card").length === 1`, "não removeu");
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".cam-var-copiar").length`), 0, "botão ficou com 1 variação");
+    });
+
+    await check("CF2 — popover lista só as outras, na ordem, com rótulo, contagem, singular e sem fotos", async () => {
+      const r = rascunhoVariacoes(62, [
+        varCom("Preto", [fotoId("A1"), fotoSrc("https://img.test/a2.jpg")]),
+        varCom("", [fotoSrc("https://img.test/b1.jpg")]),
+        varCom("Azul", []),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      await digitar(cdp, '.cam-var-card[data-idx="0"] .cam-var-attr[data-attr="COLOR"]', "Verde");
+      await clicar(cdp, '.cam-var-card[data-idx="2"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu");
+      const aberto = await cdp.evaluate(`(function () {
+        var menu = document.querySelector(".cam-var-copiar-menu");
+        var btn = document.querySelector('.cam-var-card[data-idx="2"] .cam-var-copiar');
+        var ops = Array.prototype.slice.call(menu.querySelectorAll(".cam-var-copiar-op"));
+        return {
+          id: menu.id,
+          role: menu.getAttribute("role"),
+          label: menu.getAttribute("aria-label"),
+          expanded: btn.getAttribute("aria-expanded"),
+          controls: btn.getAttribute("aria-controls"),
+          opIds: ops.map(function (o) { return o.getAttribute("data-origem"); }),
+          texts: ops.map(function (o) { return o.textContent; }),
+          disabled: ops.map(function (o) { return o.disabled; }),
+          foco: document.activeElement === ops[0]
+        };
+      })()`);
+      assert.strictEqual(aberto.role, "group");
+      assert.strictEqual(aberto.label, "Copiar fotos de");
+      assert.strictEqual(aberto.expanded, "true");
+      assert.strictEqual(aberto.controls, aberto.id);
+      assert.deepStrictEqual(aberto.opIds, ["0", "1"]);
+      assert.deepStrictEqual(aberto.texts, ["Verde · 2 fotos", "Variação 2 · 1 foto"]);
+      assert.deepStrictEqual(aberto.disabled, [false, false]);
+      assert.strictEqual(aberto.foco, true, "foco não foi para a primeira opção");
+      await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "Esc não fechou");
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu no card 0");
+      const ops2 = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-var-copiar-menu .cam-var-copiar-op")).map(function (o) { return { origem: o.getAttribute("data-origem"), texto: o.textContent, disabled: o.disabled }; })`);
+      assert.deepStrictEqual(ops2, [
+        { origem: "1", texto: "Variação 2 · 1 foto", disabled: false },
+        { origem: "2", texto: "Azul · sem fotos", disabled: true },
+      ]);
+      await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+    });
+
+    await check("CF3 — sem outra com fotos: botão desabilitado com title; upload habilita sem re-render; remover desabilita", async () => {
+      usarRealImagens = true;
+      try {
+        const r = rascunhoVariacoes(63, [
+          varCom("Preto", [fotoSrc("https://img.test/cf3-a.jpg")]),
+          varCom("Azul", []),
+        ]);
+        await abrirRascunhoVariacoes(cdp, porta, r);
+        await waitFor(cdp, `document.querySelector('.cam-var-card[data-idx="1"] .pif-drop')`, "componente real não montou");
+        const estado = await cdp.evaluate(`(function () {
+          var b0 = document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar');
+          var b1 = document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar');
+          return { d0: b0.disabled, t0: b0.getAttribute("title"), d1: b1.disabled };
+        })()`);
+        assert.strictEqual(estado.d0, true, "card 0 deveria estar desabilitado (outra sem fotos)");
+        assert.strictEqual(estado.t0, "Nenhuma outra variação tem fotos");
+        assert.strictEqual(estado.d1, false, "card 1 deveria estar habilitado");
+        await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"]').__marca = 1`);
+        await soltarArquivo(cdp, '.cam-var-card[data-idx="1"] .pif-drop', "cf3.png");
+        await waitFor(cdp, `F.chamadas.some(function (c) { return c.metodo === "POST" && c.url.indexOf("/fotos?") >= 0; })`, "upload não chamado");
+        await waitFor(cdp, `!document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').disabled`, "botão não habilitou depois do upload");
+        assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"]').__marca === 1`), true, "a tela foi re-renderizada");
+        assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').getAttribute("title")`), null);
+        await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .pif-item--photo button[data-action="remove"]').click()`);
+        await waitFor(cdp, `document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').disabled`, "botão não desabilitou depois de remover");
+        assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').getAttribute("title")`), "Nenhuma outra variação tem fotos");
+      } finally { usarRealImagens = false; }
+    });
+
+    await check("CF4 — destino vazio copia sem confirmar, na ordem, com cópia independente e um único PUT", async () => {
+      const r = rascunhoVariacoes(64, [
+        varCom("Preto", [fotoId("P1"), fotoSrc("https://img.test/s1.jpg")]),
+        varCom("Azul", []),
+      ]);
+      const n = await abrirRascunhoVariacoes(cdp, porta, r);
+      await cdp.evaluate(`window.__conf = 0; VF.confirm = function () { window.__conf += 1; return Promise.resolve(true); }`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `F.chamadas.filter(c => c.metodo === "PUT").length > ${n}`, "cópia não salvou");
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent === "Fotos copiadas de Preto"; })`, "toast da cópia não apareceu");
+      assert.strictEqual(await cdp.evaluate(`window.__conf`), 0, "pediu confirmação com destino vazio");
+      const esperado = [
+        { id: "P1", url: "https://img.test/p1.jpg" },
+        { source: "https://img.test/s1.jpg" },
+      ];
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), ["https://img.test/p1.jpg", "https://img.test/s1.jpg"]);
+      const put = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+      assert.deepStrictEqual(put[1].pictures, esperado, "fotos do destino fora de ordem ou tipo");
+      assert.deepStrictEqual(put[0].pictures, esperado, "origem mudou");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar')`), true, "foco não voltou ao botão do destino");
+      await sleep(1500);
+      assert.strictEqual(await cdp.evaluate(`${puts}.length`), n + 1, "mais de um PUT para a cópia");
+    });
+
+    await check("CF5 — cópia independente no componente real: editar o destino não mexe na origem e vice-versa", async () => {
+      usarRealImagens = true;
+      try {
+        const r = rascunhoVariacoes(65, [
+          varCom("Preto", [fotoSrc("https://img.test/o1.jpg"), fotoSrc("https://img.test/o2.jpg")]),
+          varCom("Azul", []),
+        ]);
+        let n = await abrirRascunhoVariacoes(cdp, porta, r);
+        await waitFor(cdp, `document.querySelector('.cam-var-card[data-idx="1"] .pif-drop')`, "componente real não montou");
+        await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+        await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+        await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+        await waitFor(cdp, `${puts}.length > ${n}`, "cópia não salvou");
+        n = await cdp.evaluate(`${puts}.length`);
+        await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .pif-item--photo button[data-action="remove"]').click()`);
+        await waitFor(cdp, `${puts}.length > ${n}`, "remoção no destino não salvou");
+        let v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+        assert.deepStrictEqual(v[0].pictures, [{ source: "https://img.test/o1.jpg" }, { source: "https://img.test/o2.jpg" }], "origem foi afetada pelo destino");
+        assert.deepStrictEqual(v[1].pictures, [{ source: "https://img.test/o2.jpg" }], "destino errado depois de remover");
+        assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="0"] .pif-item--photo .pif-thumb img')).map(function (i) { return i.getAttribute("src"); }).join(",")`), "https://img.test/o1.jpg,https://img.test/o2.jpg", "origem mudou na tela");
+        n = await cdp.evaluate(`${puts}.length`);
+        await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"] .pif-item--photo button[data-action="right"]').click()`);
+        await waitFor(cdp, `${puts}.length > ${n}`, "reordenação na origem não salvou");
+        v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+        assert.deepStrictEqual(v[0].pictures, [{ source: "https://img.test/o2.jpg" }, { source: "https://img.test/o1.jpg" }], "origem não reordenou");
+        assert.deepStrictEqual(v[1].pictures, [{ source: "https://img.test/o2.jpg" }], "destino foi afetado pela origem");
+      } finally { usarRealImagens = false; }
+    });
+
+    await check("CF6 — destino com fotos: uma confirmação com a mensagem exata; cancelar não muda nada; confirmar substitui", async () => {
+      const r = rascunhoVariacoes(66, [
+        varCom("Preto", [fotoSrc("https://img.test/cf6-o1.jpg"), fotoSrc("https://img.test/cf6-o2.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf6-d1.jpg")], { picture_ids: ["IDDEST"] }),
+      ]);
+      let n = await abrirRascunhoVariacoes(cdp, porta, r);
+      await cdp.evaluate(`window.__confChamadas = []; window.__confResp = false; VF.confirm = function (o) { window.__confChamadas.push(o); return Promise.resolve(window.__confResp); }`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `window.__confChamadas.length === 1`, "confirmação não apareceu");
+      const conf = await cdp.evaluate(`window.__confChamadas[0]`);
+      assert.deepStrictEqual(conf, { title: "Substituir fotos?", message: "Substituir as 1 foto(s) desta variação pelas da escolhida?", confirmLabel: "Substituir", cancelLabel: "Manter" });
+      await sleep(1600);
+      assert.strictEqual(await cdp.evaluate(`${puts}.length`), n, "cancelar gerou PUT");
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), ["https://img.test/cf6-d1.jpg"], "cancelar mudou as fotos");
+      await digitar(cdp, "#cam-price", "55");
+      await waitFor(cdp, `${puts}.length > ${n}`, "edição após cancelar não salvou");
+      let v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+      assert.deepStrictEqual(v[1].picture_ids, ["IDDEST"], "cancelar limpou picture_ids");
+      assert.deepStrictEqual(v[1].pictures, [{ source: "https://img.test/cf6-d1.jpg" }], "cancelar mudou fotos no PUT");
+      n = await cdp.evaluate(`${puts}.length`);
+      await cdp.evaluate(`window.__confResp = true`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu de novo");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `window.__confChamadas.length === 2`, "segunda confirmação não apareceu");
+      await waitFor(cdp, `${puts}.length > ${n}`, "confirmar não salvou");
+      v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+      assert.deepStrictEqual(v[1].pictures, [{ source: "https://img.test/cf6-o1.jpg" }, { source: "https://img.test/cf6-o2.jpg" }], "confirmar não substituiu");
+      assert.strictEqual(v[1].picture_ids, undefined, "destino manteve picture_ids");
+      assert.strictEqual(await cdp.evaluate(`window.__confChamadas.length`), 2, "mais de uma confirmação por cópia");
+    });
+
+    await check("CF7 — picture_ids: cópia zera no destino, mantém na origem e não volta ao remover as fotos", async () => {
+      usarRealImagens = true;
+      try {
+        const r = rascunhoVariacoes(67, [
+          varCom("Preto", [fotoSrc("https://img.test/cf7-o1.jpg"), fotoSrc("https://img.test/cf7-o2.jpg")], { picture_ids: ["ORIG1", "ORIG2"] }),
+          varCom("Azul", [fotoSrc("https://img.test/cf7-d1.jpg")], { picture_ids: ["DEST1"] }),
+        ]);
+        let n = await abrirRascunhoVariacoes(cdp, porta, r);
+        await cdp.evaluate(`VF.confirm = function () { return Promise.resolve(true); }`);
+        await waitFor(cdp, `document.querySelector('.cam-var-card[data-idx="1"] .pif-drop')`, "componente real não montou");
+        await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+        await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+        await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+        await waitFor(cdp, `${puts}.length > ${n}`, "cópia não salvou");
+        let v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+        assert.strictEqual(v[1].picture_ids, undefined, "destino manteve picture_ids no PUT");
+        assert.deepStrictEqual(v[1].pictures, [{ source: "https://img.test/cf7-o1.jpg" }, { source: "https://img.test/cf7-o2.jpg" }]);
+        assert.deepStrictEqual(v[0].picture_ids, ["ORIG1", "ORIG2"], "origem perdeu picture_ids");
+        assert.deepStrictEqual(v[0].pictures, [{ source: "https://img.test/cf7-o1.jpg" }, { source: "https://img.test/cf7-o2.jpg" }], "origem mudou");
+        n = await cdp.evaluate(`${puts}.length`);
+        for (let i = 0; i < 2; i++) {
+          await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .pif-item--photo button[data-action="remove"]').click()`);
+          await sleep(60);
+        }
+        await waitFor(cdp, `${puts}.length > ${n}`, "remover fotos do destino não salvou");
+        await sleep(150);
+        v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+        assert.strictEqual(v[1].picture_ids, undefined, "picture_ids antigas voltaram ao remover");
+        assert.strictEqual(v[1].pictures, undefined, "destino ainda tem pictures");
+        assert.deepStrictEqual(v[0].picture_ids, ["ORIG1", "ORIG2"], "origem perdeu picture_ids depois");
+      } finally { usarRealImagens = false; }
+    });
+
+    await check("CF8 — rótulo com HTML aparece literal no popover e no toast e não executa", async () => {
+      const mal = '<img src=x onerror=window.__xss=1>';
+      const r = rascunhoVariacoes(68, [
+        varCom(mal, [fotoSrc("https://img.test/cf8.jpg")]),
+        varCom("Azul", []),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      await cdp.evaluate(`delete window.__xss`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu .cam-var-copiar-op")`, "popover não abriu");
+      const menu = await cdp.evaluate(`(function () {
+        var menu = document.querySelector(".cam-var-copiar-menu");
+        var op = menu.querySelector(".cam-var-copiar-op");
+        return { texto: op.textContent, imgs: menu.querySelectorAll("img").length, html: op.innerHTML };
+      })()`);
+      assert.strictEqual(menu.texto, mal + " · 1 foto");
+      assert.strictEqual(menu.imgs, 0, "HTML virou elemento no popover");
+      assert.ok(menu.html.indexOf("&lt;img") >= 0, "não apareceu escapado no innerHTML");
+      assert.strictEqual(await cdp.evaluate(`typeof window.__xss === "undefined"`), true, "script executou no popover");
+      const n = await cdp.evaluate(`${puts}.length`);
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `${puts}.length > ${n}`, "cópia não salvou");
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent === ${JSON.stringify("Fotos copiadas de " + mal)}; })`, "toast literal não apareceu");
+      const toast = await cdp.evaluate(`(function () {
+        var t = Array.prototype.slice.call(document.querySelectorAll(".vf-toast")).find(function (x) { return x.textContent.indexOf("Fotos copiadas de") >= 0; });
+        return { imgs: t ? t.querySelectorAll("img").length : -1, texto: t ? t.querySelector(".vf-toast__title").textContent : "" };
+      })()`);
+      assert.strictEqual(toast.texto, "Fotos copiadas de " + mal);
+      assert.strictEqual(toast.imgs, 0, "HTML virou elemento no toast");
+      assert.strictEqual(await cdp.evaluate(`typeof window.__xss === "undefined"`), true, "script executou no toast");
+    });
+
+    await check("CF9 — origem com 12 fotos: destino fica com as 10 primeiras (componente real)", async () => {
+      usarRealImagens = true;
+      try {
+        const doze = [];
+        for (let i = 1; i <= 12; i++) doze.push(fotoSrc("https://img.test/cf9-" + i + ".jpg"));
+        const r = rascunhoVariacoes(69, [varCom("Preto", doze), varCom("Azul", [])]);
+        const n = await abrirRascunhoVariacoes(cdp, porta, r);
+        await waitFor(cdp, `document.querySelector('.cam-var-card[data-idx="1"] .pif-drop')`, "componente real não montou");
+        await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+        await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+        await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+        await waitFor(cdp, `${puts}.length > ${n}`, "cópia não salvou");
+        const v = await cdp.evaluate(`${puts}.pop().corpo.dados.variations`);
+        assert.strictEqual(v[1].pictures.length, 10, "destino deveria ficar com 10 fotos");
+        assert.deepStrictEqual(v[1].pictures.map((p) => p.source), doze.slice(0, 10).map((p) => p.source), "não copiou as 10 primeiras na ordem");
+        assert.strictEqual(v[0].pictures.length, 12, "origem perdeu fotos");
+        assert.strictEqual(await cdp.evaluate(`document.querySelectorAll('.cam-var-card[data-idx="1"] .pif-item--photo').length`), 10, "tela do destino sem 10 fotos");
+      } finally { usarRealImagens = false; }
+    });
+
+    await check("CF10 — Esc devolve o foco, clique fora fecha, abrir outro fecha o primeiro e aria-expanded acompanha", async () => {
+      const r = rascunhoVariacoes(70, [
+        varCom("Preto", [fotoSrc("https://img.test/cf10-a.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf10-b.jpg")]),
+        varCom("Verde", [fotoSrc("https://img.test/cf10-c.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-copiar-op[data-origem="1"]')`), true, "foco não foi para a 1ª opção");
+      await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "Esc não fechou");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').getAttribute("aria-expanded")`), "false");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar')`), true, "foco não voltou ao botão");
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu de novo");
+      await cdp.evaluate(`document.querySelector("#cam-ed-title").dispatchEvent(new MouseEvent("click", { bubbles: true }))`);
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "clique fora não fechou");
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu");
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu") && document.querySelector(".cam-var-copiar-menu").querySelector('.cam-var-copiar-op[data-origem="0"]')`, "não abriu o segundo");
+      const estado = await cdp.evaluate(`(function () {
+        var menus = document.querySelectorAll(".cam-var-copiar-menu");
+        var b0 = document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar');
+        var b1 = document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar');
+        return { menus: menus.length, b0: b0.getAttribute("aria-expanded"), b1: b1.getAttribute("aria-expanded"),
+          origens: Array.prototype.slice.call(menus[0].querySelectorAll(".cam-var-copiar-op")).map(function (o) { return o.getAttribute("data-origem"); }) };
+      })()`);
+      assert.strictEqual(estado.menus, 1, "mais de um popover aberto");
+      assert.strictEqual(estado.b0, "false");
+      assert.strictEqual(estado.b1, "true");
+      assert.deepStrictEqual(estado.origens, ["0", "2"]);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "novo clique no botão não fechou");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar').getAttribute("aria-expanded")`), "false");
+    });
+
+    await check("CF11 — upload em andamento no destino e na origem: avisa e não copia", async () => {
+      const r = rascunhoVariacoes(71, [
+        varCom("Preto", [fotoSrc("https://img.test/cf11-o.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf11-d.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      await cdp.evaluate(`window.__conf = 0; VF.confirm = function () { window.__conf += 1; return Promise.resolve(true); }`);
+      await cdp.evaluate(`F.atrasoFotos = 1500`);
+      await soltarArquivo(cdp, '.cam-var-card[data-idx="1"] .cam-var-fotos-box .cam-drop-zone', "cf11-dest.png");
+      await waitFor(cdp, `F.chamadas.some(function (c) { return c.metodo === "POST" && c.url.indexOf("/fotos?") >= 0; })`, "upload do destino não começou");
+      const nPutAntes = await cdp.evaluate(`${puts}.length`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent === "Aguarde o envio das fotos terminar."; })`, "aviso não apareceu (destino)");
+      assert.strictEqual(await cdp.evaluate(`window.__conf`), 0, "confirmou com upload em andamento no destino");
+      assert.strictEqual(await cdp.evaluate(`${puts}.length`), nPutAntes, "copiou durante upload no destino");
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto').length`), 1, "destino mudou durante upload");
+      await waitFor(cdp, `${puts}.length > ${nPutAntes}`, "upload do destino não salvou");
+      await sleep(100);
+      await cdp.evaluate(`document.querySelectorAll(".vf-toast").forEach(function (t) { t.remove(); })`);
+      const postAntes = await cdp.evaluate(`F.chamadas.filter(function (c) { return c.metodo === "POST" && c.url.indexOf("/fotos?") >= 0; }).length`);
+      await soltarArquivo(cdp, '.cam-var-card[data-idx="0"] .cam-var-fotos-box .cam-drop-zone', "cf11-orig.png");
+      await waitFor(cdp, `F.chamadas.filter(function (c) { return c.metodo === "POST" && c.url.indexOf("/fotos?") >= 0; }).length > ${postAntes}`, "upload da origem não começou");
+      const nPutAntes2 = await cdp.evaluate(`${puts}.length`);
+      const fotosDestAntes = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu (origem ocupada)");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent === "Aguarde o envio das fotos terminar."; })`, "aviso não apareceu (origem)");
+      assert.strictEqual(await cdp.evaluate(`window.__conf`), 0, "confirmou com upload em andamento na origem");
+      assert.strictEqual(await cdp.evaluate(`${puts}.length`), nPutAntes2, "copiou durante upload na origem");
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), fotosDestAntes, "destino mudou durante upload na origem");
+      await waitFor(cdp, `${puts}.length > ${nPutAntes2}`, "upload da origem não salvou");
+    });
+
+    await check("CF12 — publicado sem botão; conflito fecha o popover e some; recarregar traz de volta; mudança durante a confirmação não copia", async () => {
+      const rPub = rascunhoVariacoes(72, [
+        varCom("Preto", [fotoSrc("https://img.test/cf12-pub-a.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf12-pub-b.jpg")]),
+      ]);
+      rPub.status = "publicado";
+      await abrirRascunhoVariacoes(cdp, porta, rPub, false);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".cam-var-card").length`), 2, "publicado não mostrou os cards");
+      assert.strictEqual(await cdp.evaluate(visivel(".cam-var-copiar")), false, "botão visível em publicado");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-var-copiar")).every(function (b) { return b.hidden; })`), true, "botão não oculto em publicado");
+
+      const rC = rascunhoVariacoes(73, [
+        varCom("Preto", [fotoSrc("https://img.test/cf12-ca.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf12-cb.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, rC);
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu antes do conflito");
+      await cdp.evaluate(`F.conflito = true`);
+      await digitar(cdp, "#cam-price", "51");
+      await waitFor(cdp, visivel("#cam-conflict"), "conflito não apareceu");
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "popover não fechou no conflito");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-var-copiar")).every(function (b) { return b.hidden; })`), true, "botão não sumiu no conflito");
+      await cdp.evaluate(`F.conflito = false`);
+      await clicar(cdp, "#cam-conflict-reload");
+      await waitFor(cdp, `${q("#cam-conflict")}.hidden && document.querySelectorAll(".cam-var-copiar").length === 2 && !document.querySelector(".cam-var-copiar").hidden && !document.querySelector(".cam-var-copiar").disabled`, "recarregar não trouxe os botões de volta");
+
+      const rD = rascunhoVariacoes(74, [
+        varCom("Preto", [fotoSrc("https://img.test/cf12-o.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf12-d.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, rD);
+      await cdp.evaluate(`window.__confResolve = null; VF.confirm = function () { return new Promise(function (res) { window.__confResolve = res; }); }`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `typeof window.__confResolve === "function"`, "confirmação não abriu");
+      await cdp.evaluate(`F.conflito = true`);
+      await digitar(cdp, "#cam-price", "52");
+      await waitFor(cdp, visivel("#cam-conflict"), "conflito durante confirmação não apareceu");
+      await cdp.evaluate(`window.__confResolve(true)`);
+      await sleep(250);
+      assert.deepStrictEqual(await cdp.evaluate(`F.db[74].dados.variations[1].pictures`), [{ source: "https://img.test/cf12-d.jpg" }], "copiou depois do conflito");
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), ["https://img.test/cf12-d.jpg"], "tela mudou depois do conflito");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent.indexOf("Fotos copiadas de") === 0; })`), false, "deu toast de cópia após conflito");
+
+      const rE = rascunhoVariacoes(75, [
+        varCom("Preto", [fotoSrc("https://img.test/cf12-po.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf12-pd.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, rE);
+      await waitFor(cdp, `!${q("#cam-publish")}.disabled`, "publicar não habilitou");
+      await cdp.evaluate(`window.__confResolve = null; VF.confirm = function () { return new Promise(function (res) { window.__confResolve = res; }); }`);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `typeof window.__confResolve === "function"`, "confirmação não abriu");
+      await clicar(cdp, "#cam-publish");
+      await waitFor(cdp, `${q("#cam-success")} && !${q("#cam-success")}.hidden`, "publicação não concluiu");
+      await cdp.evaluate(`window.__confResolve(true)`);
+      await sleep(250);
+      assert.deepStrictEqual(await cdp.evaluate(`F.db[75].dados.variations[1].pictures`), [{ source: "https://img.test/cf12-pd.jpg" }], "copiou depois de publicar");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-var-copiar")).every(function (b) { return b.hidden; })`), true, "botões visíveis após publicar");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title")).some(function (t) { return t.textContent.indexOf("Fotos copiadas de") === 0; })`), false, "deu toast de cópia após publicar");
+    });
+
+    await check("CF13 — SELLER_PACKAGE_* do rascunho continua no PUT gerado pela cópia", async () => {
+      const attrs = [
+        { id: "BRAND", value_name: "Marca X" },
+        { id: "MODEL", value_name: "M1" },
+        { id: "SELLER_PACKAGE_LENGTH", value_name: "20 cm", value_struct: { number: 20, unit: "cm" } },
+        { id: "SELLER_PACKAGE_WIDTH", value_name: "15 cm", value_struct: { number: 15, unit: "cm" } },
+        { id: "SELLER_PACKAGE_HEIGHT", value_name: "10 cm", value_struct: { number: 10, unit: "cm" } },
+        { id: "SELLER_PACKAGE_WEIGHT", value_name: "300 g", value_struct: { number: 300, unit: "g" } },
+      ];
+      const r = rascunhoVariacoes(76, [
+        varCom("Preto", [fotoSrc("https://img.test/cf13-o.jpg")]),
+        varCom("Azul", []),
+      ], { attributes: attrs });
+      const n = await abrirRascunhoVariacoes(cdp, porta, r);
+      await waitFor(cdp, `${q("#cam-embalagem-comprimento")}.value === "20" && ${q("#cam-embalagem-peso")}.value === "0.3"`, "medidas não carregaram");
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `${puts}.length > ${n}`, "cópia não salvou");
+      const attrsPut = await cdp.evaluate(`${puts}.pop().corpo.dados.attributes`);
+      const porId = {};
+      attrsPut.forEach((a) => { if (a && a.id) porId[a.id] = a; });
+      assert.ok(porId.SELLER_PACKAGE_LENGTH && porId.SELLER_PACKAGE_LENGTH.value_struct && porId.SELLER_PACKAGE_LENGTH.value_struct.number === 20, "comprimento perdido: " + JSON.stringify(porId.SELLER_PACKAGE_LENGTH));
+      assert.ok(porId.SELLER_PACKAGE_WIDTH && porId.SELLER_PACKAGE_WIDTH.value_struct && porId.SELLER_PACKAGE_WIDTH.value_struct.number === 15, "largura perdida");
+      assert.ok(porId.SELLER_PACKAGE_HEIGHT && porId.SELLER_PACKAGE_HEIGHT.value_struct && porId.SELLER_PACKAGE_HEIGHT.value_struct.number === 10, "altura perdida");
+      assert.ok(porId.SELLER_PACKAGE_WEIGHT && porId.SELLER_PACKAGE_WEIGHT.value_struct && porId.SELLER_PACKAGE_WEIGHT.value_struct.number === 300, "peso perdido: " + JSON.stringify(porId.SELLER_PACKAGE_WEIGHT));
+    });
+
+    await check("CF14 — popover em 1024px e 390px: sem rolagem horizontal, dentro da viewport e sem corte/cobertura", async () => {
+      const r = rascunhoVariacoes(77, [
+        varCom("Preto acetinado com detalhes dourados e tampa de rosca reforçada", [fotoSrc("https://img.test/cf14-a.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf14-b.jpg")]),
+        varCom("Verde escuro", [fotoSrc("https://img.test/cf14-c.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      try {
+        for (const vp of [{ width: 1024, height: 800, mobile: false }, { width: 390, height: 844, mobile: true }]) {
+          await cdp.send("Emulation.setDeviceMetricsOverride", { width: vp.width, height: vp.height, deviceScaleFactor: 1, mobile: vp.mobile });
+          await sleep(200);
+          await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar').scrollIntoView({ block: "center", behavior: "instant" })`);
+          await sleep(100);
+          await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+          await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu em " + vp.width);
+          const m = await cdp.evaluate(`(function () {
+            var menu = document.querySelector(".cam-var-copiar-menu");
+            var r = menu.getBoundingClientRect();
+            var ops = menu.querySelectorAll(".cam-var-copiar-op");
+            var last = ops[ops.length - 1];
+            var b = last.getBoundingClientRect();
+            var x = b.left + b.width / 2;
+            var y = b.top + b.height / 2;
+            var hit = document.elementFromPoint(x, y);
+            return {
+              scrollW: document.documentElement.scrollWidth,
+              innerW: window.innerWidth,
+              left: r.left, right: r.right,
+              lastLeft: b.left, lastRight: b.right, lastTop: b.top, lastBottom: b.bottom,
+              hit: hit === last || (hit && last.contains(hit)),
+              hitTag: hit ? hit.tagName + "." + hit.className : null,
+              lastText: last.textContent
+            };
+          })()`);
+          assert.ok(m.scrollW <= vp.width, "rolagem horizontal em " + vp.width + "px: " + m.scrollW);
+          assert.ok(m.left >= 0 && m.right <= m.innerW, "popover vaza na horizontal em " + vp.width + "px: " + JSON.stringify(m));
+          assert.ok(m.lastLeft >= 0 && m.lastRight <= m.innerW, "última opção fora da viewport em " + vp.width + "px");
+          assert.ok(m.lastTop >= 0 && m.lastBottom <= vp.height, "última opção fora da vertical em " + vp.width + "px: " + JSON.stringify(m));
+          assert.strictEqual(m.hit, true, "última opção cortada/coberta em " + vp.width + "px: " + JSON.stringify(m));
+          assert.match(m.lastText, /· 1 foto/);
+          await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+          await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "não fechou em " + vp.width);
+        }
+      } finally {
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        await cdp.evaluate(`sessionStorage.removeItem("fdb"); sessionStorage.removeItem("fdb-dados");`);
+      }
+    });
+
+    await check("CF15 — confirmação real: cancelar e substituir devolvem o foco ao botão do destino", async () => {
+      const r = rascunhoVariacoes(78, [
+        varCom("Preto", [fotoSrc("https://img.test/cf15-o.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf15-d.jpg")]),
+      ]);
+      const n = await abrirRascunhoVariacoes(cdp, porta, r);
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `document.querySelector(".vf-modal") && document.querySelector(".vf-modal .vf-btn--ghost")`, "confirmação real não abriu");
+      await cdp.evaluate(`document.querySelector(".vf-modal .vf-btn--ghost").click()`);
+      await waitFor(cdp, `!document.querySelector(".vf-overlay.is-open")`, "modal não fechou (Manter)");
+      await sleep(100);
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar')`), true, "foco não ficou no botão do destino após Manter");
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), ["https://img.test/cf15-d.jpg"], "Manter mudou as fotos");
+      await sleep(1300);
+      assert.strictEqual(await cdp.evaluate(`${puts}.length`), n, "Manter gerou PUT");
+      await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector('.cam-var-copiar-op[data-origem="0"]')`, "opção não apareceu de novo");
+      await clicar(cdp, '.cam-var-copiar-op[data-origem="0"]');
+      await waitFor(cdp, `document.querySelector(".vf-modal .vf-btn--primary")`, "confirmação real não abriu de novo");
+      await cdp.evaluate(`document.querySelector(".vf-modal .vf-btn--primary").click()`);
+      await waitFor(cdp, `${puts}.length > ${n}`, "Substituir não salvou");
+      await waitFor(cdp, `!document.querySelector(".vf-overlay.is-open")`, "modal não fechou (Substituir)");
+      assert.deepStrictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll('.cam-var-card[data-idx="1"] .cam-fake-foto img')).map(function (i) { return i.getAttribute("src"); })`), ["https://img.test/cf15-o.jpg"], "Substituir não copiou");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar')`), true, "foco não ficou no botão do destino após Substituir");
+    });
+
+    await check("CF16 — Tab na última opção e Shift+Tab na primeira fecham o popover e devolvem o foco", async () => {
+      const r = rascunhoVariacoes(79, [
+        varCom("Preto", [fotoSrc("https://img.test/cf16-a.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf16-b.jpg")]),
+        varCom("Verde", [fotoSrc("https://img.test/cf16-c.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-copiar-op[data-origem="1"]')`), true, "foco não foi para a primeira opção");
+      await cdp.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }))`);
+      await sleep(50);
+      assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".cam-var-copiar-menu")`), true, "Tab na primeira opção fechou o popover");
+      await cdp.evaluate(`document.querySelector('.cam-var-copiar-op[data-origem="2"]').focus()`);
+      await cdp.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }))`);
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "Tab na última opção não fechou");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar')`), true, "foco não voltou ao botão (Tab)");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar').getAttribute("aria-expanded")`), "false");
+      await clicar(cdp, '.cam-var-card[data-idx="0"] .cam-var-copiar');
+      await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu de novo");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-copiar-op[data-origem="1"]')`), true, "foco não foi para a primeira opção de novo");
+      await cdp.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }))`);
+      await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "Shift+Tab na primeira opção não fechou");
+      assert.strictEqual(await cdp.evaluate(`document.activeElement === document.querySelector('.cam-var-card[data-idx="0"] .cam-var-copiar')`), true, "foco não voltou ao botão (Shift+Tab)");
+    });
+
+    await check("CF17 — popover fecha ao rolar o botão para fora da viewport e permanece em rolagem pequena", async () => {
+      const r = rascunhoVariacoes(80, [
+        varCom("Preto", [fotoSrc("https://img.test/cf17-a.jpg")]),
+        varCom("Azul", [fotoSrc("https://img.test/cf17-b.jpg")]),
+      ]);
+      await abrirRascunhoVariacoes(cdp, porta, r);
+      try {
+        await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar').scrollIntoView({ block: "center", behavior: "instant" })`);
+        await sleep(100);
+        await clicar(cdp, '.cam-var-card[data-idx="1"] .cam-var-copiar');
+        await waitFor(cdp, `document.querySelector(".cam-var-copiar-menu")`, "popover não abriu");
+        await cdp.evaluate(`window.scrollBy({ top: 10, behavior: "instant" })`);
+        await sleep(120);
+        assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".cam-var-copiar-menu")`), true, "rolagem pequena fechou o popover");
+        await cdp.evaluate(`document.querySelector(".cam-var-copiar-menu").dispatchEvent(new Event("scroll"))`);
+        await sleep(80);
+        assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".cam-var-copiar-menu")`), true, "rolagem dentro do popover fechou o popover");
+        await cdp.evaluate(`window.scrollTo({ top: 0, behavior: "instant" })`);
+        await waitFor(cdp, `!document.querySelector(".cam-var-copiar-menu")`, "popover não fechou com o botão fora da viewport");
+        assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-var-card[data-idx="1"] .cam-var-copiar').getAttribute("aria-expanded")`), "false");
+      } finally {
+        await cdp.evaluate(`window.scrollTo(0, 0); sessionStorage.removeItem("fdb"); sessionStorage.removeItem("fdb-dados");`);
+      }
+    });
+
+    await check("CB1 — cache-bust ?v=20261222-1 no js e no css", async () => {
       const html = fs.readFileSync(path.join(PORTAL_DIR, "criar-anuncios-meli.html"), "utf8");
-      assert.ok(html.indexOf('criar-anuncios-meli.js?v=20261221-2') >= 0, "js sem cache-bust");
-      assert.ok(html.indexOf('css/pages/criar-anuncios-meli-v2.css?v=20261221-2') >= 0, "css sem cache-bust");
+      assert.ok(html.indexOf('criar-anuncios-meli.js?v=20261222-1') >= 0, "js sem cache-bust");
+      assert.ok(html.indexOf('css/pages/criar-anuncios-meli-v2.css?v=20261222-1') >= 0, "css sem cache-bust");
     });
 
     await check("E1 — modo escuro troca as superfícies pelos tokens", async () => {

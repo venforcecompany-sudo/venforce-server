@@ -708,6 +708,7 @@
     renderSugestoes();
     preencherCabecalho();
     atualizarBotoesEditor();
+    atualizarBotoesCopiarFotos();
   }
 
   function atualizarBotoesEditor() {
@@ -1863,6 +1864,197 @@
     CAM.varFotos = {};
   }
 
+  var camCopiarMenu = null;
+
+  function rotuloVariacaoCopia(v, idx) {
+    return descreverCombinacao(v && v.attribute_combinations) || ("Variação " + (idx + 1));
+  }
+
+  function fotosDaVariacaoCopia(idx) {
+    var inst = CAM.varFotos && CAM.varFotos[idx];
+    if (inst && typeof inst.getPictures === "function") {
+      var pics = inst.getPictures();
+      return Array.isArray(pics) ? pics : [];
+    }
+    var v = CAM.variations && CAM.variations[idx];
+    return v && Array.isArray(v.pictures) ? v.pictures : [];
+  }
+
+  function variacaoOcupadaCopia(idx) {
+    var inst = CAM.varFotos && CAM.varFotos[idx];
+    return !!(inst && typeof inst.isBusy === "function" && inst.isBusy());
+  }
+
+  function outraVariacaoTemFotosCopia(idx) {
+    for (var i = 0; i < CAM.variations.length; i++) {
+      if (i === idx) continue;
+      if (fotosDaVariacaoCopia(i).length) return true;
+    }
+    return false;
+  }
+
+  function fecharMenuCopiarFotos() {
+    if (!camCopiarMenu) return;
+    var aberto = camCopiarMenu;
+    camCopiarMenu = null;
+    if (aberto.menu && aberto.menu.parentNode) aberto.menu.parentNode.removeChild(aberto.menu);
+    if (aberto.btn && aberto.btn.setAttribute) aberto.btn.setAttribute("aria-expanded", "false");
+  }
+
+  function posicionarMenuCopiarFotos(menu, btn) {
+    if (!menu || !btn || !menu.parentNode) return;
+    var r = btn.getBoundingClientRect();
+    var vw = document.documentElement.clientWidth || window.innerWidth || 0;
+    var vh = document.documentElement.clientHeight || window.innerHeight || 0;
+    var margem = 8;
+    var gap = 6;
+    menu.style.visibility = "hidden";
+    menu.style.left = "0px";
+    menu.style.top = "0px";
+    menu.style.maxHeight = "";
+    var mw = menu.offsetWidth;
+    var mh = menu.offsetHeight;
+    var left = r.right - mw;
+    if (left < margem) left = margem;
+    if (left + mw > vw - margem) left = Math.max(margem, vw - margem - mw);
+    var top;
+    if (r.bottom + gap + mh <= vh - margem) {
+      top = r.bottom + gap;
+    } else if (r.top - gap - mh >= margem && r.top - gap <= vh - margem) {
+      top = r.top - gap - mh;
+    } else {
+      top = Math.min(vh - margem - mh, Math.max(margem, r.bottom + gap));
+      if (top < margem) top = margem;
+    }
+    menu.style.left = Math.round(left) + "px";
+    menu.style.top = Math.round(top) + "px";
+    menu.style.visibility = "";
+  }
+
+  function abrirMenuCopiarFotos(idx, btn) {
+    if (somenteLeitura() || CAM.conflito) return;
+    if (CAM.variations.length < 2) return;
+    fecharMenuCopiarFotos();
+    syncVariationsFromDom();
+    var menu = document.createElement("div");
+    menu.className = "cam-var-copiar-menu";
+    menu.id = "cam-var-copiar-menu-" + idx;
+    menu.setAttribute("role", "group");
+    menu.setAttribute("aria-label", "Copiar fotos de");
+    var primeiro = null;
+    CAM.variations.forEach(function (v, i) {
+      if (i === idx) return;
+      var qtd = fotosDaVariacaoCopia(i).length;
+      var op = document.createElement("button");
+      op.type = "button";
+      op.className = "cam-var-copiar-op";
+      op.setAttribute("data-origem", String(i));
+      op.textContent = rotuloVariacaoCopia(v, i) + " · " + (qtd ? (qtd === 1 ? "1 foto" : qtd + " fotos") : "sem fotos");
+      if (!qtd) op.disabled = true;
+      else if (!primeiro) primeiro = op;
+      menu.appendChild(op);
+    });
+    document.body.appendChild(menu);
+    btn.setAttribute("aria-expanded", "true");
+    camCopiarMenu = { idx: idx, btn: btn, menu: menu };
+    posicionarMenuCopiarFotos(menu, btn);
+    menu.addEventListener("click", function (ev) {
+      var op = ev.target && ev.target.closest ? ev.target.closest(".cam-var-copiar-op") : null;
+      if (!op || op.disabled) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var origem = Number(op.getAttribute("data-origem"));
+      fecharMenuCopiarFotos();
+      if (btn && typeof btn.focus === "function") btn.focus();
+      copiarFotosDeVariacao(idx, origem);
+    });
+    if (primeiro) primeiro.focus();
+  }
+
+  function atualizarBotoesCopiarFotos() {
+    var box = el("cam-variations");
+    if (!box) return;
+    var botoes = box.querySelectorAll(".cam-var-copiar");
+    var ocultar = somenteLeitura() || CAM.conflito;
+    if (ocultar) fecharMenuCopiarFotos();
+    Array.prototype.forEach.call(botoes, function (btn) {
+      var idx = Number(btn.getAttribute("data-idx"));
+      if (ocultar) {
+        btn.hidden = true;
+        btn.disabled = true;
+        btn.removeAttribute("title");
+        return;
+      }
+      btn.hidden = false;
+      var tem = outraVariacaoTemFotosCopia(idx);
+      btn.disabled = !tem;
+      if (tem) btn.removeAttribute("title");
+      else btn.setAttribute("title", "Nenhuma outra variação tem fotos");
+    });
+  }
+
+  function acharIndiceVariacaoPorId(id) {
+    for (var i = 0; i < CAM.variations.length; i++) {
+      var v = CAM.variations[i];
+      if (v && String(v.id) === String(id)) return i;
+    }
+    return -1;
+  }
+
+  async function copiarFotosDeVariacao(destinoIdx, origemIdx) {
+    if (!CAM.rascunho || somenteLeitura() || CAM.conflito) return;
+    var rascunhoId = CAM.rascunho.id;
+    var dest = CAM.variations[destinoIdx];
+    var orig = CAM.variations[origemIdx];
+    if (!dest || !orig || destinoIdx === origemIdx) return;
+    var destId = dest.id;
+    var origId = orig.id;
+    if (variacaoOcupadaCopia(destinoIdx) || variacaoOcupadaCopia(origemIdx)) {
+      toast("Aguarde o envio das fotos terminar.", "warning");
+      return;
+    }
+    var destinoFotos = fotosDaVariacaoCopia(destinoIdx);
+    if (!fotosDaVariacaoCopia(origemIdx).length) return;
+    if (destinoFotos.length) {
+      var ok = true;
+      if (window.VF && typeof window.VF.confirm === "function") {
+        ok = await window.VF.confirm({
+          title: "Substituir fotos?",
+          message: "Substituir as " + destinoFotos.length + " foto(s) desta variação pelas da escolhida?",
+          confirmLabel: "Substituir",
+          cancelLabel: "Manter",
+        });
+      }
+      if (!ok) return;
+    }
+    if (!CAM.rascunho || CAM.rascunho.id !== rascunhoId) return;
+    if (somenteLeitura() || CAM.conflito) return;
+    syncVariationsFromDom();
+    var di = acharIndiceVariacaoPorId(destId);
+    var oi = acharIndiceVariacaoPorId(origId);
+    if (di < 0 || oi < 0 || di === oi) return;
+    if (variacaoOcupadaCopia(di) || variacaoOcupadaCopia(oi)) {
+      toast("Aguarde o envio das fotos terminar.", "warning");
+      return;
+    }
+    var origemFotos = fotosDaVariacaoCopia(oi);
+    if (!origemFotos.length) return;
+    var copia = origemFotos.slice(0, 10).map(function (p) {
+      if (!p || typeof p !== "object") return null;
+      if (p.id != null && p.url != null) return { id: p.id, url: p.url };
+      if (p.source != null) return { source: p.source };
+      return null;
+    }).filter(Boolean);
+    if (!copia.length) return;
+    if (!CAM.varFotos || !CAM.varFotos[di] || typeof CAM.varFotos[di].setPictures !== "function") return;
+    var rotulo = rotuloVariacaoCopia(CAM.variations[oi], oi);
+    CAM.variations[di].picture_ids = undefined;
+    CAM.varFotos[di].setPictures(copia);
+    toast("Fotos copiadas de " + rotulo, "success");
+    var btnDest = el("cam-variations").querySelector('.cam-var-copiar[data-idx="' + di + '"]');
+    if (btnDest && typeof btnDest.focus === "function") btnDest.focus();
+  }
+
   function montarVarFotos(box) {
     CAM.varFotos = {};
     CAM.variations.forEach(function (v, idx) {
@@ -1876,15 +2068,18 @@
         initial: Array.isArray(v.pictures) ? v.pictures : [],
         onError: function (msg) { toast(msg, "warning"); },
         onChange: function () {
+          atualizarBotoesCopiarFotos();
           if (CAM.carregandoForm) return;
           agendarSalvar();
         },
       });
       if (inst) CAM.varFotos[idx] = inst;
     });
+    atualizarBotoesCopiarFotos();
   }
 
   function renderVariations() {
+    fecharMenuCopiarFotos();
     destruirVarFotos();
     var box = el("cam-variations");
     var addBtn = el("cam-var-add");
@@ -1968,13 +2163,15 @@
         (temGtin ? '<div class="vf-field"><label class="vf-field__label" for="cam-var-gtin-' + idx + '">Código de barras (EAN)</label>' +
           '<input type="text" class="vf-input vf-mono cam-var-gtin" id="cam-var-gtin-' + idx + '" data-idx="' + idx + '" inputmode="numeric" autocomplete="off" value="' + escapeHtml(v.gtin || "") + '"></div>' : "") +
         "</div>" +
-        '<div class="vf-field cam-var-fotos"><span class="vf-field__label">Fotos desta variação</span>' +
-        '<div class="cam-var-fotos-box" data-idx="' + idx + '"></div></div>' +
+        '<div class="vf-field cam-var-fotos"><div class="cam-var-fotos-head"><span class="vf-field__label">Fotos desta variação</span>' +
+        (CAM.variations.length > 1 ? '<button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-var-copiar" data-idx="' + idx + '" aria-expanded="false" aria-controls="cam-var-copiar-menu-' + idx + '">Copiar fotos de…</button>' : "") +
+        '</div><div class="cam-var-fotos-box" data-idx="' + idx + '"></div></div>' +
         "</div>";
     }).join("");
     box.innerHTML = html;
     montarVarFotos(box);
     if (somenteLeitura()) aplicarSomenteLeitura();
+    atualizarBotoesCopiarFotos();
   }
 
   function syncVariationsFromDom() {
@@ -2443,6 +2640,7 @@
       renderSugestoes();
       atualizarSaveState();
       atualizarBotoesEditor();
+      atualizarBotoesCopiarFotos();
       return false;
     }
     CAM.sujo = true;
@@ -3393,6 +3591,14 @@
       agendarSalvar();
     });
     el("cam-variations").addEventListener("click", function (ev) {
+      var copiar = ev.target.closest(".cam-var-copiar");
+      if (copiar) {
+        ev.preventDefault();
+        var cidx = Number(copiar.getAttribute("data-idx"));
+        if (camCopiarMenu && camCopiarMenu.idx === cidx && camCopiarMenu.btn === copiar) fecharMenuCopiarFotos();
+        else abrirMenuCopiarFotos(cidx, copiar);
+        return;
+      }
       var btn = ev.target.closest(".cam-var-remove");
       if (!btn) return;
       syncVariationsFromDom();
@@ -3402,6 +3608,50 @@
       agendarMargem();
       agendarOpcoesVenda();
     });
+    document.addEventListener("keydown", function (ev) {
+      if (!camCopiarMenu) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        var btn = camCopiarMenu.btn;
+        fecharMenuCopiarFotos();
+        if (btn && typeof btn.focus === "function") btn.focus();
+        return;
+      }
+      if (ev.key === "Tab" && camCopiarMenu.menu) {
+        var ativo = document.activeElement;
+        if (!ativo || !camCopiarMenu.menu.contains(ativo)) return;
+        var opcoes = Array.prototype.slice.call(camCopiarMenu.menu.querySelectorAll(".cam-var-copiar-op:not([disabled])"));
+        if (!opcoes.length) return;
+        var primeira = opcoes[0];
+        var ultima = opcoes[opcoes.length - 1];
+        if ((!ev.shiftKey && ativo === ultima) || (ev.shiftKey && ativo === primeira)) {
+          ev.preventDefault();
+          var btnSaida = camCopiarMenu.btn;
+          fecharMenuCopiarFotos();
+          if (btnSaida && typeof btnSaida.focus === "function") btnSaida.focus();
+        }
+      }
+    });
+    document.addEventListener("click", function (ev) {
+      if (!camCopiarMenu) return;
+      var alvo = ev.target;
+      if (camCopiarMenu.menu && camCopiarMenu.menu.contains(alvo)) return;
+      if (camCopiarMenu.btn && camCopiarMenu.btn.contains(alvo)) return;
+      fecharMenuCopiarFotos();
+    });
+    function aoRolarOuRedimensionarMenuCopiar(ev) {
+      if (!camCopiarMenu) return;
+      if (ev && ev.type === "scroll" && ev.target && ev.target.nodeType && camCopiarMenu.menu && camCopiarMenu.menu.contains(ev.target)) return;
+      var r = camCopiarMenu.btn.getBoundingClientRect();
+      var vh = document.documentElement.clientHeight || window.innerHeight || 0;
+      if (r.bottom <= 0 || r.top >= vh) {
+        fecharMenuCopiarFotos();
+        return;
+      }
+      posicionarMenuCopiarFotos(camCopiarMenu.menu, camCopiarMenu.btn);
+    }
+    window.addEventListener("resize", aoRolarOuRedimensionarMenuCopiar);
+    window.addEventListener("scroll", aoRolarOuRedimensionarMenuCopiar, true);
     el("cam-variations").addEventListener("input", function (ev) {
       var alvo = ev.target && ev.target.closest ? ev.target.closest(".cam-var-attr, .cam-var-nome") : null;
       if (!alvo) return;
