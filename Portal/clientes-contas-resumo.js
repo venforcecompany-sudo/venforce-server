@@ -20,6 +20,13 @@
 //   Mercado Livre → grant existe e token_status é 'valid'
 //   Shopee        → existe base vinculada (conta.base.base_id)
 // Conta inativa nunca conta pro total nem pro numerador.
+//
+// Integração por API (Central de Integrações): diagnosticarConta recebe o
+// estado que o servidor já classificou (GET /integracoes/estados). Aqui ele só
+// vira texto e prioridade; a regra mora em server/services/integracoesCentral.
+//   undefined     → Central desligada para esta pessoa: comportamento anterior
+//   "carregando"  → ainda consultando
+//   null          → Central ligada, mas a leitura falhou: "Informação indisponível"
 // -----------------------------------------------------------------------------
 
 (function (root, factory) {
@@ -127,7 +134,57 @@
     return { chave, label, tom, texto };
   }
 
-  function diagnosticarConta(conta) {
+  const FALHA_APP = new Set(["falha_renovacao", "expirado", "revogado", "renovacao_atrasada", "desconhecido"]);
+  const TOM_CHECK = { success: "ok", info: "warn", warning: "warn", neutral: "warn", danger: "bad" };
+
+  function checksIntegracao(mp, integracao) {
+    if (integracao === "carregando") return [check("conexao", "Conexão", "na", "Consultando…")];
+    if (!integracao) return [check("conexao", "Conexão", "na", "Informação indisponível")];
+    const { estado, progresso, apps } = integracao;
+    const conexao = check("conexao", "Conexão", TOM_CHECK[estado.tom] || "na",
+      mp === "shopee" ? `${estado.rotulo} · ${progresso.conectados}/${progresso.total}` : estado.rotulo);
+    if (mp !== "shopee") return [conexao];
+    const falha = apps.filter((a) => FALHA_APP.has(a.estado)).map((a) => a.rotulo);
+    const ok = apps.filter((a) => a.conectado && !FALHA_APP.has(a.estado)).map((a) => a.rotulo);
+    const faltam = apps.filter((a) => !a.conectado && !FALHA_APP.has(a.estado)).map((a) => a.rotulo);
+    const texto = [ok.length ? ok.join(", ") : "", falha.length ? `com falha: ${falha.join(", ")}` : "", faltam.length ? `falta ${faltam.join(", ")}` : ""]
+      .filter(Boolean).join(" · ") || "nenhum autorizado";
+    const tom = falha.length ? "bad" : faltam.length ? (ok.length ? "warn" : "na") : "ok";
+    return [conexao, check("apps", "Aplicativos", tom, texto)];
+  }
+
+  // Junta o diagnóstico do cadastro (base, status) com o da integração. O
+  // `code` continua o do cadastro: é ele que escolhe as ações do cartão.
+  function comIntegracao(d, c, integracao) {
+    const mp = c.marketplace;
+    const resto = d.checks.filter((k) => k.chave !== "conexao");
+    const checks = [...checksIntegracao(mp, integracao), ...resto];
+    if (mp === "shopee") checks.push(check("planilha", "Planilha", "ok", "Disponível"));
+    const r = { ...d, checks, integracao: integracao && typeof integracao === "object" ? integracao : null };
+    if (!r.integracao) return r;
+    const { estado, prioridade, pendencia } = r.integracao;
+    const semApi = mp === "shopee" && estado.code === "sem_conexao";
+    if (prioridade > d.prioridade) {
+      r.prioridade = prioridade;
+      r.tom = prioridade === 2 ? "danger" : "warning";
+      r.label = semApi ? "Opera por planilha, sem API" : estado.rotulo;
+      r.dica = [pendencia?.titulo, semApi || mp === "shopee" ? "O envio por planilha continua disponível." : ""].filter(Boolean).join(". ");
+    } else if (pendencia && pendencia.precisaAcao && !d.dica) {
+      r.dica = pendencia.titulo;
+    } else if (!d.dica && estado.code === "identidade_nao_verificada") {
+      r.dica = "Loja ainda não confirmada com o seller.";
+    }
+    return r;
+  }
+
+  function diagnosticarConta(conta, integracao) {
+    const base = diagnosticarCadastro(conta);
+    const c = conta || {};
+    if (integracao === undefined || c.ativo === false || c.marketplace === "tiktok") return base;
+    return comIntegracao(base, c, integracao);
+  }
+
+  function diagnosticarCadastro(conta) {
     const c = conta || {};
     const mp = c.marketplace;
     const ativa = c.ativo !== false;
@@ -217,8 +274,10 @@
 
   // Resumo do cliente inteiro a partir das contas (só as ativas contam).
   //   code ∈ 'sem_contas' | 'problema' | 'pendencia' | 'pronto'
-  function diagnosticarCliente(contas) {
+  // integracaoDa(conta) → o mesmo valor que diagnosticarConta recebe.
+  function diagnosticarCliente(contas, integracaoDa) {
     const ativas = (contas || []).filter((c) => c && c.ativo !== false);
+    const integ = (c) => (typeof integracaoDa === "function" ? integracaoDa(c) : undefined);
     const total = ativas.length;
     if (!total) {
       return {
@@ -229,18 +288,28 @@
     }
     let problemas = 0;
     let pendencias = 0;
+    let aConfirmar = 0;
+    let indisponiveis = 0;
     for (const conta of ativas) {
-      const p = diagnosticarConta(conta).prioridade;
+      const i = integ(conta);
+      if (i === null && conta.marketplace !== "tiktok") indisponiveis += 1;
+      if (i && typeof i === "object" && i.estado.code === "identidade_nao_verificada") aConfirmar += 1;
+      const p = diagnosticarConta(conta, i).prioridade;
       if (p === 2) problemas += 1;
       else if (p === 1) pendencias += 1;
     }
+    const nota = [
+      aConfirmar ? (aConfirmar === 1 ? "1 loja sem confirmação de identidade." : `${aConfirmar} lojas sem confirmação de identidade.`) : "",
+      indisponiveis ? "Estado das integrações indisponível agora." : "",
+    ].filter(Boolean).join(" ");
+    const extra = nota ? ` ${nota}` : "";
     const prontas = total - problemas - pendencias;
     const base = `${prontas} de ${total} ${total === 1 ? "conta pronta" : "contas prontas"}.`;
     if (problemas) {
       return {
         code: "problema", tom: "danger", label: "Precisa de atenção",
         curto: problemas === 1 ? "1 problema" : `${problemas} problemas`,
-        descricao: `${base} ${problemas === 1 ? "Uma conexão está" : `${problemas} conexões estão`} com problema.`,
+        descricao: `${base} ${problemas === 1 ? "Uma conexão está" : `${problemas} conexões estão`} com problema.${extra}`,
         total, prontas, pendencias, problemas,
       };
     }
@@ -248,13 +317,13 @@
       const rotulo = pendencias === 1 ? "1 pendência" : `${pendencias} pendências`;
       return {
         code: "pendencia", tom: "warning", label: rotulo, curto: rotulo,
-        descricao: `${base} Resolva o que falta abaixo para liberar margem e fechamento.`,
+        descricao: `${base} Resolva o que falta abaixo para liberar margem e fechamento.${extra}`,
         total, prontas, pendencias, problemas,
       };
     }
     return {
       code: "pronto", tom: "success", label: "Tudo pronto", curto: "Pronto",
-      descricao: `${base} Nenhuma ação necessária.`,
+      descricao: `${base} Nenhuma ação necessária.${extra}`,
       total, prontas, pendencias, problemas,
     };
   }
