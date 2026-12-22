@@ -27,13 +27,14 @@ const plural = (n, um, varios) => `${n} ${n === 1 ? um : varios}`;
 const LOGICOS = ["soAcao", "soCliente"];
 // `cliente` e `conta` na URL são do Shell (vf-context.js): aqui não se lê nem se
 // escreve nenhum dos dois. A conta aberta usa `integracao`.
-const DA_TELA = [...Object.keys(FILTROS_VAZIOS), "vista", "integracao", "aba"];
+// `autorizar` (abrir o assistente) vale uma vez; `origem` fica para o link de volta.
+const DA_TELA = [...Object.keys(FILTROS_VAZIOS), "vista", "integracao", "aba", "autorizar"];
 
 function lerUrl() {
   const q = new URLSearchParams(window.location.search);
   const filtros = { ...FILTROS_VAZIOS };
   for (const k of Object.keys(filtros)) if (q.has(k)) filtros[k] = LOGICOS.includes(k) ? q.get(k) === "1" : q.get(k);
-  return { filtros, vista: q.get("vista") === "pendencias" ? "pendencias" : "contas", conta: Number(q.get("integracao")) || null, aba: q.get("aba") || "geral" };
+  return { filtros, vista: q.get("vista") === "pendencias" ? "pendencias" : "contas", conta: Number(q.get("integracao")) || null, aba: q.get("aba") || "geral", autorizar: q.get("autorizar") === "1", origem: q.get("origem") };
 }
 
 export default function CentralIntegracoesPage() {
@@ -54,6 +55,8 @@ export default function CentralIntegracoesPage() {
   const perfil = dados?.perfil || "gestor"; // sem resposta do servidor, nunca presume admin
   const clienteId = contexto.context?.clienteId ?? null;
   const clienteAtivo = clienteId != null ? nomeDoCliente(contexto) : null;
+  const slugDeVolta = contexto.context?.clienteSlug || itens.find((i) => i.conta.id === inicio.conta)?.conta.cliente.slug;
+  const voltarParaClientes = `clientes.html${slugDeVolta ? `?cliente=${encodeURIComponent(slugDeVolta)}` : ""}`;
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -63,6 +66,15 @@ export default function CentralIntegracoesPage() {
     if (contaAberta) { q.set("integracao", contaAberta); if (aba !== "geral") q.set("aba", aba); }
     window.history.replaceState(null, "", `${window.location.pathname}${q.size ? `?${q}` : ""}`);
   }, [filtros, vista, contaAberta, aba]);
+
+  // Vindo de Clientes e Contas com "Conectar conta": abre o assistente uma vez,
+  // só se o servidor entregou essa conta.
+  const autorizarInicial = useRef(inicio.autorizar);
+  useEffect(() => {
+    if (!autorizarInicial.current || !dados) return;
+    autorizarInicial.current = false;
+    if (inicio.conta && dados.itens.some((i) => i.conta.id === inicio.conta)) setAutorizacao({ contaId: inicio.conta });
+  }, [dados, inicio.conta]);
 
   useEffect(() => {
     if (!aviso) return undefined;
@@ -172,7 +184,8 @@ export default function CentralIntegracoesPage() {
       <header className="ci-cabecalho">
         <div>
           <h1 className="vf-page-header__title">Central de Integrações</h1>
-          <p className="ci-linha2">{perfil === "gestor" ? "Sua carteira" : "Todas as carteiras"}{dados && <> · atualizado às {hora(dados.atualizadoEm)}</>}</p>
+          <p className="ci-linha2">{perfil === "gestor" ? "Sua carteira" : "Todas as carteiras"}{dados && <> · atualizado às {hora(dados.atualizadoEm)}</>}
+            {inicio.origem === "clientes" && <> · <a className="ci-link" href={voltarParaClientes}>Voltar para Clientes e Contas</a></>}</p>
         </div>
         <div className="ci-cabecalho__acoes">
           <VFButton variant="ghost" onClick={() => setHistorico(true)} disabled={!itens.length}><Icone nome="historico" /><span>Histórico</span></VFButton>

@@ -16,7 +16,7 @@ const conta = (id, cliente, { apps, situacao, ...x }) => {
 const boa = conta(1, "Ateliê Um", { apps: ["erp", "marketing", "produto"].map(vivo), situacao: "operacional" });
 const falta = conta(2, "Bazar Dois", { apps: ["erp", "marketing", "produto"].map((a) => app(a)), situacao: "desconectada", conta: { lojaVinculada: null }, identidade: "sem_vinculo",
   pendencias: [{ id: "2:X", codigo: "CONTA_SEM_AUTORIZACAO", contaId: 2, tipo: "sem_conexao", severidade: "cobertura", titulo: "Conta nunca conectada", evidencia: "Nenhuma autorização registrada.", impacto: "Nada parou.", responsavel: "administracao", acao: "gerar_link", funcoes: 1, desde: null }] });
-const dados = (x = {}) => ({ perfil: "admin", vinculo: "admin", atualizadoEm: "2026-12-21T12:00:00Z", itens: [boa, falta], opcoes: { squads: [], gestores: [] }, clientes: [{ id: 101, nome: "Ateliê Um" }, { id: 102, nome: "Bazar Dois" }], jornadaHabilitada: true, ...x });
+const dados = (x = {}) => ({ perfil: "admin", vinculo: "admin", atualizadoEm: "2026-12-21T12:00:00Z", itens: [boa, falta], opcoes: { squads: [], gestores: [] }, clientes: [{ id: 101, nome: "Ateliê Um", slug: "atelie" }, { id: 102, nome: "Bazar Dois", slug: "bazar" }], jornadaHabilitada: true, ...x });
 const erro = (status, code = "X", texto = "Falhou.") => new ErroIntegracao(code, texto, status);
 
 beforeEach(() => {
@@ -82,6 +82,32 @@ describe("Central de Integrações", () => {
     expect(screen.queryByText("Ateliê Um")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Limpar filtros" }));
     expect(screen.getByText("Ateliê Um")).toBeInTheDocument();
+  });
+
+  it("vindo de Clientes e Contas: abre o assistente da conta pedida uma vez e mostra a volta", async () => {
+    window.history.replaceState(null, "", "/central-integracoes.html?integracao=2&autorizar=1&origem=clientes&cliente=bazar");
+    await abrir();
+    const d = await screen.findByRole("dialog", { name: /Nova autorização/ });
+    expect(within(d).getAllByText(/Bazar Dois/).length).toBeGreaterThan(0);
+    expect(screen.getByRole("link", { name: "Voltar para Clientes e Contas", hidden: true }).getAttribute("href")).toBe("clientes.html?cliente=bazar");
+    await waitFor(() => expect(window.location.search).not.toMatch(/autorizar/));
+    expect(window.location.search).toMatch(/origem=clientes/);
+  });
+
+  it("conta fora do que o servidor entregou não abre nada pela URL", async () => {
+    window.history.replaceState(null, "", "/central-integracoes.html?integracao=999&autorizar=1");
+    await abrir();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("nova integração (admin) leva ao cadastro existente, com volta marcada", async () => {
+    await abrir();
+    fireEvent.click(screen.getByRole("button", { name: "Nova integração" }));
+    const d = await screen.findByRole("dialog");
+    expect(within(d).getByRole("link", { name: "Cadastrar novo cliente" }).getAttribute("href")).toBe("clientes.html?acao=novo-cliente&retorno=central");
+    fireEvent.change(within(d).getByRole("combobox"), { target: { value: "101" } });
+    fireEvent.click(within(d).getByRole("button", { name: /Shopee/ }));
+    expect(within(d).getByRole("link", { name: "Adicionar conta Shopee a Ateliê Um" }).getAttribute("href")).toBe("clientes.html?cliente=atelie&acao=nova-conta&mp=shopee&retorno=central");
   });
 
   it("conta sem vínculo exige Shop ID antes de seguir, e a recusa do servidor aparece no campo", async () => {

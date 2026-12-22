@@ -45,6 +45,18 @@ function Progresso({ item, agora }) {
   );
 }
 
+// Cadastro é sempre o de Clientes e Contas: daqui só se chega lá, com volta marcada.
+function CaminhosDeCadastro({ cliente, marketplace }) {
+  const novaConta = cliente?.slug && MARKETPLACES[marketplace]?.disponivel
+    ? `clientes.html?${new URLSearchParams({ cliente: cliente.slug, acao: "nova-conta", mp: marketplace, retorno: "central" })}` : null;
+  return (
+    <p className="ci-nota ci-caminhos">
+      {novaConta && <><a className="ci-link" href={novaConta}>Adicionar conta {MARKETPLACES[marketplace].rotulo} a {cliente.nome}</a> · </>}
+      <a className="ci-link" href="clientes.html?acao=novo-cliente&retorno=central">Cadastrar novo cliente</a>
+    </p>
+  );
+}
+
 export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabilitada, agora, onFechar, onMudou, onProgresso, onAvisar, onAbrirConta }) {
   const itemInicial = itens.find((i) => i.conta.id === inicial?.contaId);
   const [clienteId, setClienteId] = useState(itemInicial ? String(itemInicial.conta.cliente.id) : "");
@@ -190,7 +202,8 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
                   </label>
                 ))}
               </fieldset>
-            ) : <VFBanner tone="info" title={`Este cliente não tem conta ${MARKETPLACES[marketplace].rotulo} cadastrada`}>Cadastre a conta em Clientes e Contas e volte aqui para autorizar.</VFBanner>)}
+            ) : <VFBanner tone="info" title={`Este cliente não tem conta ${MARKETPLACES[marketplace].rotulo} cadastrada`}>{perfil === "admin" ? "Adicione a conta pelo cadastro: ao criar, você volta para cá para autorizar." : "Peça à administração para cadastrar a conta em Clientes e Contas."}</VFBanner>)}
+            {perfil === "admin" && <CaminhosDeCadastro cliente={clientes.find((c) => String(c.id) === clienteId)} marketplace={marketplace} />}
           </>
         )}
 
