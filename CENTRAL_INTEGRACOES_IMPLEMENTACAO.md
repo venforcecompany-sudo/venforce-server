@@ -13,11 +13,13 @@ CENTRAL_INTEGRACOES_HOMOLOG_DATABASE_URL=postgres://USUARIO@127.0.0.1:PORTA/vf_c
 node server/tests/apoio/centralIntegracoesHomologacao.cjs
 ```
 
-Abra `http://127.0.0.1:4620/`. A página inicial permite escolher quem entra (admin, gestores, pessoa sem carteira, seller), simular o lojista e derrubar a API ou a flag. A API responde na mesma porta.
+Abra `http://127.0.0.1:4620/`. A página inicial permite escolher quem entra (admin, gestores, pessoa sem carteira, seller), abrir a Central ou Clientes e Contas, simular o lojista e derrubar a API ou a flag. A API responde na mesma porta.
 
 | Real | Sintético |
 |---|---|
-| Autenticação, rotas, serviço, consultas SQL, jornada Shopee, página publicada em `Portal/` | Banco, contas, pessoas e respostas do marketplace |
+| Autenticação, rotas da Central, rotas de contas (`clienteContasRoutes`) e de Squads, cadastro de cliente pelo mesmo serviço do servidor, jornada Shopee, páginas publicadas em `Portal/` | Banco, contas, bases, pessoas, a Shopee e o Mercado Livre (a página de conexão do ML é local) |
+
+`GET/POST /clientes` moram dentro de `server/index.js`; a homologação repete a mesma regra chamando os mesmos serviços (`squadsAtivosDeClientes`, `criarClienteComSquad`).
 
 O servidor local escuta só em 127.0.0.1, não inicia worker nem cron, e a política de conteúdo impede o navegador de chamar a API de produção. Fica em `server/tests/apoio/`, fora do servidor e do pacote da página.
 
@@ -45,6 +47,7 @@ As regras ficam só no servidor. A página recebe cada conta já classificada e 
 | Rota | Quem |
 |---|---|
 | `GET /integracoes/config` | Qualquer pessoa logada; diz se a tela está liberada para ela |
+| `GET /integracoes/estados` | Admin e gestor: estado resumido por conta para Clientes e Contas, no mesmo recorte e com a mesma régua da lista |
 | `GET /integracoes/contas`, `/contas/:id`, `/contas/:id/historico`, `/pendencias`, `/resumo`, `/historico` | Admin e gestor, cada um no seu recorte |
 | `POST /integracoes/contas/:id/loja/validar`, `/solicitacao` | Admin e gestor |
 | `POST /integracoes/contas/:id/autorizacao`, `/autorizacao/revogar`, `/identidade/confirmar`, `/apps/:app/renovar` | Só admin |
@@ -58,6 +61,20 @@ As regras ficam só no servidor. A página recebe cada conta já classificada e 
 - `activity_logs` para auditoria
 
 Nenhum worker, criptografia, regra de identidade ou serviço financeiro foi modificado. As telas administrativas atuais continuam iguais.
+
+## Integração com Clientes e Contas
+
+Clientes e Contas continua sendo o cadastro. A Central cuida das conexões. `shopee-admin.html` segue como contingência.
+
+- **Uma leitura para a tela toda:** `GET /integracoes/config` e, se liberada, `GET /integracoes/estados` (as mesmas 3 consultas da lista). Nenhuma chamada por conta, nenhum marketplace, nenhuma renovação. É lida de novo ao voltar para a aba e depois de cada ação.
+- **Sem regra duplicada:** o estado, o progresso (por exemplo 2/3) e a pendência vêm prontos do servidor (`estadoCadastro.js`, sobre a mesma análise da Central). O Portal só junta isso com o diagnóstico de cadastro que já existia: base, status, grant do ML.
+- **Estados:** conectada; conectada, identidade não confirmada; parcialmente conectada; aguardando autorização; sem conexão; autorização revogada; falha de conexão; conflito de identidade; desativada; informação indisponível.
+- **Planilha separada da API:** Shopee sem acesso continua operando por planilha. O cartão diz "Opera por planilha, sem API", mostra "Planilha: Disponível" e conta como pendência, então o cliente não aparece como "Tudo pronto".
+- **Leitura falhou:** cada conta mostra "Informação indisponível" e o resto do cadastro carrega normalmente. Nunca aparece "desconectada" por falta de dado.
+- **Flag desligada:** a tela é a de antes, inclusive "Sem conexão por API", sem nenhum botão para a Central.
+- **Ações:** os cartões só ganham links para a Central. "Gerenciar integração" (Shopee e ML) abre o painel da conta. A ação do cartão Shopee depende do estado: Conectar conta ou Completar autorizações (admin, abre o assistente), Acompanhar autorização, Revisar vínculo, Ver falha; para o gestor, Solicitar autorização. Nenhum link é gerado ao criar conta. As ações do ML (Conectar, Copiar link, Reconectar, Testar, Desconectar) não mudaram.
+- **Ida e volta:** a Central recebe `integracao`, `cliente` e `origem=clientes`, mostra "Voltar para Clientes e Contas" e volta ao mesmo cliente. Em "Nova integração", o admin tem "Adicionar conta a este cliente" e "Cadastrar novo cliente": os dois abrem os formulários atuais de Clientes e Contas e, ao salvar a conta, voltam para a Central com o assistente da conta nova aberto.
+- **IDs da URL:** só abrem o que está no recorte de quem entrou. Conta ou cliente de outra carteira é ignorado.
 
 ## Permissões
 
@@ -88,6 +105,7 @@ Quatro respostas separadas:
 - **Conta antiga sem registro** fica "não verificada", em tom neutro.
 - **Autorização recusada** não prova que o vínculo está errado; aparece como tentativa, com a loja esperada e a recebida.
 - **Função desconhecida** continua "não verificada".
+- **Loja desligada na Shopee** (`shop_no_linked`): o refresh nunca mais passa. O aplicativo volta a ser pedido pelo link unificado. Vale só para esse código exato; erro de rede, falha temporária da Shopee e renovação pendente não pedem nova autorização, e aplicativo saudável nunca entra no link.
 
 Resumo excludente, nesta ordem: conflito de identidade, aguardando autorização, desconectada, com restrições, operacional.
 
@@ -112,17 +130,20 @@ Nenhuma migration, tabela, coluna ou índice novo. Pedidos do gestor e confirma�
 
 | Verificação | Resultado |
 |---|---|
-| Regras de saúde e pendências (`centralIntegracoesRegras.test.js`) | 24/24 |
-| API com autenticação e PostgreSQL reais (`centralIntegracoes.postgres.cjs`) | 25/25 |
-| Autorização, isolamento e renovação da Shopee e grants do ML já existentes (6 arquivos) | Todos passam |
-| `frontend-react` completo | 1.106/1.106 |
-| Menu do Portal (12 arquivos) | 11 passam; ver abaixo |
-| Navegador: filtros, painel, pendências, falhas, autorização, perfis, flag | 46/46 |
-| Navegador: 4 resoluções, sem rolagem lateral nem conteúdo cortado | 56/56 |
+| Regras de saúde, pendências e estado do cadastro (`centralIntegracoesRegras.test.js`) | 25/25 |
+| API com autenticação e PostgreSQL reais (`centralIntegracoes.postgres.cjs`) | 26/26 |
+| Jornada Shopee, unidade e PostgreSQL (inclui `shop_no_linked`) | Todos passam |
+| Contas do cadastro, permissões e bases (7 arquivos já existentes) | Todos passam |
+| `frontend-react` completo | 1.109/1.109 |
+| Portal: Clientes e Contas, Shell, jornadas (28 arquivos) | 27 passam; ver abaixo |
+| Navegador, Central: filtros, painel, pendências, falhas, autorização, perfis | 46/46 |
+| Navegador, Clientes e Contas: estados, cadastro, ida e volta, gestor, ML, falha, flag | 43/43 |
+| Navegador, Clientes e Contas: 4 resoluções, sem rolagem lateral | 20/20 |
 | Erros de console e chamadas externas | Nenhum; só o Google Fonts |
 
 - `ui-ux-wave1-convergence.test.js` **já falhava na versão base**: não conhece três consultas do menu. A consulta nova (`/integracoes/config`) entrou na mesma lista.
 - O total do `frontend-react` caiu em relação à v1 porque as regras, e os testes delas, foram para o servidor.
+- Um teste antigo de `clientes-diagnostico-ui` exigia que só contas do Mercado Livre tivessem ações para quem não é admin. Isso mudou de propósito: a Shopee ganha atalhos para a Central, só links e sem chamada à API. O teste agora confere exatamente isso.
 - A suíte completa do servidor não foi executada, só os arquivos ligados a esta mudança.
 - Os roteiros de navegador são avulsos e não estão no repositório.
 
@@ -131,7 +152,8 @@ Nenhuma migration, tabela, coluna ou índice novo. Pedidos do gestor e confirma�
 Feita com o banco real em transação somente leitura, sem servidor, worker nem chamada a marketplace.
 
 - **Mercado Livre:** nenhuma diferença.
-- **Shopee:** uma única diferença entre todos os aplicativos comparados, e nela a Central está certa. O acesso foi desligado pelo lojista na Shopee (`shop_no_linked`); a jornada unificada ainda o trata como renovável.
+- **Shopee:** depois da correção de `shop_no_linked`, nenhuma diferença entre a Central e a regra da jornada unificada (a mesma de `shopee-admin.html`) em todos os aplicativos comparados. A conta que divergia agora pede o aplicativo pelo link unificado.
+- **Clientes e Contas:** nenhuma conta aparece em situação melhor que na Central. Algumas aparecem pior, por pendência de cadastro (por exemplo, base de custos), que não é assunto da Central.
 - **Carteiras reais:** nenhuma pessoa recebeu conta de fora do seu recorte.
 
 ## Desempenho
@@ -153,26 +175,27 @@ Feita com o banco real em transação somente leitura, sem servidor, worker nem 
 
 ## Limitações
 
-1. **Loja desligada na Shopee:** o link unificado não pede esse acesso de novo. A Central avisa e aponta o link individual em `shopee-admin.html`. A correção é incluir `shop_no_linked` na lista de erros que exigem nova autorização, em `shopeeAutorizacaoJornada.js`. Não foi feita por alterar o mecanismo de autorização.
-2. **Renovação forçada:** só Shopee. O Mercado Livre não tem equivalente seguro por conta.
-3. **Mercado Livre:** o link é fixo e público por conta; o servidor não registra quando foi enviado ou aberto.
-4. **Aviso ao admin:** o pedido do gestor aparece na conta, mas o Portal não envia notificação.
-5. **Histórico:** só o que foi registrado. Das renovações, apenas a última.
-6. **Correção de vínculo entre contas:** continua sendo procedimento técnico, fora da tela.
-7. **Celular:** o menu compartilhado do Portal ocupa boa parte da primeira tela. Não foi alterado.
+1. **Seller:** nenhuma página do seller entrega link de conexão. O link continua chegando ao seller por quem o gera, como já acontece no Mercado Livre.
+2. **Gestor:** não existe permissão no backend para o gestor gerar link. Ele solicita; o admin gera. Mudar isso é decisão de política.
+3. **Renovação forçada:** só Shopee. O Mercado Livre não tem equivalente seguro por conta.
+4. **Mercado Livre:** o link é fixo e público por conta; o servidor não registra quando foi enviado ou aberto.
+5. **Aviso ao admin:** o pedido do gestor aparece na conta, mas o Portal não envia notificação.
+6. **Histórico:** só o que foi registrado. Das renovações, apenas a última.
+7. **Correção de vínculo entre contas:** continua sendo procedimento técnico, fora da tela.
+8. **Celular:** o menu compartilhado do Portal ocupa boa parte da primeira tela. Não foi alterado.
 
 ## Ativação
 
-1. Publicar servidor e Portal com a flag ausente. Nada muda para ninguém.
-2. Confirmar que o menu não mudou e que `GET /integracoes/contas` responde 404 com login.
+1. Publicar servidor e Portal com a flag ausente. Nada muda para ninguém: Clientes e Contas pergunta `/integracoes/config`, recebe "desligada" e fica como antes.
+2. Confirmar que o menu não mudou, que Clientes e Contas não mostra atalhos para a Central e que `GET /integracoes/contas` responde 404 com login.
 3. Definir `CENTRAL_INTEGRACOES_ENABLED=true` e reiniciar a API. A flag vale para todos os perfis ao mesmo tempo.
-4. Antes de divulgar: entrar como admin e como dois gestores de Squads diferentes, conferir as carteiras e medir o tempo da lista.
+4. Antes de divulgar: entrar como admin e como dois gestores de Squads diferentes, conferir as carteiras nas duas telas e medir o tempo da lista.
 5. Conferir a identidade das contas "não verificadas" com os sellers. A Central mostra a lista; não decide.
 
-**Rollback:** remover a variável e reiniciar a API. O menu some e as rotas voltam a 404. Não há dado a desfazer.
+**Rollback:** remover a variável e reiniciar a API. O menu some, as rotas voltam a 404 e Clientes e Contas volta à tela anterior na próxima carga. Não há dado a desfazer. A correção de `shop_no_linked` não depende da flag: para desfazê-la, é preciso reverter o commit dela.
 
 ## Capturas
 
 Em `docs/central-integracoes/screenshots/`, só com dados sintéticos, em `1366x768`, `1440x900`, `1920x1080` e `390x844`:
 
-`01-principal`, `02-pendencias`, `03-drawer-saudavel`, `04-drawer-conflito`, `05-autorizacao`, `06-gestor`, `07-tema-escuro`, `08-autorizacao-envio`, `09-cliente-ativo`
+`01-principal`, `02-pendencias`, `03-drawer-saudavel`, `04-drawer-conflito`, `05-autorizacao`, `06-gestor`, `07-tema-escuro`, `08-autorizacao-envio`, `09-cliente-ativo`, `10-clientes-integracao`, `11-clientes-planilha-sem-api`
