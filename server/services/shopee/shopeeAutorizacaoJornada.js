@@ -42,6 +42,9 @@ const MAX_STATES_POR_JORNADA = 40;
 const REFRESH_TOKEN_VALIDADE_MS = 30 * 24 * 60 * 60 * 1000;
 // Falhas de refresh que só uma nova autorização do lojista resolve.
 const ERRO_EXIGE_REAUTORIZACAO = /TOKEN_ILEGIVEL|:(error_auth|error_permission|invalid_refresh_token|error_invalid_refresh_token|invalid_acceess_token|invalid_access_token)\b/i;
+// A loja desligou o aplicativo na própria Shopee: o refresh nunca mais passa,
+// mesmo com o refresh_token no prazo. Código exato gravado por codigoFalha().
+const ERRO_LOJA_DESVINCULADA = /:shop_no_linked$/i;
 const SEGREDO_RE = /^[A-Za-z0-9_-]{43}$/;
 
 class JornadaError extends Error {
@@ -173,6 +176,9 @@ function classificarApp({ configurado, grant, now = Date.now() }) {
   if (grant.refreshTokenPresente === false) return { estado: "reautorizar", motivo: "SEM_REFRESH_TOKEN" };
   if (grant.ultimoErroRefresh && ERRO_EXIGE_REAUTORIZACAO.test(String(grant.ultimoErroRefresh))) {
     return { estado: "reautorizar", motivo: "REFRESH_RECUSADO" };
+  }
+  if (grant.ultimoErroRefresh && ERRO_LOJA_DESVINCULADA.test(String(grant.ultimoErroRefresh))) {
+    return { estado: "reautorizar", motivo: "LOJA_DESVINCULADA" };
   }
   const base = Math.max(
     grant.autorizadoEm ? new Date(grant.autorizadoEm).getTime() || 0 : 0,

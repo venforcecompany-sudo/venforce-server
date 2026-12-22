@@ -42,6 +42,14 @@ async function chamar(fn, req) {
     assert.strictEqual(c({ ...base, refreshTokenPresente: false }), "reautorizar");
     assert.strictEqual(c({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:error_auth" }), "reautorizar");
     assert.strictEqual(c({ ...base, ultimoErroRefresh: "TOKEN_ILEGIVEL" }), "reautorizar");
+    // Loja desligou o app na própria Shopee: só o lojista religa.
+    const m = (grant) => J.classificarApp({ configurado: true, grant, now: AGORA }).motivo;
+    assert.strictEqual(c({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:shop_no_linked" }), "reautorizar", "loja desvinculada volta a ser pedida");
+    assert.strictEqual(m({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:shop_no_linked" }), "LOJA_DESVINCULADA");
+    assert.strictEqual(c({ ...base, ultimoErroRefresh: "REFRESH_FALHOU:shop_no_linked", expirado: true }), "reautorizar");
+    assert.strictEqual(c({ ...base, ultimoErroRefresh: "GATEWAY_TIMEOUT" }), "conectado", "rede não é desvínculo");
+    assert.strictEqual(c({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_5XX:error_server", expirado: true }), "renovavel");
+    assert.strictEqual(c({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:shop_no_linked_x" }), "conectado", "só o código exato");
     assert.strictEqual(c({ ...base, ultimoErroRefresh: "GATEWAY_TIMEOUT", expirado: true }), "renovavel", "falha transitória não exige o lojista");
     assert.strictEqual(c({ ...base, ultimoErroRefresh: "SHOPEE_UPSTREAM_5XX:error_server" }), "conectado");
     assert.strictEqual(c({ ...base, autorizadoEm: iso(AGORA - 31 * DIA) }), "reautorizar", "refresh_token > 30 dias");

@@ -82,6 +82,23 @@ ok(
   diagnosticarCliente([{ marketplace: "tiktok", ativo: true }, { marketplace: "shopee", ativo: true, base: BASE }]).code === "pronto"
 );
 
+// ── Integração por API (estado vindo de GET /integracoes/estados) ────────
+{
+  const SH = { marketplace: "shopee", ativo: true, base: BASE };
+  const integ = (code, prioridade, extra = {}) => ({ estado: { code, rotulo: code, tom: prioridade === 2 ? "danger" : "warning" }, prioridade,
+    progresso: { conectados: 0, total: 3 }, apps: [{ rotulo: "ERP", conectado: false }], pendencia: { titulo: "Conta nunca conectada", precisaAcao: prioridade > 0 }, ...extra });
+  ok("Central desligada: Shopee igual a antes", diagnosticarConta(SH).checks.find((c) => c.chave === "conexao").texto === "Sem conexão por API");
+  ok("carregando: não quebra o resumo do cliente", diagnosticarCliente([SH], () => "carregando").code === "pronto");
+  ok("leitura falhou: 'Informação indisponível', nunca 'desconectada'", diagnosticarConta(SH, null).checks[0].texto === "Informação indisponível" && diagnosticarConta(SH, null).prioridade === 0);
+  const semApi = diagnosticarConta(SH, integ("sem_conexao", 1));
+  ok("sem grant com base: opera por planilha e não some como 'pronta'", semApi.label === "Opera por planilha, sem API" && semApi.prioridade === 1 && semApi.checks.some((c) => c.chave === "planilha" && c.tom === "ok"));
+  ok("cliente com pendência de integração não fica 'Tudo pronto'", diagnosticarCliente([SH], () => integ("sem_conexao", 1)).code === "pendencia");
+  ok("conflito pesa como problema", diagnosticarCliente([SH], () => integ("conflito_identidade", 2)).code === "problema");
+  ok("desativada ignora a integração", diagnosticarConta({ ...SH, ativo: false }, integ("conflito_identidade", 2)).code === "desativada");
+  const ml = diagnosticarConta({ marketplace: "meli", ativo: true, base: BASE, grant: { token_status: "valid" } }, integ("falha_conexao", 2));
+  ok("Mercado Livre: ações seguem o grant, estado segue a Central", ml.code === "pronta" && ml.prioridade === 2);
+}
+
 // ── Tela para todos os usuários, sem mudar backend ───────────────────────
 const js = fs.readFileSync(path.join(__dirname, "clientes.js"), "utf8");
 const html = fs.readFileSync(path.join(__dirname, "clientes.html"), "utf8");
@@ -98,7 +115,10 @@ ok("admin recebe todas as ações; os demais só as de leitura/conexão", /const
   const fim = js.indexOf("\nfunction montarAcoesConta(", inicio);
   const trecho = js.slice(inicio, fim);
   ok("não-admin: Conectar/Copiar link aparecem (via acoesConexaoMl)", /acoesConexaoMl\(slug, conta\)/.test(trecho));
-  ok("não-admin: só Mercado Livre ativo tem ações", /conta\.marketplace !== "meli" \|\| conta\.ativo === false\) return vazio/.test(trecho));
+  ok("não-admin: conta desativada não tem ações", /if \(conta\.ativo === false\) return vazio/.test(trecho));
+  ok("não-admin: nenhuma ação de leitura chama a API (só abre link)", !/apiFetch/.test(trecho));
+  const integ = js.slice(js.indexOf("function acoesIntegracao"), inicio);
+  ok("não-admin: Shopee só ganha atalhos para a Central, sem escrita", /acoesIntegracao\(slug, conta, diag\)/.test(trecho) && !/apiFetch|method:/.test(integ) && /href: urlCentral/.test(integ));
   ok(
     "não-admin: nenhuma ação requireAdmin (base, principal, ativar, testar, desconectar)",
     !/abrirBasePicker|\/principal|alternarAtivoConta|confirmarDesativarConta|testarGrantConta|ml-grant/.test(trecho)

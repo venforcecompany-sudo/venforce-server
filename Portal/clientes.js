@@ -103,6 +103,18 @@ let BASE_PICKER_CONTA = null; // conta sendo editada no modal "Definir/Trocar ba
 // Estado da tela (lista + painel).
 const CONTAS_POR_CLIENTE = new Map(); // slug -> { estado: 'carregando'|'ok'|'erro', contas, erro }
 let SELECIONADO = null;               // slug do cliente aberto no painel
+
+// Integrações (Central de Integrações). Só existe com CENTRAL_INTEGRACOES_ENABLED
+// e acesso liberado pelo servidor; sem isso a tela segue como antes.
+//   estado: carregando | off | erro | ok
+let INTEGRACOES = { estado: "carregando", porConta: new Map() };
+let INTEGRACOES_PEDIDO = 0;
+
+// Vindo da Central: `cliente` (o do menu do Portal) abre esse cliente;
+// `acao` abre um formulário; `retorno=central` volta para lá depois de criar a conta.
+const PARAMS_INICIAIS = new URLSearchParams(window.location.search);
+const RETORNO_CENTRAL = PARAMS_INICIAIS.get("retorno") === "central";
+let ACAO_INICIAL = { acao: PARAMS_INICIAIS.get("acao"), mp: PARAMS_INICIAIS.get("mp") };
 let FILTRO = "todos";                 // 'todos' | 'atencao' | 'sem_contas'
 let RECARREGAR_AO_VOLTAR = null;      // slug cujo grant pode ter mudado numa aba de conexão ML
 const IMAGENS = new Map();            // cliente.id -> data URL da miniatura (ou URL da foto do ML)
@@ -295,14 +307,81 @@ async function loadClientes({ selecionar } = {}) {
   }
   if (!CLIENTES_LISTA.length) { showEmpty(); return; }
 
-  const alvo = selecionar || SELECIONADO;
+  const alvo = selecionar || SELECIONADO || PARAMS_INICIAIS.get("cliente");
   SELECIONADO = CLIENTES_LISTA.some((c) => c.slug === alvo) ? alvo : CLIENTES_LISTA[0].slug;
   mostrarEstado("layout");
   renderFiltros();
   renderLista();
   renderDetalhe();
   carregarImagens();
+  carregarIntegracoes();
   carregarTodasAsContas();
+  executarAcaoInicial();
+}
+
+// Uma leitura para todas as contas (GET /integracoes/estados), sem consultar
+// marketplace. Falha aqui nunca afeta o cadastro: vira "Informação indisponível".
+async function carregarIntegracoes() {
+  const n = ++INTEGRACOES_PEDIDO;
+  if (INTEGRACOES.estado !== "ok") INTEGRACOES = { estado: INTEGRACOES.estado === "off" ? "off" : "carregando", porConta: INTEGRACOES.porConta };
+  let novo;
+  try {
+    const cfg = await apiFetch("/integracoes/config");
+    if (cfg?.habilitada !== true) novo = { estado: "off", porConta: new Map() };
+    else {
+      const data = await apiFetch("/integracoes/estados");
+      novo = { estado: "ok", porConta: new Map((data.contas || []).map((c) => [Number(c.id), c])) };
+    }
+  } catch (err) {
+    // Servidor anterior à Central (404) ou sem acesso (403): tela como antes.
+    novo = [403, 404].includes(err.status) ? { estado: "off", porConta: new Map() } : { estado: "erro", porConta: new Map() };
+  }
+  if (n !== INTEGRACOES_PEDIDO) return;
+  INTEGRACOES = novo;
+  try { renderDetalhe(); } catch (err) { console.error("[clientes] falha ao desenhar o painel", err); }
+  agendarRenderLista();
+}
+
+function integracaoDa(conta) {
+  if (!conta || INTEGRACOES.estado === "off" || conta.marketplace === "tiktok") return undefined;
+  if (INTEGRACOES.estado === "carregando") return "carregando";
+  if (INTEGRACOES.estado === "erro") return null;
+  return INTEGRACOES.porConta.get(Number(conta.id)) || null;
+}
+
+const centralLigada = () => INTEGRACOES.estado === "ok" || INTEGRACOES.estado === "erro";
+
+function urlCentral(slug, conta, { autorizar = false } = {}) {
+  const q = new URLSearchParams({ integracao: String(conta.id), cliente: slug, origem: "clientes" });
+  if (autorizar) q.set("autorizar", "1");
+  return `central-integracoes.html?${q}`;
+}
+
+// Tira `acao`, `mp` e `retorno` da URL depois de usados, preservando o resto
+// (o `cliente` é do menu do Portal).
+function limparParametrosDeAcao() {
+  const q = new URLSearchParams(window.location.search);
+  ["acao", "mp"].forEach((k) => q.delete(k));
+  window.history.replaceState(null, "", `${window.location.pathname}${q.toString() ? `?${q}` : ""}`);
+}
+
+function executarAcaoInicial() {
+  const { acao, mp } = ACAO_INICIAL;
+  if (!acao) return;
+  ACAO_INICIAL = {};
+  limparParametrosDeAcao();
+  if (!IS_ADMIN) return;
+  if (acao === "novo-cliente") abrirModalNovoCliente();
+  else if (acao === "nova-conta" && ["meli", "shopee"].includes(mp)) ACAO_INICIAL = { pendente: "nova-conta", mp };
+}
+
+// O formulário de conta só existe depois que as contas do cliente desenham.
+function abrirFormPendente() {
+  if (ACAO_INICIAL.pendente !== "nova-conta") return;
+  const mp = ACAO_INICIAL.mp;
+  if (!clientesDetalhe.querySelector(`[data-form="${mp}"]`)) return;
+  ACAO_INICIAL = {};
+  abrirFormNovaConta(mp);
 }
 
 // As contas de cada cliente alimentam a saúde na lista e os filtros. O
@@ -364,6 +443,7 @@ function agendarRenderLista() {
 // vincular base, conectar/testar/desconectar grant, ativar/desativar).
 async function atualizarAposAcao(slug) {
   await carregarContas(slug);
+  carregarIntegracoes();
 }
 
 const ROTULO_MARKETPLACE_CONTA = { meli: "Mercado Livre", shopee: "Shopee", tiktok: "TikTok Shop" };
@@ -609,7 +689,7 @@ async function createCliente() {
     const slugCriado = data?.cliente?.slug || data?.slug || slug;
     const squadFinal = data?.squad?.nome || squadNome;
     fecharModalNovoCliente();
-    setClientesFeedback(`✓ Cliente "${nome}" criado no Squad ${squadFinal}. Agora adicione as contas dele.`, "success");
+    setClientesFeedback(`✓ Cliente "${nome}" criado no Squad ${squadFinal}. Agora adicione as contas dele.${RETORNO_CENTRAL && centralLigada() ? " Ao criar a conta, você volta para a Central de Integrações." : ""}`, "success");
     await loadClientes({ selecionar: slugCriado });
   } catch (err) {
     setFormStatus("Erro ao criar: " + err.message, true);
@@ -662,7 +742,7 @@ function diagnosticoDoCliente(slug) {
   const reg = CONTAS_POR_CLIENTE.get(slug);
   if (!reg || (reg.estado === "carregando" && !reg.contas.length)) return null;
   if (reg.estado === "erro") return { code: "erro", tom: "neutral", curto: "—", label: "Não foi possível carregar" };
-  return diagnosticarCliente(reg.contas);
+  return diagnosticarCliente(reg.contas, integracaoDa);
 }
 
 function categoriaFiltro(diag) {
@@ -932,6 +1012,11 @@ function textoVazioMarketplace(mp) {
 }
 
 function identificadorConta(conta) {
+  if (conta.marketplace === "shopee") {
+    const loja = conta.external_account_id;
+    if (loja) return `Shop ${loja}`;
+    return integracaoDa(conta) === undefined ? "" : "Shop ID não vinculado";
+  }
   if (conta.marketplace === "meli") {
     if (conta.grant?.ml_user_id) return `Seller ${conta.grant.ml_user_id}`;
     if (conta.external_account_id) return `Seller ${conta.external_account_id} · sem conexão`;
@@ -947,7 +1032,7 @@ function renderDetalhe() {
   const reg = CONTAS_POR_CLIENTE.get(c.slug);
   const carregando = !reg || (reg.estado === "carregando" && !reg.contas.length);
   const contas = reg?.contas || [];
-  const diag = carregando || reg?.estado === "erro" ? null : diagnosticarCliente(contas);
+  const diag = carregando || reg?.estado === "erro" ? null : diagnosticarCliente(contas, integracaoDa);
 
   let situacao;
   if (carregando) {
@@ -1005,6 +1090,16 @@ function renderDetalhe() {
 
   const inativo = c.ativo === false ? `<span class="vf-tag is-neutral">Cliente inativo</span>` : "";
 
+  // O painel redesenha quando chegam contas ou integrações: um "Adicionar conta"
+  // aberto no mesmo cliente continua aberto, com o que já foi digitado.
+  const formsAbertos = clientesDetalhe.dataset.slug === c.slug
+    ? [...clientesDetalhe.querySelectorAll("form[data-form]:not([hidden])")].map((f) => {
+      const input = f.querySelector('[data-input="nome"]');
+      return { mp: f.getAttribute("data-form"), valor: input?.value || "", foco: document.activeElement === input };
+    })
+    : [];
+  clientesDetalhe.dataset.slug = c.slug;
+
   clientesDetalhe.innerHTML = `
     <div class="vf-cli-cabecalho">
       ${avatarEditavelHtml(c)}
@@ -1032,11 +1127,20 @@ function renderDetalhe() {
       contas.filter((k) => k.marketplace === mp.key)
         .forEach((conta) => list.appendChild(criarCardConta(c.slug, conta)));
     });
+    formsAbertos.forEach(({ mp, valor, foco }) => {
+      const form = clientesDetalhe.querySelector(`[data-form="${mp}"]`);
+      if (!form) return;
+      form.hidden = false;
+      const input = form.querySelector('[data-input="nome"]');
+      input.value = valor;
+      if (foco) input.focus();
+    });
+    abrirFormPendente();
   }
 }
 
 function criarCardConta(slug, conta) {
-  const diag = diagnosticarConta(conta);
+  const diag = diagnosticarConta(conta, integracaoDa(conta));
   const card = document.createElement("article");
   card.className = `vf-cli-conta${conta.ativo === false ? " is-off" : ""}`;
 
@@ -1045,12 +1149,13 @@ function criarCardConta(slug, conta) {
     conta.ativo === false ? `<span class="vf-tag is-neutral">Desativada</span>` : "",
   ].join("");
   const ident = identificadorConta(conta);
+  const lojaNome = diag.integracao?.lojaNome;
 
   card.innerHTML = `
     <div class="vf-cli-conta__topo">
       <div class="vf-cli-conta__titulo">
         <span class="vf-cli-conta__nome">${escapeHTML(conta.nome)}</span>
-        ${ident ? `<span class="vf-mono vf-cli-conta__id">${escapeHTML(ident)}</span>` : ""}
+        ${ident ? `<span class="vf-mono vf-cli-conta__id">${escapeHTML(ident)}${lojaNome && conta.marketplace === "shopee" ? ` · ${escapeHTML(lojaNome)}` : ""}</span>` : ""}
       </div>
       <div class="vf-cli-conta__tags">${tags}</div>
     </div>
@@ -1089,15 +1194,41 @@ function acoesConexaoMl(slug, conta) {
   };
 }
 
+// Ações da Central de Integrações. Não chamam rota nenhuma daqui: abrem a
+// Central na conta certa, onde o servidor decide o que cada perfil pode fazer.
+function acoesIntegracao(slug, conta, diag) {
+  if (!centralLigada() || conta.ativo === false || !["meli", "shopee"].includes(conta.marketplace)) return { contextual: null, gerenciar: null };
+  const gerenciar = { label: "Gerenciar integração", href: urlCentral(slug, conta) };
+  const i = diag.integracao;
+  if (conta.marketplace !== "shopee" || !i) return { contextual: null, gerenciar };
+  const autorizar = (label) => ({ label, href: urlCentral(slug, conta, { autorizar: true }) });
+  const pedir = i.pendencia?.precisaAcao && i.pendencia.acao === "gerar_link";
+  // Quem gera link nesta conta vem do servidor (/integracoes/estados).
+  const gera = IS_ADMIN || i.permissoes?.gerarLink === true;
+  let contextual = null;
+  if (i.estado.code === "aguardando_autorizacao") contextual = gera ? autorizar("Acompanhar autorização") : { label: "Acompanhar autorização", href: urlCentral(slug, conta) };
+  else if (i.estado.code === "conflito_identidade") contextual = !IS_ADMIN && i.permissoes?.suporte ? autorizar("Solicitar suporte") : { label: "Revisar vínculo", href: urlCentral(slug, conta) };
+  else if (pedir && !gera) contextual = i.solicitada ? { label: "Ver solicitação", href: urlCentral(slug, conta) } : autorizar("Solicitar autorização");
+  else if (pedir && !IS_ADMIN) contextual = autorizar("Gerar link");
+  else if (pedir) contextual = autorizar(i.estado.code === "sem_conexao" ? "Conectar conta" : "Completar autorizações");
+  else if (i.pendencia?.precisaAcao) contextual = { label: "Ver falha", href: urlCentral(slug, conta) };
+  return { contextual, gerenciar };
+}
+
 function montarAcoesContaLeitura(slug, conta, diag) {
   const vazio = { primaria: null, secundaria: null, menu: [] };
-  if (conta.marketplace !== "meli" || conta.ativo === false) return vazio;
+  if (conta.ativo === false) return vazio;
+  const { contextual, gerenciar } = acoesIntegracao(slug, conta, diag);
+  if (conta.marketplace === "shopee") {
+    return { primaria: contextual, secundaria: contextual ? null : gerenciar, menu: contextual && gerenciar ? [gerenciar] : [] };
+  }
+  if (conta.marketplace !== "meli") return vazio;
   const { conectar, copiar } = acoesConexaoMl(slug, conta);
   if (["sem_grant", "desconectada", "grant_problema"].includes(diag.code)) {
-    return { primaria: conectar, secundaria: copiar, menu: [] };
+    return { primaria: conectar, secundaria: copiar, menu: [gerenciar].filter(Boolean) };
   }
   // Conta já conectada: a conexão continua à mão, sem competir com nada.
-  return { primaria: null, secundaria: copiar, menu: [conectar] };
+  return { primaria: null, secundaria: copiar, menu: [conectar, gerenciar].filter(Boolean) };
 }
 
 function montarAcoesConta(slug, conta, diag) {
@@ -1125,13 +1256,14 @@ function montarAcoesConta(slug, conta, diag) {
     };
   }
 
+  const { contextual, gerenciar } = acoesIntegracao(slug, conta, diag);
   if (conta.marketplace !== "meli") {
     const semBase = diag.code === "sem_base";
-    return {
-      primaria: semBase ? base : null,
-      secundaria: null,
-      menu: [semBase ? null : base, principal, desativar].filter(Boolean),
-    };
+    // Sem base, definir a base segue sendo o primeiro passo; a integração vem logo depois.
+    if (semBase) {
+      return { primaria: base, secundaria: contextual || gerenciar, menu: [contextual ? gerenciar : null, principal, desativar].filter(Boolean) };
+    }
+    return { primaria: contextual, secundaria: gerenciar, menu: [base, principal, desativar].filter(Boolean) };
   }
 
   const temGrant = !!conta.grant;
@@ -1153,13 +1285,13 @@ function montarAcoesConta(slug, conta, diag) {
   switch (diag.code) {
     case "sem_grant":
     case "desconectada":
-      return { primaria: conectar, secundaria: copiar, menu: [base, principal, desativar].filter(Boolean) };
+      return { primaria: conectar, secundaria: copiar, menu: [gerenciar, base, principal, desativar].filter(Boolean) };
     case "grant_problema":
-      return { primaria: conectar, secundaria: copiar, menu: [testar, base, principal, desativar, desconectar].filter(Boolean) };
+      return { primaria: conectar, secundaria: copiar, menu: [gerenciar, testar, base, principal, desativar, desconectar].filter(Boolean) };
     case "sem_base":
-      return { primaria: base, secundaria: testar, menu: [conectar, copiar, principal, desativar, desconectar].filter(Boolean) };
+      return { primaria: base, secundaria: testar, menu: [gerenciar, conectar, copiar, principal, desativar, desconectar].filter(Boolean) };
     default:
-      return { primaria: null, secundaria: testar, menu: [conectar, copiar, base, principal, desativar, desconectar].filter(Boolean) };
+      return { primaria: null, secundaria: testar, menu: [gerenciar, conectar, copiar, base, principal, desativar, desconectar].filter(Boolean) };
   }
 }
 
@@ -1300,13 +1432,20 @@ async function criarContaNoCliente(slug, marketplace) {
 
   btn.disabled = true;
   try {
-    await apiFetch(`/clientes/${encodeURIComponent(slug)}/contas`, {
+    const criada = await apiFetch(`/clientes/${encodeURIComponent(slug)}/contas`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ marketplace, nome }),
     });
     setClientesFeedback(`Conta ${label} "${nome}" criada.`, "success");
+    // Pedido pela Central: volta para ela já na conta nova, para conectar.
+    // A Central relê a lista e só abre a conta se o servidor a entregar.
+    if (RETORNO_CENTRAL && criada?.conta?.id && centralLigada()) {
+      window.location.assign(urlCentral(slug, criada.conta, { autorizar: true }));
+      return;
+    }
     await carregarContas(slug);
+    carregarIntegracoes();
   } catch (err) {
     btn.disabled = false;
     setClientesFeedback(`Erro ao criar conta ${label}: ${err.message}`, "danger");
@@ -1520,6 +1659,7 @@ window.addEventListener("focus", () => {
   const slug = RECARREGAR_AO_VOLTAR;
   RECARREGAR_AO_VOLTAR = null;
   carregarContas(slug);
+  carregarIntegracoes();
 });
 
 document.getElementById("vf-clientes-confirm-close")?.addEventListener("click", fecharModalConfirmacaoClientes);

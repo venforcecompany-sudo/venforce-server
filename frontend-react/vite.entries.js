@@ -86,6 +86,14 @@ export const ENTRIES = {
     port: 5186,
     apiRoutes: ["/painel-contas", "/squads", "/auth", "/health"],
   },
+  // Central de Integrações — escopo GLOBAL como o Painel de Contas. Só aparece
+  // no menu com CENTRAL_INTEGRACOES_ENABLED no servidor (GET /integracoes/config).
+  "central-integracoes": {
+    html: "central-integracoes.html",
+    assetsDir: "assets/central-integracoes",
+    port: 5188,
+    apiRoutes: ["/integracoes", "/me", "/auth", "/health"],
+  },
   // Assistente IA — ilha carregada sob demanda pelo shell (não tem link de
   // navegação próprio; ver Portal/vf-shell.js). O bundle gera
   // Portal/chat-ia.html, usado pelo loader apenas para descobrir os nomes

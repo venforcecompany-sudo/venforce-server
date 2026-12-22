@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <script src="/vf-theme.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Venforce — Central de Integrações</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Fundação Global V2: Hanken Grotesk (corpo) · Manrope (display) · IBM Plex Mono (códigos) -->
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <!-- Sem style.css (geração V1): ele redefine .vf-tabs e margens de título.
+       Fundação Global V2 (tokens → componentes; o CSS da própria página vem no bundle) -->
+  <link rel="stylesheet" href="/css/vf-tokens-v2.css">
+  <link rel="stylesheet" href="/css/vf-components-v2.css">
+  <link rel="stylesheet" href="/css/vf-shell.css">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+</head>
+<!-- Escopo global: a tela mostra todas as contas da carteira e tem filtros
+     próprios; nunca exige Cliente+Operação escolhidos na sidebar. Quem libera
+     é o servidor: com a flag desligada, a tela só diz que está indisponível. -->
+<body class="vf-page vf-page-central-integracoes" data-vf-scope="global" data-vf-module="central-integracoes" data-vf-density="compact">
+  <div id="root"></div>
+
+  <!-- Shell V3: sidebar, contexto operacional, gating por escopo. Script
+       módulo, executa ANTES do bundle React abaixo. Constrói `.vf-shell` em
+       volta do #root acima (Portal/vf-shell.js: buildShellDom()). -->
+  <script type="module" src="/vf-shell.js"></script>
+  <script type="module" src="./src/central-integracoes-main.jsx"></script>
+</body>
+</html>
