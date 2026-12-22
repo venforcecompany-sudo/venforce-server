@@ -146,7 +146,7 @@ const t = (n, f) => testes.push([n, f]);
     assert.strictEqual((await por("Focinho")).analise.apps[0].estado, "expirado");
     assert.strictEqual((await por("Girassol")).pendencias[0].codigo, "CONTA_SEM_AUTORIZACAO");
     const b = await por("Bigorna");
-    assert.deepStrictEqual([b.analise.apps[0].motivo, b.pendencias[0].acao], ["LOJA_DESVINCULADA", "ver_falha"]);
+    assert.deepStrictEqual([b.analise.apps[0].motivo, b.pendencias[0].acao], ["LOJA_DESVINCULADA", "gerar_link"]);
     const v = await por("Panelas", "meli");
     assert.deepStrictEqual([v.analise.apps[0].estado, v.analise.apps[0].grant.falhasRefresh, v.pendencias[0].severidade], ["falha_renovacao", 4, "interrompe"]);
     const r = await por("Rota Nove");
@@ -217,10 +217,25 @@ const t = (n, f) => testes.push([n, f]);
     const p = i.pendencias.find((x) => x.codigo === "TENTATIVA_OUTRA_LOJA");
     assert.deepStrictEqual([p.acao, p.severidade], ["revisar_vinculo", "risco"]);
   });
-  t("loja desligada na Shopee: não gera link que não resolveria", async () => {
+  t("estados para Clientes e Contas: uma leitura, mesmo recorte da lista e sem segredos", async () => {
+    const lista = (await get(HELENA, "/contas?limite=500")).body.itens;
+    const e = await get(HELENA, "/estados");
+    assert.strictEqual(e.status, 200);
+    assert.deepStrictEqual(e.body.contas.map((c) => c.id).sort(), lista.map((i) => i.conta.id).sort());
+    const tapera = (await get(1, "/estados")).body.contas.find((c) => c.id === TAPERA);
+    assert.deepStrictEqual([tapera.estado.code, tapera.prioridade], ["conflito_identidade", 2]);
+    assert.ok(!/token_enc|refresh_token|access_token|state_hash|partner_key/i.test(JSON.stringify(e.body)));
+    assert.strictEqual((await get(PESSOAS.seller, "/estados")).status, 403);
+  });
+  t("loja desligada na Shopee: o link unificado pede o ERP de novo e a autorização limpa a falha", async () => {
     const b = (await get(1, "/contas?busca=bigorna")).body.itens[0].conta.id;
-    assert.strictEqual((await post(1, `/contas/${b}/autorizacao`, { apps: ["erp"] })).body.code, "LINK_NAO_COBRE_APP");
     assert.strictEqual((await post(1, `/contas/${b}/apps/erp/renovar`)).body.code, "ACAO_INDISPONIVEL");
+    const g = await post(1, `/contas/${b}/autorizacao`, { apps: ["erp"] });
+    assert.strictEqual(g.status, 200, JSON.stringify(g.body));
+    assert.deepStrictEqual(g.body.jornada.apps, ["erp"]);
+    assert.strictEqual((await local.sellerAutoriza(b, null)).statusCode, 200);
+    const erp = (await item(1, b)).analise.apps.find((a) => a.app === "erp");
+    assert.ok(erp.conectado && erp.motivo !== "LOJA_DESVINCULADA", JSON.stringify(erp));
   });
   t("gestor solicita: fica registrado, admin vê, repetir é recusado e o link atende", async () => {
     const id = 1203; const semLoja = await post(HELENA, `/contas/${id}/solicitacao`, {});

@@ -7,6 +7,7 @@
 // gestor; sem vínculo, nada; demais papéis, acesso negado. O recorte vai no SQL,
 // então indicador, busca, opções de filtro e histórico nunca veem outra carteira.
 const { resolverEscopoPainel, podeUsarPainel } = require("../painelContas/painelContasAcesso");
+const { resumirParaCadastro } = require("./estadoCadastro");
 const { ehAdmin } = require("../squads/authorizationService");
 const { contaLiberada } = require("../shopee/fechamento/fechamentoShopeeApiService");
 const { workerHabilitadoDoEnv } = require("../shopee/shopeeFlashSaleRecorrenciaService");
@@ -59,7 +60,7 @@ function criarServico({
     if (!podeUsarPainel(user)) throw erro("INTEGRACOES_SEM_ACESSO");
     const escopo = await resolverEscopo(user, db);
     const admin = ehAdmin(user);
-    return { admin, perfil: admin ? "admin" : "gestor", vinculo: escopo.tipo, clientes: escopo.clientes.map((c) => ({ id: Number(c.id), nome: c.nome })), clienteIds: admin ? null : escopo.clientes.map((c) => Number(c.id)) };
+    return { admin, perfil: admin ? "admin" : "gestor", vinculo: escopo.tipo, clientes: escopo.clientes.map((c) => ({ id: Number(c.id), nome: c.nome, slug: c.slug || null })), clienteIds: admin ? null : escopo.clientes.map((c) => Number(c.id)) };
   }
 
   function montarItem(linha, logs, { admin, agora, cfg }) {
@@ -162,6 +163,12 @@ function criarServico({
     async obterConta(user, contaId) {
       const r = await carregarConta(user, contaId);
       return { ...cabecalho(r), item: publico(r.item), catalogo, jornadaHabilitada: J.jornadaHabilitada(env) };
+    },
+    // Uma leitura para todos os cartões de Clientes e Contas: mesmo recorte e
+    // mesmas regras da lista, num formato compacto.
+    async estadosCadastro(user) {
+      const r = await carregar(user);
+      return { ...cabecalho(r), contas: r.itens.map(resumirParaCadastro) };
     },
     async historico(user, contaId = null) {
       const r = contaId == null ? await carregar(user) : await carregarConta(user, contaId);

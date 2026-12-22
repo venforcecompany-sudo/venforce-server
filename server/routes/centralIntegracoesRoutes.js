@@ -40,6 +40,7 @@ function createRouter({ servico = servicoPadrao(), authenticate = authMiddleware
     const acesso = habilitada() && podeUsarPainel(req.user);
     res.json({ ok: true, habilitada: acesso, perfil: acesso ? (ehAdmin(req.user) ? "admin" : "gestor") : null });
   });
+  router.get("/estados", ...guardas, responder((req) => servico.estadosCadastro(req.user)));
   router.get("/contas", ...guardas, responder((req) => servico.listarContas(req.user, req.query)));
   router.get("/contas/:contaId", ...guardas, responder((req) => servico.obterConta(req.user, req.params.contaId)));
   router.get("/contas/:contaId/historico", ...guardas, responder((req) => servico.historico(req.user, req.params.contaId)));

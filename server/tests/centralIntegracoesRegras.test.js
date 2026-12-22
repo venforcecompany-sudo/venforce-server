@@ -3,6 +3,7 @@ const assert = require("assert");
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgres://127.0.0.1:1/nunca";
 const { classificarConta } = require("../services/integracoesCentral/saude");
 const { listarPendencias } = require("../services/integracoesCentral/pendencias");
+const { resumirParaCadastro } = require("../services/integracoesCentral/estadoCadastro");
 
 const AGORA = Date.parse("2026-12-21T18:00:00Z");
 const MIN = 60_000, H = 60 * MIN, D = 24 * H;
@@ -88,15 +89,36 @@ t("recusa definitiva do refresh exige seller; falha passageira não", () => {
   assert.strictEqual(p.exigeSeller, false);
   assert.strictEqual(p.utilizavel, true);
 });
-t("loja desvinculada na Shopee: o link unificado não pede o app de novo, então não manda gerar link", () => {
+t("loja desvinculada na Shopee: exige o lojista e o link unificado volta a pedir o app", () => {
   const r = ver(shopee({ grants: { erp: grant({ ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:shop_no_linked", expiraEm: iso(-5 * D), ultimoRefreshEm: iso(-5 * D) }) } }));
   const a = app(r, "erp");
   assert.strictEqual(a.motivo, "LOJA_DESVINCULADA");
   assert.strictEqual(a.exigeSeller, true);
-  assert.strictEqual(a.linkUnificado, false);
+  assert.strictEqual(a.linkUnificado, true);
+  assert.strictEqual(a.estado, "falha_renovacao");
   const p = r.pend.find((x) => x.codigo === "APP_DESCONECTADO");
-  assert.strictEqual(p.acao, "ver_falha");
+  assert.strictEqual(p.acao, "gerar_link");
   assert.strictEqual(p.severidade, "interrompe");
+});
+t("cadastro: estado por conta usa a mesma régua da Central", () => {
+  const cad = (conta) => { const r = ver(conta); return resumirParaCadastro({ conta, analise: r.analise, pendencias: r.pend }); };
+  const ok = cad(shopee({ verificacao: { metodo: "loja_esperada", em: iso(-D) } }));
+  assert.deepStrictEqual([ok.estado.code, ok.prioridade, ok.progresso], ["conectada", 0, { conectados: 3, total: 3 }]);
+  const conferir = cad(shopee());
+  assert.deepStrictEqual([conferir.estado.code, conferir.prioridade, conferir.pendencia.precisaAcao], ["identidade_nao_verificada", 0, false]);
+  const dois = cad(shopee({ grants: { erp: grant(), marketing: grant() } }));
+  assert.deepStrictEqual([dois.estado.code, dois.progresso.conectados, dois.prioridade], ["parcial", 2, 1]);
+  const nada = cad(shopee({ lojaVinculada: null, grants: {} }));
+  assert.deepStrictEqual([nada.estado.code, nada.prioridade, nada.pendencia.severidade], ["sem_conexao", 1, "cobertura"]);
+  const revogada = cad(shopee({ grants: { erp: grant({ status: "revoked" }), marketing: grant(), produto: grant() } }));
+  assert.deepStrictEqual([revogada.estado.code, revogada.prioridade], ["autorizacao_revogada", 2]);
+  const desligada = cad(shopee({ grants: { erp: grant({ ultimoErroRefresh: "SHOPEE_UPSTREAM_4XX:shop_no_linked" }), marketing: grant(), produto: grant() } }));
+  assert.deepStrictEqual([desligada.estado.code, desligada.pendencia.acao], ["falha_conexao", "gerar_link"]);
+  const rede = cad(shopee({ grants: { erp: grant({ ultimoErroRefresh: "GATEWAY_TIMEOUT", ultimaTentativaEm: iso(-5 * MIN) }), marketing: grant(), produto: grant() } }));
+  assert.notStrictEqual(rede.estado.code, "autorizacao_revogada", "rede fora não vira revogação");
+  const ml = cad(meli({}));
+  assert.deepStrictEqual([ml.estado.code, ml.apps.length], ["identidade_nao_verificada", 1]);
+  assert.ok(!/token|_enc|hash|secret|partner_key/i.test(JSON.stringify([ok, ml])));
 });
 t("status desconhecido permanece desconhecido", () => {
   assert.strictEqual(app(ver(meli({ status: "algo_novo" })), "conta").estado, "desconhecido");
