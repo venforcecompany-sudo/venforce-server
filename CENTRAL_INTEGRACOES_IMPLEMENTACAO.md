@@ -50,7 +50,8 @@ As regras ficam só no servidor. A página recebe cada conta já classificada e 
 | `GET /integracoes/estados` | Admin e gestor: estado resumido por conta para Clientes e Contas, no mesmo recorte e com a mesma régua da lista |
 | `GET /integracoes/contas`, `/contas/:id`, `/contas/:id/historico`, `/pendencias`, `/resumo`, `/historico` | Admin e gestor, cada um no seu recorte |
 | `POST /integracoes/contas/:id/loja/validar`, `/solicitacao` | Admin e gestor |
-| `POST /integracoes/contas/:id/autorizacao`, `/autorizacao/revogar`, `/identidade/confirmar`, `/apps/:app/renovar` | Só admin |
+| `POST /integracoes/contas/:id/autorizacao` | Admin e gestor da carteira (ver Permissões) |
+| `POST /integracoes/contas/:id/autorizacao/revogar`, `/identidade/confirmar`, `/apps/:app/renovar` | Só admin |
 
 ### Reutilizado, sem alteração
 
@@ -78,15 +79,24 @@ Clientes e Contas continua sendo o cadastro. A Central cuida das conexões. `sho
 
 ## Permissões
 
-| | Admin | Gestor | Pessoa interna sem Squad | Seller e demais papéis |
-|---|---|---|---|---|
-| Ver contas | Todas | Só da carteira | Lista vazia, com explicação | 403 |
-| Diagnóstico e última tentativa | Sim | Não | – | – |
-| Loja de um acesso concedido por outra conta | Sim | Só "outra loja" | – | – |
-| Pedir autorização | – | Sim | – | – |
-| Gerar ou cancelar link, renovar, confirmar loja | Sim | 403 | 403 | 403 |
+| | Admin | Gestor da carteira | Membro do Squad | Pessoa interna sem Squad | Seller e demais papéis |
+|---|---|---|---|---|---|
+| Ver contas | Todas | Só da carteira | Só da carteira | Lista vazia, com explicação | 403 |
+| Diagnóstico e última tentativa | Sim | Não | Não | – | – |
+| Gerar link Shopee, completar apps pendentes ou revogados, nova jornada após expirar | Sim | Sim, na carteira | 403 | 404 | 403 |
+| Link de conexão do ML e mensagem pronta | Sim | Sim, na carteira | 403 | 404 | 403 |
+| Substituir link ativo | Sim, com confirmação | Com confirmação e a mesma loja esperada | 403 | 404 | 403 |
+| Conta com conflito de identidade | Resolve | Solicitar suporte (409) | Solicitar | – | – |
+| Pedir autorização | – | Sim | Sim | – | – |
+| Cancelar link, renovação forçada, confirmar loja, corrigir vínculo | Sim | 403 | 403 | 403 | 403 |
+| Rotas gerais `/shopee/live/*` | Sim | 403 | 403 | 403 | 403 |
 
-"Gestor" é qualquer pessoa interna com Squad ativo, a mesma regra do Painel de Contas. O papel e a carteira são lidos do banco a cada chamada; nada vindo do navegador é aceito como prova. Conta fora da carteira e conta inexistente dão a mesma resposta.
+- **Gestor da carteira:** gestor do cliente (`cliente_responsaveis`, papel gestor) ou gestor/coordenador do Squad atual do cliente (`squad_members.funcao`). É a mesma régua da coluna "Responsável". Outros membros do Squad veem a carteira, mas só pedem. Nada novo no banco.
+- **Membro do Squad:** qualquer pessoa interna com Squad ativo, a mesma regra do Painel de Contas.
+- **Verificação:** o papel, a carteira e a função são lidos do banco a cada chamada; nada vindo do navegador é aceito como prova. Quem perde a função ou a carteira perde a permissão na hora. Conta fora da carteira e conta inexistente dão a mesma resposta.
+- **Identidade:** o gestor passa pelo mesmo caminho e pelas mesmas travas da administração (PR #523). Conta sem loja exige Shop ID esperado, que não pode pertencer a outra conta. Conta vinculada usa a loja dela e recusa outra. Um link substituto mantém a loja esperada do link ativo (`LOJA_DA_JORNADA`). O gestor usa a validade padrão.
+- **Registro:** cada geração ou recusa vai para `activity_logs` com pessoa, perfil, cliente, conta, marketplace, loja esperada, aplicativos, resultado (`sucesso`, `falha`, `negado`) e horário. O link e o token nunca são gravados: o token existe só como hash na jornada, como antes.
+- **Chave de recuo:** `CENTRAL_INTEGRACOES_GESTOR_LINKS=false` devolve os gestores ao "Solicitar autorização" sem desligar a Central. Ausente = liberado, e só vale com a Central ligada.
 
 ## Regras de saúde
 
@@ -131,13 +141,14 @@ Nenhuma migration, tabela, coluna ou índice novo. Pedidos do gestor e confirma�
 | Verificação | Resultado |
 |---|---|
 | Regras de saúde, pendências e estado do cadastro (`centralIntegracoesRegras.test.js`) | 25/25 |
-| API com autenticação e PostgreSQL reais (`centralIntegracoes.postgres.cjs`) | 26/26 |
+| API com autenticação e PostgreSQL reais (`centralIntegracoes.postgres.cjs`), incluindo 10 casos de gestor | 35/35 |
 | Jornada Shopee, unidade e PostgreSQL (inclui `shop_no_linked`) | Todos passam |
 | Contas do cadastro, permissões e bases (7 arquivos já existentes) | Todos passam |
-| `frontend-react` completo | 1.109/1.109 |
+| `frontend-react` completo | 1.111/1.111 |
 | Portal: Clientes e Contas, Shell, jornadas (28 arquivos) | 27 passam; ver abaixo |
 | Navegador, Central: filtros, painel, pendências, falhas, autorização, perfis | 46/46 |
-| Navegador, Clientes e Contas: estados, cadastro, ida e volta, gestor, ML, falha, flag | 43/43 |
+| Navegador, gestor gerando link nas duas telas | 12/12 |
+| Navegador, Clientes e Contas: estados, cadastro, ida e volta, gestor, ML, falha, flag | 44/44 |
 | Navegador, Clientes e Contas: 4 resoluções, sem rolagem lateral | 20/20 |
 | Erros de console e chamadas externas | Nenhum; só o Google Fonts |
 
@@ -176,7 +187,7 @@ Feita com o banco real em transação somente leitura, sem servidor, worker nem 
 ## Limitações
 
 1. **Seller:** nenhuma página do seller entrega link de conexão. O link continua chegando ao seller por quem o gera, como já acontece no Mercado Livre.
-2. **Gestor:** não existe permissão no backend para o gestor gerar link. Ele solicita; o admin gera. Mudar isso é decisão de política.
+2. **Gestor:** gera link só nas contas da carteira que ele responde. Não cancela link, não renova, não confirma loja e não resolve conflito.
 3. **Renovação forçada:** só Shopee. O Mercado Livre não tem equivalente seguro por conta.
 4. **Mercado Livre:** o link é fixo e público por conta; o servidor não registra quando foi enviado ou aberto.
 5. **Aviso ao admin:** o pedido do gestor aparece na conta, mas o Portal não envia notificação.
@@ -191,6 +202,8 @@ Feita com o banco real em transação somente leitura, sem servidor, worker nem 
 3. Definir `CENTRAL_INTEGRACOES_ENABLED=true` e reiniciar a API. A flag vale para todos os perfis ao mesmo tempo.
 4. Antes de divulgar: entrar como admin e como dois gestores de Squads diferentes, conferir as carteiras nas duas telas e medir o tempo da lista.
 5. Conferir a identidade das contas "não verificadas" com os sellers. A Central mostra a lista; não decide.
+
+Para tirar só a geração de link dos gestores: `CENTRAL_INTEGRACOES_GESTOR_LINKS=false` e reiniciar a API.
 
 **Rollback:** remover a variável e reiniciar a API. O menu some, as rotas voltam a 404 e Clientes e Contas volta à tela anterior na próxima carga. Não há dado a desfazer. A correção de `shop_no_linked` não depende da flag: para desfazê-la, é preciso reverter o commit dela.
 
