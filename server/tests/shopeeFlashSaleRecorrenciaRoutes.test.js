@@ -6,7 +6,8 @@ const express = require("express");
 
 const { createShopeeFlashSaleRecorrenciaController } = require("../controllers/shopeeFlashSaleRecorrenciaController");
 const { createShopeeFlashSaleRecorrenciaRouter } = require("../routes/shopeeFlashSaleRecorrenciaRoutes");
-const { requireAdmin } = require("../middlewares/authMiddleware");
+const { authMiddleware } = require("../middlewares/authMiddleware");
+const { requireAutomacoesAccess } = require("../middlewares/accessMiddleware");
 
 const PREFIXO = "/shopee/live/flash-sale";
 const CONTA = 48;
@@ -173,18 +174,66 @@ test("rotas de recorrência: erros de domínio, Shopee, grant e inesperado", asy
   }
 });
 
-test("rotas de recorrência exigem admin", async () => {
+test("rotas de recorrência: admin, user e membro passam; seller/shopee_reviewer/sem role → 403", async () => {
   const falso = criarServiceFalso();
-  const autenticarMembro = (req, _res, next) => { req.user = { id: 9, role: "membro" }; next(); };
+  const autenticarPorHeader = (req, _res, next) => {
+    const role = req.headers["x-role"];
+    req.user = { id: 9, role: role === undefined ? undefined : role };
+    next();
+  };
   const controller = createShopeeFlashSaleRecorrenciaController({ service: falso.service });
-  const router = createShopeeFlashSaleRecorrenciaRouter({ controller, auth: [autenticarMembro, requireAdmin] });
+  const router = createShopeeFlashSaleRecorrenciaRouter({
+    controller,
+    auth: [autenticarPorHeader, requireAutomacoesAccess],
+  });
   const { srv, base } = await subirApp(router);
+  const rotas = [
+    { metodo: "GET", path: `/contas/${CONTA}/recorrencia`, body: undefined },
+    { metodo: "PUT", path: `/contas/${CONTA}/recorrencia`, body: { baseFlashSaleId: 1, regra: { modo: "pct", valor: 50 } } },
+    { metodo: "POST", path: `/contas/${CONTA}/recorrencia/pausa`, body: { pausada: true } },
+    { metodo: "POST", path: `/contas/${CONTA}/recorrencia/previa`, body: { baseFlashSaleId: 1, regra: { modo: "pct", valor: 50 } } },
+    { metodo: "GET", path: `/contas/${CONTA}/recorrencia/historico`, body: undefined },
+  ];
   try {
-    const r = await pedir(base, "GET", `/contas/${CONTA}/recorrencia`);
-    assert.equal(r.status, 403);
-    assert.deepEqual(r.body, { ok: false, erro: "Acesso restrito a administradores." });
-    assert.equal(falso.chamadas.length, 0);
+    for (const role of ["admin", "user", "membro"]) {
+      for (const rota of rotas) {
+        const antes = falso.chamadas.length;
+        const opcoes = { method: rota.metodo, headers: { "x-role": role } };
+        if (rota.body !== undefined) {
+          opcoes.headers["Content-Type"] = "application/json";
+          opcoes.body = JSON.stringify(rota.body);
+        }
+        const r = await fetch(base + PREFIXO + rota.path, opcoes);
+        assert.equal(r.status, 200, `${role} deveria passar em ${rota.metodo} ${rota.path}`);
+        assert.equal(falso.chamadas.length, antes + 1, `${role}: service chamado em ${rota.metodo} ${rota.path}`);
+      }
+    }
+    for (const role of ["seller", "shopee_reviewer", ""]) {
+      for (const rota of rotas) {
+        const antes = falso.chamadas.length;
+        const opcoes = { method: rota.metodo, headers: { "x-role": role } };
+        if (rota.body !== undefined) {
+          opcoes.headers["Content-Type"] = "application/json";
+          opcoes.body = JSON.stringify(rota.body);
+        }
+        const r = await fetch(base + PREFIXO + rota.path, opcoes);
+        assert.equal(r.status, 403, `${role || "(sem role)"} bloqueado em ${rota.metodo} ${rota.path}`);
+        assert.deepEqual(await r.json(), { ok: false, erro: "Acesso restrito às automações." });
+        assert.equal(falso.chamadas.length, antes, `${role || "(sem role)"}: service não chamado`);
+      }
+    }
   } finally {
     await fechar(srv);
+  }
+
+  const routerPadrao = require("../routes/shopeeFlashSaleRecorrenciaRoutes");
+  const camadas = routerPadrao.stack.filter((l) => l.route);
+  assert.equal(camadas.length, 5, "router padrão tem 5 rotas de recorrência");
+  for (const camada of camadas) {
+    const handles = camada.route.stack.map((s) => s.handle);
+    assert.equal(handles.length, 3, `${camada.route.path}: 2 middlewares + handler`);
+    assert.equal(handles[0], authMiddleware, `${camada.route.path}: authMiddleware primeiro`);
+    assert.equal(handles[1], requireAutomacoesAccess, `${camada.route.path}: requireAutomacoesAccess depois`);
+    assert.equal(typeof handles[2], "function", `${camada.route.path}: handler final`);
   }
 });

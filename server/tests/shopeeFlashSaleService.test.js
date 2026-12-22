@@ -33,7 +33,7 @@ function grantPadrao(extra = {}) {
 }
 
 function montarServico(over = {}) {
-  const registro = { db: [], client: [], validarConta: [], ensureSchema: 0 };
+  const registro = { db: [], client: [], validarConta: [], ensureSchema: 0, decifrar: 0 };
   const grant = over.grant === undefined ? grantPadrao() : over.grant;
   const db = {
     async query(sql, params) {
@@ -54,8 +54,12 @@ function montarServico(over = {}) {
     return { id: Number(id) };
   });
   const ensureSchema = async () => { registro.ensureSchema += 1; };
+  const decifrarEspiao = (...args) => {
+    registro.decifrar += 1;
+    return decifrar(...args);
+  };
   const service = createShopeeFlashSaleService({
-    db, client, readLive, validarConta, ensureSchema, decifrar, now: () => AGORA,
+    db, client, readLive, validarConta, ensureSchema, decifrar: decifrarEspiao, now: () => AGORA,
   });
   return { service, registro };
 }
@@ -576,6 +580,121 @@ async function casoFeliz(rotulo, rodar, esperado) {
     assert.deepStrictEqual(params, [CONTA_ID]);
     assert.ok(!/\b(INSERT|UPDATE|DELETE|ALTER|DROP|TRUNCATE)\b/i.test(sql), "nenhuma escrita");
     ok("SQL único: SELECT ... ambiente = 'live' ... app = 'marketing'");
+  }
+
+  // ── 8. statusAutorizacao: leitura de metadados do grant sem token ──
+  {
+    async function statusCom(over = {}) {
+      const montado = montarServico(over);
+      const resultado = await montado.service.statusAutorizacao(CONTA_ID);
+      return { ...montado, resultado };
+    }
+
+    {
+      const { resultado, registro } = await statusCom();
+      assert.deepStrictEqual(registro.validarConta, [CONTA_ID], "valida a conta antes de tudo");
+      assert.strictEqual(registro.db.length, 1, "um único SELECT");
+      assert.strictEqual(registro.ensureSchema, 0, "não chama ensureSchema");
+      assert.strictEqual(registro.decifrar, 0, "não decifra token");
+      assert.strictEqual(registro.client.length, 0, "não chama a Shopee");
+      const { sql, params } = registro.db[0];
+      assert.match(sql, /^\s*SELECT\b/i);
+      assert.match(sql, /\bshop_id\b/, "SELECT lê shop_id");
+      assert.match(sql, /\bstatus\b/, "SELECT lê status");
+      assert.match(sql, /\baccess_token_expires_at\b/, "SELECT lê access_token_expires_at");
+      assert.ok(!/access_token_enc|refresh_token_enc/.test(sql), "SELECT não lê colunas de token cifrado");
+      assert.ok(sql.includes("ambiente = 'live'"), "SQL com ambiente = 'live'");
+      assert.ok(sql.includes("app = 'marketing'"), "SQL com app = 'marketing'");
+      assert.deepStrictEqual(params, [CONTA_ID]);
+      assert.ok(!/\b(INSERT|UPDATE|DELETE|ALTER|DROP|TRUNCATE)\b/i.test(sql), "nenhuma escrita");
+      assert.deepStrictEqual(resultado, {
+        clienteContaId: CONTA_ID,
+        autorizada: true,
+        grantStatus: "active",
+        expirada: false,
+      });
+      assert.deepStrictEqual(Object.keys(resultado).sort(), ["autorizada", "clienteContaId", "expirada", "grantStatus"]);
+      assert.ok(!JSON.stringify(resultado).includes(ACCESS_TOKEN), "retorno sem token");
+      assert.ok(!("shopId" in resultado) && !("shop_id" in resultado), "retorno sem shop_id");
+      assert.ok(!JSON.stringify(resultado).includes(String(SHOP_ID)), "valor de shop_id não sai");
+      ok("statusAutorizacao: SELECT único sem access_token_enc; ativo no prazo → autorizada:true");
+    }
+
+    {
+      const { resultado, registro } = await statusCom({ grant: grantPadrao({ status: "revoked" }) });
+      assert.strictEqual(registro.decifrar, 0, "revogado: não decifra token");
+      assert.deepStrictEqual(resultado, {
+        clienteContaId: CONTA_ID,
+        autorizada: false,
+        grantStatus: "revoked",
+        expirada: false,
+      });
+      ok("statusAutorizacao: grant revogado → autorizada:false, grantStatus:revoked");
+    }
+
+    {
+      const { resultado, registro } = await statusCom({
+        grant: grantPadrao({ access_token_expires_at: new Date(AGORA - 1) }),
+      });
+      assert.strictEqual(registro.decifrar, 0, "expirado: não decifra token");
+      assert.deepStrictEqual(resultado, {
+        clienteContaId: CONTA_ID,
+        autorizada: false,
+        grantStatus: "active",
+        expirada: true,
+      });
+      ok("statusAutorizacao: token expirado → autorizada:false, expirada:true");
+    }
+
+    {
+      const { resultado, registro } = await statusCom({
+        grant: grantPadrao({ access_token_expires_at: null }),
+      });
+      assert.strictEqual(registro.decifrar, 0, "sem validade: não decifra token");
+      assert.deepStrictEqual(resultado, {
+        clienteContaId: CONTA_ID,
+        autorizada: false,
+        grantStatus: "active",
+        expirada: true,
+      });
+      ok("statusAutorizacao: access_token_expires_at ausente → expirada:true, não autorizada");
+    }
+
+    {
+      const { resultado, registro } = await statusCom({ grant: null });
+      assert.strictEqual(registro.decifrar, 0, "sem grant: não decifra token");
+      assert.deepStrictEqual(resultado, {
+        clienteContaId: CONTA_ID,
+        autorizada: false,
+        grantStatus: null,
+        expirada: false,
+      });
+      ok("statusAutorizacao: sem grant → autorizada:false, grantStatus:null");
+    }
+
+    {
+      const erroConta = Object.assign(new Error("A Conta não é do marketplace Shopee."), {
+        name: "ShopeeGrantError",
+        code: "MARKETPLACE_INCORRETO",
+        status: 409,
+      });
+      const { service, registro } = montarServico({
+        validarConta: async () => { throw erroConta; },
+      });
+      const err = await capturar(() => service.statusAutorizacao(CONTA_ID));
+      assert.strictEqual(err, erroConta, "erro do validarConta sobe sem alteração");
+      assert.strictEqual(registro.db.length, 0, "conta inválida: sem query");
+      assert.strictEqual(registro.decifrar, 0, "conta inválida: sem decifrar");
+      ok("statusAutorizacao: validarConta lança ShopeeGrantError → mesmo erro, sem query");
+    }
+
+    {
+      const { service, registro } = montarServico({ validarConta: async () => ({ id: 1 }) });
+      const err = await capturar(() => service.statusAutorizacao("abc"));
+      conferirErroFlash(err, "PARAMETRO_INVALIDO", 400, "statusAutorizacao id inválido");
+      assert.strictEqual(registro.db.length, 0, "id inválido: sem query");
+      ok("statusAutorizacao: clienteContaId inválido → PARAMETRO_INVALIDO 400 sem query");
+    }
   }
 
   console.log("✓ shopeeFlashSaleService");

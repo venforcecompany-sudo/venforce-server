@@ -2,8 +2,8 @@
 //
 // Uma função por endpoint. Cada função valida os parâmetros ANTES de qualquer
 // acesso a banco/Shopee, resolve a credencial da Conta (grant + token cifrado)
-// e delega a chamada ao shopeeBusinessClient. Zero SQL de escrita: o único
-// SELECT é o do grant. O access_token nunca sai do escopo da chamada.
+// e delega a chamada ao shopeeBusinessClient. Zero SQL de escrita: os SELECTs
+// são só leituras do grant. O access_token nunca sai do escopo da chamada.
 //
 // Defaults (db/client/readLive/validarConta/ensureSchema/decifrar) são
 // resolvidos de forma PREGUIÇOSA, dentro da fábrica, para o módulo carregar
@@ -105,8 +105,13 @@ function mapearErroDeNegocio(err) {
   });
 }
 
-// Único SQL do arquivo (leitura). Nunca escreve.
+// SQLs do arquivo: somente leitura. Nunca escreve.
 const SQL_GRANT = `SELECT shop_id, status, access_token_enc, access_token_expires_at
+  FROM shopee_grants
+ WHERE cliente_conta_id = $1 AND ambiente = 'live' AND app = 'marketing'`;
+
+// Leitura de autorização sem tocar em token cifrado (nem decifrar).
+const SQL_AUTORIZACAO = `SELECT shop_id, status, access_token_expires_at
   FROM shopee_grants
  WHERE cliente_conta_id = $1 AND ambiente = 'live' AND app = 'marketing'`;
 
@@ -351,6 +356,35 @@ function createShopeeFlashSaleService({
     };
   }
 
+  // Autorização da Conta: valida a conta e lê só metadados do grant (sem
+  // access_token_enc, sem decifrar, sem chamar a Shopee).
+  async function statusAutorizacao(clienteContaId) {
+    await obterValidarConta()(clienteContaId, obterDb());
+    const contaId = Number(clienteContaId);
+    if (!Number.isSafeInteger(contaId) || contaId <= 0) throw invalido("clienteContaId inválido.");
+
+    const database = obterDb();
+    const resultado = await database.query(SQL_AUTORIZACAO, [contaId]);
+    const linha = resultado && resultado.rows ? resultado.rows[0] : null;
+
+    let grantStatus = null;
+    let expirada = false;
+    if (linha) {
+      grantStatus = linha.status === "active" ? "active" : "revoked";
+      const expiraEm = linha.access_token_expires_at == null
+        ? null
+        : new Date(linha.access_token_expires_at).getTime();
+      expirada = expiraEm === null || Number.isNaN(expiraEm) || expiraEm <= now();
+    }
+
+    return {
+      clienteContaId: contaId,
+      autorizada: grantStatus === "active" && !expirada,
+      grantStatus,
+      expirada,
+    };
+  }
+
   async function listarOfertas(clienteContaId, opcoes = {}) {
     const { type = 0, offset = 0, limit = 20, startTime, endTime } = opcoesValidas(opcoes);
     if (type !== 0 && type !== 1 && type !== 2 && type !== 3) throw invalido("type deve ser 0, 1, 2 ou 3.");
@@ -488,6 +522,7 @@ function createShopeeFlashSaleService({
   }
 
   return {
+    statusAutorizacao,
     listarOfertas,
     obterOferta,
     listarItensOferta,

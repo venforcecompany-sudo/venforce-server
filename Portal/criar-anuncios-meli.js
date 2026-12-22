@@ -69,6 +69,8 @@
     wholesaleRanges: [],
     wholesaleRetry: null,
     pendencias: null,
+    sugestoes: null, // última resposta de /criacao/sugestoes da categoria atual
+    sugestoesSeq: 0,
     salvarTimer: null,
     salvando: null, // Promise do PUT em voo
     sujo: false,
@@ -512,6 +514,7 @@
     el("cam-editor").hidden = true;
     el("cam-inicio").hidden = false;
     CAM.rascunho = null;
+    invalidarSugestoes();
     atualizarUrl();
     carregarRascunhos();
     window.scrollTo(0, 0);
@@ -702,6 +705,7 @@
     el("cam-pend-card").hidden = ro;
     el("cam-validate").hidden = ro;
     el("cam-publish").hidden = ro;
+    renderSugestoes();
     preencherCabecalho();
     atualizarBotoesEditor();
   }
@@ -737,6 +741,7 @@
 
   async function preencherFormulario(d) {
     CAM.carregandoForm = true;
+    invalidarSugestoes();
     try {
       el("cam-title").value = texto(modeloUP() ? d.family_name || d.title : d.title || d.family_name);
       el("cam-title-count").textContent = String(el("cam-title").value.length);
@@ -793,7 +798,9 @@
       CAM.attrsCarregados = false;
       CAM.saleTermsCarregados = false;
       if (CAM.categoryId) {
-        await Promise.all([carregarAtributos(CAM.categoryId, d.attributes), carregarSaleTerms(CAM.categoryId, d.sale_terms)]);
+        var categoriaForm = CAM.categoryId;
+        await Promise.all([carregarAtributos(categoriaForm, d.attributes), carregarSaleTerms(categoriaForm, d.sale_terms)]);
+        if (CAM.categoryId === categoriaForm) carregarSugestoes();
       } else {
         CAM.attrsForm = window.DynamicAttributesForm.mount(el("cam-attrs"), { atributos: [] });
         el("cam-embalagem-box").hidden = true;
@@ -972,6 +979,414 @@
     return r ? r.value : "";
   }
 
+  // ─── Sugestões por histórico (valores já usados na categoria) ─────────────
+
+  function removerSugestoes() {
+    Array.prototype.slice.call(document.querySelectorAll(".cam-sug")).forEach(function (n) {
+      if (n && n.parentNode) n.parentNode.removeChild(n);
+    });
+  }
+
+  function dispararMudanca(controle) {
+    if (!controle) return;
+    controle.dispatchEvent(new Event("input", { bubbles: true }));
+    controle.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  function textoCondicaoSug(v) {
+    var s = texto(v);
+    if (s === "new") return "Novo";
+    if (s === "used") return "Usado";
+    if (s === "not_specified") return "Não especificado";
+    return s;
+  }
+
+  function textoTipoAnuncioSug(v) {
+    var s = texto(v);
+    if (s === "gold_special") return "Clássico";
+    if (s === "gold_pro") return "Premium";
+    return s;
+  }
+
+  function textoFreteSug(v) {
+    var s = texto(v);
+    if (s === "gratis") return "Frete grátis";
+    if (s === "comprador") return "Frete pago pelo comprador";
+    return s;
+  }
+
+  function textoGarantiaSug(item) {
+    var partes = [];
+    if (item && item.tipo) {
+      var tipo = texto(item.tipo.value_name) || texto(item.tipo.value_id);
+      if (tipo) partes.push(tipo);
+    }
+    if (item && item.tempo) {
+      var tempo = texto(item.tempo.value_name) || texto(item.tempo.value_id);
+      if (tempo) partes.push(tempo);
+    }
+    return partes.join(" · ");
+  }
+
+  function textoGarantiaAtual() {
+    var partes = [];
+    var sel = el("cam-st-WARRANTY_TYPE");
+    if (sel && sel.value) {
+      var opt = sel.options[sel.selectedIndex];
+      var nome = opt ? texto(opt.getAttribute("data-name") || opt.textContent) : "";
+      if (nome) partes.push(nome);
+    }
+    var num = el("cam-st-WARRANTY_TIME");
+    var n = num ? texto(num.value) : "";
+    var campo = num && (num.closest(".vf-field") || num.parentNode);
+    var escondido = !!(campo && campo.hasAttribute && campo.hasAttribute("hidden"));
+    var qtd = Math.floor(Number(n));
+    if (n && Number.isFinite(qtd) && qtd >= 1 && !escondido) {
+      var unid = document.querySelector(".cam-st-tempo-unid");
+      var un = unid ? texto(unid.value) : "dias";
+      var plural = un === "meses" ? "meses" : un === "anos" ? "anos" : "dias";
+      var rotulo = qtd === 1 ? (plural === "meses" ? "mês" : plural === "anos" ? "ano" : "dia") : plural;
+      partes.push(qtd + " " + rotulo);
+    }
+    return partes.join(" · ");
+  }
+
+  function numeroPtBr(v, casas) {
+    var n = Number(v);
+    if (!Number.isFinite(n)) return "";
+    return n.toLocaleString("pt-BR", { maximumFractionDigits: casas == null ? 3 : casas });
+  }
+
+  function textoEmbalagemSug(item) {
+    if (!item) return "";
+    var vals = [item.comprimento, item.largura, item.altura, item.peso];
+    if (!vals.every(function (v) { return v != null && v !== "" && Number.isFinite(Number(v)); })) return "";
+    return numeroPtBr(item.comprimento, 2) + " × " + numeroPtBr(item.largura, 2) + " × " + numeroPtBr(item.altura, 2) +
+      " cm · " + numeroPtBr(item.peso, 3) + " kg";
+  }
+
+  function textoAtributoSug(item) {
+    return texto(item && (item.value_name || item.value_id));
+  }
+
+  function embalagemIgualAtual(item) {
+    if (!item) return false;
+    var pares = [
+      ["cam-embalagem-comprimento", item.comprimento],
+      ["cam-embalagem-largura", item.largura],
+      ["cam-embalagem-altura", item.altura],
+      ["cam-embalagem-peso", item.peso]
+    ];
+    return pares.every(function (p) {
+      var input = el(p[0]);
+      if (!input) return false;
+      var raw = texto(input.value).replace(",", ".");
+      if (raw === "") return false;
+      var a = Number(raw);
+      var b = Number(p[1]);
+      return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 0.0005;
+    });
+  }
+
+  function aplicarSugestaoEmbalagem(item) {
+    var pares = [
+      ["cam-embalagem-comprimento", item.comprimento],
+      ["cam-embalagem-largura", item.largura],
+      ["cam-embalagem-altura", item.altura],
+      ["cam-embalagem-peso", item.peso]
+    ];
+    pares.forEach(function (p) {
+      var input = el(p[0]);
+      if (!input) return;
+      var n = Number(p[1]);
+      if (!Number.isFinite(n)) return;
+      input.value = numeroLimpo(n, 3);
+      dispararMudanca(input);
+    });
+  }
+
+  function lerMedidaSugestao(valor) {
+    var m = texto(valor).match(/^(-?\d+(?:[.,]\d+)?)\s*([a-zA-Z]+)?\s*$/);
+    if (!m) return null;
+    var n = Number(m[1].replace(",", "."));
+    if (!Number.isFinite(n)) return null;
+    return { number: n, unit: m[2] ? m[2].toLowerCase() : "" };
+  }
+
+  function opcaoUnidadeSug(unitSel, unidade) {
+    if (!unitSel) return null;
+    if (!unidade) return unitSel.options[unitSel.selectedIndex] || null;
+    var alvo = normalizarUnidade(unidade);
+    return Array.prototype.slice.call(unitSel.options).find(function (o) {
+      return normalizarUnidade(o.value) === alvo || normalizarUnidade(o.textContent) === alvo;
+    }) || null;
+  }
+
+  function numberUnitIgualAtual(controle, unitSel, medida) {
+    var raw = texto(controle.value).replace(",", ".");
+    if (raw === "") return false;
+    var atual = Number(raw);
+    if (!Number.isFinite(atual) || Math.abs(atual - medida.number) > 0.0005) return false;
+    if (!unitSel) return true;
+    var opt = opcaoUnidadeSug(unitSel, medida.unit);
+    return !!opt && opt.value === unitSel.value;
+  }
+
+  function montarBlocoSugestoes(campo, attrId, itens) {
+    if (!itens || !itens.length) return null;
+    var bloco = document.createElement("div");
+    bloco.className = "cam-sug";
+    bloco.setAttribute("data-campo", campo);
+    if (attrId) bloco.setAttribute("data-attr-id", attrId);
+    var rotulo = document.createElement("span");
+    rotulo.className = "cam-sug__label";
+    rotulo.textContent = "Já usado nesta categoria";
+    bloco.appendChild(rotulo);
+    var lista = document.createElement("div");
+    lista.className = "cam-sug__chips";
+    itens.forEach(function (item, idx) {
+      var chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "cam-sug__chip" + (idx === 0 ? " is-first" : "");
+      chip.textContent = item.texto + " · " + item.n + "×";
+      chip.addEventListener("click", function () {
+        if (somenteLeitura() || CAM.conflito) return;
+        item.aplicar();
+      });
+      lista.appendChild(chip);
+    });
+    bloco.appendChild(lista);
+    return bloco;
+  }
+
+  function sugestoesDoCampo(campo) {
+    var campos = CAM.sugestoes && CAM.sugestoes.campos;
+    var lista = campos && campos[campo];
+    return Array.isArray(lista) ? lista : [];
+  }
+
+  function renderSugestoes() {
+    removerSugestoes();
+    if (!CAM.sugestoes || !CAM.sugestoes.campos || somenteLeitura() || CAM.conflito) return;
+
+    var condItens = [];
+    sugestoesDoCampo("condition").forEach(function (item) {
+      if (!item) return;
+      var valor = texto(item.valor);
+      var rotulo = textoCondicaoSug(valor);
+      if (!rotulo || normalizeSaleTermName(valor) === normalizeSaleTermName(el("cam-condition").value)) return;
+      condItens.push({
+        texto: rotulo,
+        n: item.n,
+        aplicar: function () {
+          var controle = el("cam-condition");
+          if (!controle) return;
+          controle.value = valor;
+          dispararMudanca(controle);
+        }
+      });
+    });
+    var blocoCond = montarBlocoSugestoes("condition", null, condItens.slice(0, 5));
+    if (blocoCond) {
+      var ctlCond = el("cam-condition");
+      if (ctlCond && ctlCond.parentNode) ctlCond.insertAdjacentElement("afterend", blocoCond);
+    }
+
+    var ltItens = [];
+    sugestoesDoCampo("listing_type_id").forEach(function (item) {
+      if (!item) return;
+      var valor = texto(item.valor);
+      if (!valor) return;
+      var radio = Array.prototype.slice.call(document.querySelectorAll('input[name="cam-listing-type"]')).find(function (r) {
+        return r && r.value === valor;
+      });
+      if (!radio || radio.checked) return;
+      ltItens.push({
+        texto: textoTipoAnuncioSug(valor),
+        n: item.n,
+        aplicar: function () {
+          var r = Array.prototype.slice.call(document.querySelectorAll('input[name="cam-listing-type"]')).find(function (x) {
+            return x && x.value === valor;
+          });
+          if (!r || r.disabled) return;
+          r.checked = true;
+          dispararMudanca(r);
+        }
+      });
+    });
+    var blocoLt = montarBlocoSugestoes("listing_type_id", null, ltItens.slice(0, 5));
+    if (blocoLt) {
+      var gridLt = el("cam-listing-type");
+      if (gridLt) gridLt.insertAdjacentElement("afterend", blocoLt);
+    }
+
+    var freteItens = [];
+    sugestoesDoCampo("frete").forEach(function (item) {
+      if (!item) return;
+      var valor = texto(item.valor);
+      var radio = valor === "gratis" ? el("cam-frete-gratis") : valor === "comprador" ? el("cam-frete-comprador") : null;
+      if (!radio || radio.checked) return;
+      freteItens.push({
+        texto: textoFreteSug(valor),
+        n: item.n,
+        aplicar: function () {
+          var r = valor === "gratis" ? el("cam-frete-gratis") : el("cam-frete-comprador");
+          if (!r || r.disabled) return;
+          r.checked = true;
+          dispararMudanca(r);
+        }
+      });
+    });
+    var blocoFrete = montarBlocoSugestoes("frete", null, freteItens.slice(0, 5));
+    if (blocoFrete) {
+      var gridFrete = el("cam-frete");
+      if (gridFrete) gridFrete.insertAdjacentElement("afterend", blocoFrete);
+    }
+
+    var boxSale = el("cam-sale-terms");
+    var gridSale = boxSale ? boxSale.querySelector(".cam-sale-grid") : null;
+    if (gridSale) {
+      var garantiaAtual = normalizeSaleTermName(textoGarantiaAtual());
+      var garantiaItens = [];
+      sugestoesDoCampo("garantia").forEach(function (item) {
+        if (!item) return;
+        var rotulo = textoGarantiaSug(item);
+        if (!rotulo) return;
+        if (garantiaAtual && normalizeSaleTermName(rotulo) === garantiaAtual) return;
+        garantiaItens.push({
+          texto: rotulo,
+          n: item.n,
+          aplicar: function () {
+            var vals = [];
+            if (item.tipo) vals.push({ id: "WARRANTY_TYPE", value_id: item.tipo.value_id, value_name: item.tipo.value_name });
+            if (item.tempo) vals.push({ id: "WARRANTY_TIME", value_id: item.tempo.value_id, value_name: item.tempo.value_name });
+            aplicarValoresSaleTerms(vals);
+            var alvo = el("cam-sale-terms");
+            if (alvo) dispararMudanca(alvo);
+          }
+        });
+      });
+      var blocoGarantia = montarBlocoSugestoes("garantia", null, garantiaItens.slice(0, 5));
+      if (blocoGarantia) gridSale.insertAdjacentElement("afterend", blocoGarantia);
+    }
+
+    var boxEmb = el("cam-embalagem-box");
+    if (boxEmb && !boxEmb.hidden) {
+      var embItens = [];
+      sugestoesDoCampo("embalagem").forEach(function (item) {
+        if (!item) return;
+        var rotulo = textoEmbalagemSug(item);
+        if (!rotulo || embalagemIgualAtual(item)) return;
+        embItens.push({
+          texto: rotulo,
+          n: item.n,
+          aplicar: function () { aplicarSugestaoEmbalagem(item); }
+        });
+      });
+      var blocoEmb = montarBlocoSugestoes("embalagem", null, embItens.slice(0, 5));
+      if (blocoEmb) {
+        var camposEmb = boxEmb.querySelector(".cam-embalagem-campos");
+        if (camposEmb) camposEmb.insertAdjacentElement("afterend", blocoEmb);
+        else boxEmb.appendChild(blocoEmb);
+      }
+    }
+
+    var attrsSug = CAM.sugestoes.campos.atributos;
+    if (attrsSug && typeof attrsSug === "object") {
+      Array.prototype.slice.call(document.querySelectorAll("#cam-attrs .cam-attr-field")).forEach(function (field) {
+        var attrId = field.getAttribute("data-attr-id") || "";
+        var lista = Array.isArray(attrsSug[attrId]) ? attrsSug[attrId] : null;
+        if (!attrId || !lista || !lista.length) return;
+        var controle = field.querySelector(".cam-attr-input");
+        if (!controle) return;
+        var mode = controle.getAttribute("data-mode") || "string";
+        var unitSel = field.querySelector(".cam-attr-unit");
+        var itens = [];
+        lista.forEach(function (item) {
+          if (!item) return;
+          var rotulo = textoAtributoSug(item);
+          if (!rotulo) return;
+          if (mode === "list") {
+            if (item.value_id == null || item.value_id === "") return;
+            var valorId = String(item.value_id);
+            var opt = Array.prototype.slice.call(controle.options || []).find(function (o) { return o.value === valorId; });
+            if (!opt || controle.value === opt.value) return;
+            itens.push({
+              texto: rotulo,
+              n: item.n,
+              aplicar: function () {
+                var o = Array.prototype.slice.call(controle.options || []).find(function (x) { return x.value === valorId; });
+                if (!o) return;
+                controle.value = o.value;
+                dispararMudanca(controle);
+              }
+            });
+          } else if (mode === "number_unit") {
+            var medida = lerMedidaSugestao(rotulo);
+            if (!medida) return;
+            var unidOpt = opcaoUnidadeSug(unitSel, medida.unit);
+            if (unitSel && !unidOpt) return;
+            if (numberUnitIgualAtual(controle, unitSel, medida)) return;
+            itens.push({
+              texto: rotulo,
+              n: item.n,
+              aplicar: function () {
+                controle.value = numeroLimpo(medida.number, 6);
+                if (unitSel && unidOpt) unitSel.value = unidOpt.value;
+                dispararMudanca(controle);
+                if (unitSel && unidOpt) unitSel.dispatchEvent(new Event("change", { bubbles: true }));
+              }
+            });
+          } else {
+            if (normalizeSaleTermName(controle.value) === normalizeSaleTermName(rotulo)) return;
+            itens.push({
+              texto: rotulo,
+              n: item.n,
+              aplicar: function () {
+                controle.value = rotulo;
+                dispararMudanca(controle);
+              }
+            });
+          }
+        });
+        var blocoAttr = montarBlocoSugestoes("atributo", attrId, itens.slice(0, 5));
+        if (!blocoAttr) return;
+        var alvoAttr = (controle.closest && controle.closest(".cam-attr-unit-row")) || controle;
+        if (alvoAttr && alvoAttr.parentNode) alvoAttr.insertAdjacentElement("afterend", blocoAttr);
+      });
+    }
+  }
+
+  function invalidarSugestoes() {
+    CAM.sugestoesSeq += 1;
+    CAM.sugestoes = null;
+    renderSugestoes();
+  }
+
+  async function carregarSugestoes() {
+    var seq = ++CAM.sugestoesSeq;
+    var categoria = CAM.categoryId;
+    var rascunho = CAM.rascunho;
+    CAM.sugestoes = null;
+    renderSugestoes();
+    if (!categoria || !rascunho || somenteLeitura()) return;
+    var rid = rascunho.id;
+    var caminho = "/anuncios-meli/criacao/sugestoes?" + qsCliente() +
+      "&category_id=" + encodeURIComponent(categoria) +
+      (rid != null && rid !== "" ? "&rascunho=" + encodeURIComponent(rid) : "");
+    var resp = await api(caminho);
+    if (seq !== CAM.sugestoesSeq || categoria !== CAM.categoryId) return;
+    if (!CAM.rascunho || CAM.rascunho.id !== rid) return;
+    if (somenteLeitura() || CAM.conflito) return;
+    if (!resp.ok || !resp.data || !resp.data.ok) {
+      CAM.sugestoes = null;
+      renderSugestoes();
+      return;
+    }
+    CAM.sugestoes = resp.data;
+    renderSugestoes();
+  }
+
   // ─── Categoria ─────────────────────────────────────────────────────────────
   function mostrarCategoriaSelecionada() {
     var sel = el("cam-category-selected");
@@ -1014,6 +1429,7 @@
     var mudou = categoryId !== CAM.categoryId;
     CAM.categoryId = categoryId;
     CAM.categoryName = categoryName;
+    invalidarSugestoes();
     el("cam-category-results").hidden = true;
     el("cam-category-q").value = "";
     mostrarCategoriaSelecionada();
@@ -1026,6 +1442,7 @@
     }
     agendarOpcoesVenda();
     agendarSalvar();
+    carregarSugestoes();
   }
 
   function normalizarUnidade(v) {
@@ -1170,6 +1587,7 @@
     });
     el("cam-embalagem-box").hidden = !temEmbalagem;
     preencherEmbalagem(valores);
+    renderSugestoes();
     if (!CAM.varEixos.length && CAM.variations.length) CAM.varEixos = eixosPadrao();
     renderVariations();
     if (somenteLeitura()) aplicarSomenteLeitura();
@@ -1285,6 +1703,7 @@
       "</div>";
     aplicarValoresSaleTerms(valores);
     CAM.saleTermsCarregados = true;
+    renderSugestoes();
     if (somenteLeitura()) aplicarSomenteLeitura();
   }
 
@@ -2021,6 +2440,7 @@
     if (resp.status === 409) {
       CAM.conflito = true;
       el("cam-conflict").hidden = false;
+      renderSugestoes();
       atualizarSaveState();
       atualizarBotoesEditor();
       return false;
@@ -2907,6 +3327,7 @@
     function aoMudar(ev) {
       if (ev && ev.target && ev.target.id === "cam-category-q") return;
       if (ev && ev.target && ev.target.id === "cam-image-url") return;
+      renderSugestoes();
       atualizarPrevia();
       agendarSalvar();
     }

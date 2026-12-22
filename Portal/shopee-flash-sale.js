@@ -227,7 +227,8 @@
   function rotuloConta(id) {
     var c = state.contas.filter(function (x) { return Number(x.clienteContaId) === Number(id); })[0];
     if (!c) return "conta " + id;
-    return (c.cliente || "Cliente") + " — " + (c.conta || "Conta") + " (" + (c.grant && c.grant.shopId ? c.grant.shopId : "?") + ")";
+    var shopId = c.grant && c.grant.shopId;
+    return (c.cliente || "Cliente") + " — " + (c.conta || "Conta") + (shopId ? " (" + shopId + ")" : "");
   }
 
   function textosUnqualified(cond) {
@@ -267,7 +268,7 @@
       return { ok: false, httpStatus: 401, erro: "Sessão expirada. Entre novamente no Portal." };
     }
     if (res.status === 403) {
-      return { ok: false, httpStatus: 403, erro: "Acesso negado: esta tela exige perfil ADMIN." };
+      return { ok: false, httpStatus: 403, erro: "Acesso negado a esta tela." };
     }
     if (!data) return { ok: false, httpStatus: res.status, erro: "Resposta inválida do servidor (HTTP " + res.status + ")." };
     data.httpStatus = res.status;
@@ -321,24 +322,30 @@
   // Automações. A tela não tem seletor próprio. O clienteContaId do contexto é o MESMO id
   // das rotas /shopee/live/flash-sale/contas/:contaId. O vf-context lista contas de
   // qualquer marketplace e não conhece o grant Shopee LIVE, então a tela valida sozinha:
-  // marketplace "shopee" (getAccountMeta) + grant LIVE ativo (GET /shopee/live/contas,
-  // usado só para validar e rotular — nunca para escolher conta).
-  var contasLivePromessa = null;
-  function contasLive() {
-    if (!contasLivePromessa) contasLivePromessa = api("/shopee/live/contas");
-    return contasLivePromessa;
+  // marketplace "shopee" (getAccountMeta) + grant LIVE ativo
+  // (GET /shopee/live/flash-sale/contas/:contaId/autorizacao, usado só para validar
+  // e rotular — nunca para escolher conta).
+  var autorizacoesPromessas = {};
+  function autorizacaoDaConta(contaId) {
+    if (!autorizacoesPromessas[contaId]) {
+      autorizacoesPromessas[contaId] = api(FS_BASE + "/contas/" + contaId + "/autorizacao");
+    }
+    return autorizacoesPromessas[contaId];
   }
 
   function lerContexto() {
     var vc = window.VF && window.VF.context;
-    if (!vc) return { pronto: false, id: null, meta: null };
+    if (!vc) return { pronto: false, id: null, meta: null, cliente: null };
     var estado = typeof vc.getState === "function" ? vc.getState() : "READY";
     var ctx = typeof vc.getContext === "function" ? vc.getContext() : null;
     var meta = typeof vc.getAccountMeta === "function" ? vc.getAccountMeta() : null;
+    var snap = typeof vc.getSnapshot === "function" ? vc.getSnapshot() : null;
+    var cliente = snap && snap.cliente && snap.cliente.nome ? String(snap.cliente.nome) : null;
     return {
       pronto: estado === "READY",
       id: ctx && ctx.clienteContaId ? Number(ctx.clienteContaId) : null,
       meta: meta,
+      cliente: cliente,
     };
   }
 
@@ -371,17 +378,21 @@
       return;
     }
     avisoLoja("Verificando a autorização Shopee desta loja…", "warn");
-    var r = await contasLive();
+    var r = await autorizacaoDaConta(c.id);
     if (!vigente(g)) return;
     if (!r.ok) {
-      contasLivePromessa = null; // permite tentar de novo na próxima troca
+      delete autorizacoesPromessas[c.id]; // permite tentar de novo na próxima troca
       avisoLoja(erroTexto(r), "err");
       if (r.httpStatus === 401) setTimeout(function () { window.location.replace("index.html"); }, 2500);
       return;
     }
-    state.contas = Array.isArray(r.contas) ? r.contas : [];
-    var conta = state.contas.filter(function (x) { return x && Number(x.clienteContaId) === c.id; })[0];
-    if (!conta || !conta.grant || conta.grant.status !== "active") {
+    state.contas = [{
+      clienteContaId: c.id,
+      cliente: c.cliente || null,
+      conta: c.meta && c.meta.nome ? c.meta.nome : null,
+      grant: { status: r.grantStatus || null },
+    }];
+    if (r.autorizada !== true) {
       avisoLoja("Esta loja Shopee não está autorizada na API LIVE (sem grant ativo). Autorize a loja antes de operar ofertas relâmpago.", "warn");
       return;
     }

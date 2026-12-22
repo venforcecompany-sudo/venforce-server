@@ -66,13 +66,6 @@ const ITENS_901 = {
   ],
   models: [], total_count: 2,
 };
-const CONTAS_LIVE = {
-  ok: true,
-  contas: [
-    { clienteContaId: 60, cliente: "Loja Nova", conta: "Shopee", grant: { status: "active", shopId: 6001 } },
-    { clienteContaId: 61, cliente: "Loja Antiga", conta: "Shopee", grant: { status: "active", shopId: 6101 } },
-  ],
-};
 
 const WORKER_NOVO = {
   habilitado: true, modo: "por_vigencia", timezone: "America/Sao_Paulo",
@@ -316,11 +309,14 @@ function wire(cdp) {
       try { body = JSON.parse(params.request.postData || "null"); } catch (_) { body = null; }
       API.escritas.push({ method: params.request.method, path: u.pathname, body });
     }
-    if (u.pathname === "/shopee/live/contas") { await json(CONTAS_LIVE); return; }
     const m = u.pathname.match(/^\/shopee\/live\/flash-sale\/contas\/(\d+)(\/.*)$/);
     if (!m) { await json({ ok: false, erro: "rota desconhecida no teste" }, 404); return; }
     const conta = Number(m[1]);
     const resto = m[2];
+    if (params.request.method === "GET" && resto === "/autorizacao") {
+      await json({ ok: true, clienteContaId: conta, autorizada: true, grantStatus: "active", expirada: false });
+      return;
+    }
     if (params.request.method === "GET" && resto === "/ofertas") { await ok({ flash_sale_list: [OFERTA_BASE], total_count: 1 }, conta); return; }
     if (params.request.method === "GET" && resto === "/horarios") { await ok(HORARIOS, conta); return; }
     if (params.request.method === "GET" && resto === "/criterios") { await ok(CRITERIOS, conta); return; }

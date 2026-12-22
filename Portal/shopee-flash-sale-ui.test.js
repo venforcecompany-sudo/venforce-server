@@ -3,7 +3,7 @@
  *
  * Chrome headless de verdade, 100% offline: a página é servida deste diretório, toda
  * chamada à API de produção é interceptada (Fetch.requestPaused) e respondida com dados
- * no formato real das 11 rotas de /shopee/live/flash-sale. O vf-shell.js é trocado por
+ * no formato real das 12 rotas de /shopee/live/flash-sale. O vf-shell.js é trocado por
  * um stub mínimo que só expõe window.VF.context e emite `vf:context` — exatamente a
  * interface que a tela consome; o Shell em si tem testes próprios.
  *
@@ -65,16 +65,15 @@ const HORARIOS = [
   { timeslot_id: 15, start_time: inicioDia(5), end_time: inicioDia(5, 23, 59) },
 ];
 const CRITERIOS = { criteria: [{ criteria_id: 1, min_discount: 10, max_discount: 90 }], pair_ids: [] };
-const CONTAS_LIVE = {
-  ok: true,
-  contas: [
-    { clienteContaId: 48, cliente: "Casa Aurora", conta: "Shopee", grant: { status: "active", shopId: 4801 } },
-    { clienteContaId: 49, cliente: "Bella Têxtil", conta: "Shopee", grant: { status: "active", shopId: 4901 } },
-    { clienteContaId: 50, cliente: "Sem grant", conta: "Shopee", grant: null },
-    { clienteContaId: 51, cliente: "Janela aberta", conta: "Shopee", grant: { status: "active", shopId: 5101 } },
-    { clienteContaId: 52, cliente: "Agenda 52", conta: "Shopee", grant: { status: "active", shopId: 5201 } },
-  ],
+// Autorização LIVE por conta (GET /shopee/live/flash-sale/contas/:contaId/autorizacao).
+const AUTORIZACOES_LIVE = {
+  48: { ok: true, clienteContaId: 48, autorizada: true, grantStatus: "active", expirada: false },
+  49: { ok: true, clienteContaId: 49, autorizada: true, grantStatus: "active", expirada: false },
+  50: { ok: true, clienteContaId: 50, autorizada: false, grantStatus: null, expirada: false },
+  51: { ok: true, clienteContaId: 51, autorizada: true, grantStatus: "active", expirada: false },
+  52: { ok: true, clienteContaId: 52, autorizada: true, grantStatus: "active", expirada: false },
 };
+const NOMES_CLIENTE = { 48: "Casa Aurora", 49: "Bella Têxtil", 50: "Sem grant", 51: "Janela aberta", 52: "Agenda 52" };
 const OFERTAS_49 = [
   { flash_sale_id: 777, timeslot_id: 70, status: 2, start_time: inicioDia(-3), end_time: inicioDia(-3, 23, 59), type: 3, enabled_item_count: 1, item_count: 1 },
 ];
@@ -200,11 +199,13 @@ let atrasoRec49 = 0;
 const SHELL_STUB = `
   (function(){
     var st = { id: 48, mk: "shopee" };
+    var nomesCliente = ${JSON.stringify(NOMES_CLIENTE)};
     window.VF = window.VF || {};
     window.VF.context = {
       getState: function(){ return "READY"; },
       getContext: function(){ return { clienteContaId: st.id }; },
-      getAccountMeta: function(){ return { marketplace: st.mk }; },
+      getAccountMeta: function(){ return { marketplace: st.mk, nome: "Shopee" }; },
+      getSnapshot: function(){ return { cliente: { nome: nomesCliente[st.id] || null } }; },
     };
     window.__setCtx = function(id, mk){ st.id = id; st.mk = mk || "shopee"; document.dispatchEvent(new CustomEvent("vf:context")); };
     document.dispatchEvent(new CustomEvent("vf:context"));
@@ -344,7 +345,12 @@ function wire(cdp) {
       try { body = JSON.parse(params.request.postData || "null"); } catch (_) { body = null; }
       ESCRITAS.push({ method: params.request.method, path: u.pathname, body });
     }
-    if (u.pathname === "/shopee/live/contas") { await json(CONTAS_LIVE); return; }
+    const mAutorizacao = u.pathname.match(/^\/shopee\/live\/flash-sale\/contas\/(\d+)\/autorizacao$/);
+    if (mAutorizacao) {
+      const id = Number(mAutorizacao[1]);
+      await json(AUTORIZACOES_LIVE[id] || { ok: true, clienteContaId: id, autorizada: false, grantStatus: null, expirada: false });
+      return;
+    }
     const m = u.pathname.match(/^\/shopee\/live\/flash-sale\/contas\/(\d+)(\/.*)$/);
     if (!m) { await json({ ok: false, erro: "rota desconhecida no teste" }, 404); return; }
     const conta = Number(m[1]);
@@ -985,7 +991,8 @@ async function run() {
       await cdp.evaluate("window.__setCtx(50)");
       await waitFor(cdp, "/sem grant ativo/.test(document.getElementById('avisoTopo').textContent)", "aviso de grant ausente");
       await sleep(200);
-      assert.ok(!CHAMADAS.slice(antes).some((c) => /flash-sale\/contas\/(60|50)/.test(c)), "não pode chamar a API da conta sem autorização");
+      assert.ok(!CHAMADAS.slice(antes).some((c) => /flash-sale\/contas\/(60|50)\/(ofertas|horarios|criterios|recorrencia)/.test(c)), "não pode chamar a API da conta sem autorização");
+      assert.ok(!CHAMADAS.slice(antes).some((c) => /\/shopee\/live\/contas\b/.test(c)), "a tela não pode chamar a rota admin /shopee/live/contas");
     });
 
     await check("duplicar em 2 lotes: 1º lote com failed_items para o envio (2º lote não sai)", async () => {

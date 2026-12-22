@@ -1,15 +1,18 @@
 // Rotas das ofertas relâmpago (ShopFlashSale) da Shopee LIVE.
-// Prefixo de montagem: /shopee/live/flash-sale. Todas exigem admin.
+// Prefixo de montagem: /shopee/live/flash-sale. Todas exigem papéis com acesso
+// às automações (admin, user, membro) via requireAutomacoesAccess.
 const express = require("express");
-const { authMiddleware, requireAdmin } = require("../middlewares/authMiddleware");
+const { authMiddleware } = require("../middlewares/authMiddleware");
+const { requireAutomacoesAccess } = require("../middlewares/accessMiddleware");
 
-function createShopeeFlashSaleRouter({ controller, auth = [authMiddleware, requireAdmin] } = {}) {
+function createShopeeFlashSaleRouter({ controller, auth = [authMiddleware, requireAutomacoesAccess] } = {}) {
   // Controller padrão também é preguiçoso por dentro (service criado na 1ª
   // requisição), então este módulo carrega sem os arquivos dos agentes A/B.
   const ctrl = controller || require("../controllers/shopeeFlashSaleController").createShopeeFlashSaleController();
   const guardas = Array.isArray(auth) ? auth : [auth];
   const router = express.Router();
 
+  router.get("/contas/:contaId/autorizacao", ...guardas, ctrl.statusAutorizacao);
   router.get("/contas/:contaId/ofertas", ...guardas, ctrl.listarOfertas);
   router.get("/contas/:contaId/ofertas/:flashSaleId", ...guardas, ctrl.obterOferta);
   router.get("/contas/:contaId/ofertas/:flashSaleId/itens", ...guardas, ctrl.listarItensOferta);

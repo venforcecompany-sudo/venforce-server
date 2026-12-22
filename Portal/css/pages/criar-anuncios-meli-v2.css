@@ -286,6 +286,15 @@
   .vf-page-cam .cam-embalagem-campos { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* ─── Sugestões por histórico: chips de valores já usados na categoria ─── */
+.vf-page-cam .cam-sug { display: flex; flex-direction: column; gap: var(--vf-sp-1); margin-top: var(--vf-sp-2); }
+.vf-page-cam .cam-sug__label { font-size: var(--vf-fs-2xs); color: var(--vf-text-muted); }
+.vf-page-cam .cam-sug__chips { display: flex; flex-wrap: wrap; gap: var(--vf-sp-2); }
+.vf-page-cam .cam-sug__chip { max-width: 100%; padding: var(--vf-sp-1) var(--vf-sp-3); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-pill); background: var(--vf-surface); color: var(--vf-text-secondary); font: inherit; font-size: var(--vf-fs-xs); line-height: 1.3; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.vf-page-cam .cam-sug__chip:hover { background: var(--vf-surface-hover); color: var(--vf-text); }
+.vf-page-cam .cam-sug__chip:focus-visible { outline: none; box-shadow: var(--vf-focus-ring); }
+.vf-page-cam .cam-sug__chip.is-first { border-color: var(--vf-primary); background: var(--vf-primary-soft); color: var(--vf-primary-strong); font-weight: var(--vf-fw-semibold); }
+
 /* ─── Pedido ao seller: bloco, selo na navegação e diálogo de revisão ─── */
 .vf-page-cam .cam-ed-nav a { flex-wrap: wrap; }
 .vf-page-cam .cam-nav-badge-seller { flex: 1 0 100%; padding: 1px 6px; border-radius: var(--vf-radius-pill); background: var(--vf-primary-soft); color: var(--vf-primary-strong); font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-bold); text-align: center; }

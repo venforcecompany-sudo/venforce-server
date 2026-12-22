@@ -518,6 +518,23 @@ async function ensureFinanceiroBibliotecaSchema(db = pool) {
     aplicarMigrationSerializada(chave, financeiroBibliotecaDdl(), FINANCEIRO_BIBLIOTECA_LOCK_KEY));
 }
 
+// Cupons (ML + Shopee) — trilha auditável das operações de escrita
+// (preparar → executar, idempotência, claim atômico e "criados pela VenForce").
+// Aditiva, uma tabela nova; garantida no boot pelo orquestrador e chamada pelo
+// repositório cuponsOperacoes como proteção.
+const CUPONS_OPERACOES_MIGRATION = "20261222_cupons_operacoes.sql";
+const CUPONS_OPERACOES_LOCK_KEY = "vf:schema:cupons_operacoes";
+const cuponsOperacoesEmCurso = new WeakMap();
+
+function cuponsOperacoesDdl() {
+  return fs.readFileSync(path.join(migrationsDir, CUPONS_OPERACOES_MIGRATION), "utf8");
+}
+
+async function ensureCuponsOperacoesSchema(db = pool) {
+  return singleFlight(cuponsOperacoesEmCurso, db, (chave) =>
+    aplicarMigrationSerializada(chave, cuponsOperacoesDdl(), CUPONS_OPERACOES_LOCK_KEY));
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // BLOCO 18 — GOVERNANÇA DE MIGRATIONS (inventário legível por máquina)
 // ───────────────────────────────────────────────────────────────────────────
@@ -915,6 +932,23 @@ const MIGRATIONS_INVENTARIO = [
       "DROP+CREATE na mesma transação. O hash DDL mudou em relação à versão anterior " +
       "desta migration (ainda não publicada); reaplicação só ocorre quando o hash difere.",
   },
+  {
+    arquivo: CUPONS_OPERACOES_MIGRATION,
+    descricao:
+      "cria cupons_operacoes — trilha auditável das escritas de cupons (preparar → executar): " +
+      "fingerprint, idempotência por usuário, claim atômico com 1 execução por conta+ação e " +
+      "índice de cupons criados pela VenForce",
+    tipo: "estrutural-aditiva",
+    auto: true,
+    runner: "schemaEnsure.ensureCuponsOperacoesSchema",
+    idempotente: true,
+    risco: "baixo",
+    prerequisito:
+      "nenhum (sem FKs). Serializado por pg_advisory_xact_lock: seguro com duas instâncias " +
+      "subindo ao mesmo tempo",
+    rollback: "DROP TABLE cupons_operacoes (nenhuma tabela existente é alterada)",
+    nota: "O .sql É a fonte do DDL (lido pelo runner), não uma cópia de documentação.",
+  },
 ];
 
 // Arquivos que QUALQUER runner automático tem permissão de aplicar. Usado por
@@ -926,6 +960,10 @@ module.exports = {
   ensureFinanceiroCenariosRevisoesSchema,
   ensureShopeeAdsDiarioSchema,
   ensureFinanceiroBibliotecaSchema,
+  ensureCuponsOperacoesSchema,
+  cuponsOperacoesDdl,
+  CUPONS_OPERACOES_MIGRATION,
+  CUPONS_OPERACOES_LOCK_KEY,
   ensureEntregasClienteSchema,
   ENTREGAS_CLIENTE_DDL,
   ensureAnunciosMargemProjetadaSnapshotSchema,

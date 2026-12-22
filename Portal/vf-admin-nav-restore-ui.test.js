@@ -36,11 +36,20 @@ const PROD_HOST = "venforce-server.onrender.com";
 // 27/11/2026: Diagnósticos, Promoções ML e Resgate saíram da sidebar (abrem por URL);
 // Ferramentas foi para o grupo Execução.
 // Central de Vendas voltou para todos os perfis no grupo Performance.
-const MENU_NAO_ADMIN = ["visao", "painel-contas", "central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc", "automacoes", "ferramentas", "pessoas", "clientes-contas", "relatorios", "bases", "feedback"];
-// 07/12/2026: Relâmpago Shopee (shopee-flash-sale) entra no grupo Execução só para admin
-// (papeis: ["admin"] — as rotas /shopee/live/flash-sale são requireAdmin). 08/12/2026: virou
-// módulo de CONTA (marketplaces: ["shopee"]) — a loja vem da sidebar, não de seletor da tela.
-const MENU_ADMIN = [...MENU_NAO_ADMIN.slice(0, 10), "shopee-flash-sale", ...MENU_NAO_ADMIN.slice(10)];
+const MENU_NAO_ADMIN_BASE = ["visao", "painel-contas", "central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc", "automacoes", "ferramentas", "pessoas", "clientes-contas", "relatorios", "bases", "feedback"];
+// 07/12/2026: Relâmpago Shopee (shopee-flash-sale) entra no grupo Execução. 08/12/2026:
+// virou módulo de CONTA (marketplaces: ["shopee"]) — a loja vem da sidebar, não de seletor
+// da tela. 21/12/2026: aberto a todos os papéis no menu (sem papeis); a API
+// /shopee/live/flash-sale exige requireAutomacoesAccess (admin, user, membro) e responde
+// 403 aos demais.
+// 22/12/2026: Cupons (cupons) entra no grupo Execução, logo após Relâmpago Shopee,
+// visível a admin|user|membro (papeis do item; a API /api/cupons exige requireAutomacoesAccess).
+const PAPEIS_COM_CUPONS = new Set(["admin", "user", "membro"]);
+const MENU_SEM_CUPONS = [...MENU_NAO_ADMIN_BASE.slice(0, 10), "shopee-flash-sale", ...MENU_NAO_ADMIN_BASE.slice(10)];
+const MENU_COM_CUPONS = [...MENU_NAO_ADMIN_BASE.slice(0, 10), "shopee-flash-sale", "cupons", ...MENU_NAO_ADMIN_BASE.slice(10)];
+const menuDoPapel = (papel) => (PAPEIS_COM_CUPONS.has(String(papel || "").toLowerCase()) ? MENU_COM_CUPONS : MENU_SEM_CUPONS);
+const MENU_NAO_ADMIN = MENU_SEM_CUPONS;
+const MENU_ADMIN = MENU_COM_CUPONS;
 // Itens SÓ do admin, no topo do dropdown Administração (27/11/2026), com a rota esperada.
 const ITENS_ADMIN = [
   { id: "cliente-360-v3", rota: "cliente-360-v3.html" },
@@ -62,7 +71,7 @@ const CONTAS = {
   n97: [{ id: 42, cliente_id: 87, marketplace: "meli", nome: "Mercado Livre", slug: "ml", external_account_id: "182993004", is_primary: true, ativo: true, grant: g(900), base: { vinculo_id: 509, base_id: 9, slug: "base-9", nome: "Custo 2026", resolvido_por: "conta" } }],
   "loja-shopee": [
     { id: 61, cliente_id: 90, marketplace: "shopee", nome: "Shopee", slug: "shp", external_account_id: "555", is_primary: true, ativo: true, grant: null, base: { vinculo_id: 610, base_id: 10, slug: "base-10", nome: "Custo Shopee", resolvido_por: "conta" } },
-    // Loja Shopee SEM grant LIVE (GET /shopee/live/contas abaixo) — a tela Relâmpago tem de avisar e não chamar a API.
+    // Loja Shopee SEM grant LIVE (GET /shopee/live/flash-sale/contas/:id/autorizacao) — a tela Relâmpago tem de avisar e não chamar a API.
     { id: 62, cliente_id: 90, marketplace: "shopee", nome: "Shopee 2", slug: "shp-2", external_account_id: "556", is_primary: false, ativo: true, grant: null, base: { vinculo_id: 611, base_id: 10, slug: "base-10", nome: "Custo Shopee", resolvido_por: "conta" } },
   ],
 };
@@ -135,7 +144,13 @@ function wireFetch(cdp) {
     const json = (obj) => respond("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [...cors, { name: "content-type", value: "application/json" }], body: Buffer.from(JSON.stringify(obj)).toString("base64") });
     if (url.includes("/me/context")) { await json(meContext()); return; }
     // Relâmpago Shopee: grant LIVE só na conta 61; a lista de ofertas da 61 vem vazia.
-    if (url.includes("/shopee/live/contas")) { await json({ ok: true, ambiente: "live", contas: [{ clienteContaId: 61, cliente: "Loja Shopee", conta: "shp", grant: { status: "active", shopId: "555" } }, { clienteContaId: 62, cliente: "Loja Shopee", conta: "shp-2", grant: null }] }); return; }
+    const mA = url.match(/\/shopee\/live\/flash-sale\/contas\/(\d+)\/autorizacao$/);
+    if (mA) {
+      const id = Number(mA[1]);
+      const okGrant = id === 61;
+      await json({ ok: true, clienteContaId: id, autorizada: okGrant, grantStatus: okGrant ? "active" : null, expirada: false });
+      return;
+    }
     if (url.includes("/shopee/live/flash-sale/")) { flashSaleUrls.push(url); await json({ ok: true, dados: { flash_sale_list: [], total_count: 0 } }); return; }
     if (url.includes("/operacao/cliente-360/clientes")) { await json({ ok: true, clientes: CLIENTES }); return; }
     const m = url.match(/\/clientes\/([^/?]+)\/contas/);
@@ -183,7 +198,7 @@ async function run() {
     await sleep(300);
     // 27/11/2026: os itens só de admin saíram dos grupos e ficam no dropdown Administração.
     await check("admin: grupos iguais aos dos demais perfis e os itens operacionais dentro de Administração", async () => {
-      assert.deepStrictEqual(await idsMenu(), MENU_ADMIN, "grupos do admin deveriam ser os dos demais perfis + Relâmpago Shopee");
+      assert.deepStrictEqual(await idsMenu(), MENU_ADMIN, "grupos do admin deveriam ser os mesmos dos demais perfis (Relâmpago Shopee incluído)");
       const noDropdown = await cdp.evaluate(`Array.from(document.querySelectorAll(".vf-shell__admin .vf-shell__item[data-module]")).map(function(a){return a.dataset.module;})`);
       for (const it of ITENS_ADMIN) assert.ok(noDropdown.includes(it.id), `${it.id} ausente do dropdown Administração`);
       assert.deepStrictEqual(noDropdown.slice(0, ITENS_ADMIN.length), ITENS_ADMIN.map((x) => x.id), "itens operacionais deveriam abrir o dropdown");
@@ -209,9 +224,10 @@ async function run() {
       await sleep(250);
       await check(`${p}: menu idêntico ao atual, sem nenhum item só de admin`, async () => {
         const ids = await idsMenu();
-        assert.deepStrictEqual(ids, MENU_NAO_ADMIN, `menu de ${p} mudou: ${JSON.stringify(ids)}`);
+        assert.deepStrictEqual(ids, menuDoPapel(p), `menu de ${p} mudou: ${JSON.stringify(ids)}`);
         for (const it of ITENS_ADMIN) assert.ok(!ids.includes(it.id), `${it.id} apareceu para ${p}`);
-        assert.ok(!ids.includes("shopee-flash-sale"), `Relâmpago Shopee apareceu para ${p}`);
+        assert.ok(ids.includes("shopee-flash-sale"), `Relâmpago Shopee deveria aparecer para ${p}`);
+        assert.strictEqual(ids.includes("cupons"), PAPEIS_COM_CUPONS.has(p), `Cupons (cupons) deveria seguir os papeis admin|user|membro para ${p}`);
         assert.strictEqual(await cdp.evaluate("Boolean(document.querySelector('.vf-shell__admin'))"), false, `Administração apareceu para ${p}`);
       });
     }

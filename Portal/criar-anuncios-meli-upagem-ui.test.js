@@ -21,7 +21,8 @@ const USER_DATA_DIR = path.join(os.platform() === "win32" ? "C:\\tmp" : "/tmp", 
 const FAKE = `<script>
 (function () {
   localStorage.setItem("vf-token", "tk");
-  var F = window.F = { chamadas: [], up: sessionStorage.getItem("up") === "1", lojas: JSON.parse(sessionStorage.getItem("lojas") || "null"), conflito: false, validarErros: null, seq: 3, db: {}, uploadSeq: 0, atrasoFotos: 0, pedidos: [], pedidoSeq: 2, ultimaMensagem: null, ignorarRascunho: false };
+  var F = window.F = { chamadas: [], up: sessionStorage.getItem("up") === "1", lojas: JSON.parse(sessionStorage.getItem("lojas") || "null"), conflito: false, validarErros: null, seq: 3, db: {}, uploadSeq: 0, atrasoFotos: 0, pedidos: [], pedidoSeq: 2, ultimaMensagem: null, ignorarRascunho: false,
+    sugestoesPorCat: {}, sugestoesErro: false, sugestoesAtraso: 0, sugestoesAtrasoPorCat: {} };
   if (sessionStorage.getItem("fdb") === "1") {
     try { var dbSalvo = JSON.parse(sessionStorage.getItem("fdb-dados") || "{}"); if (dbSalvo && typeof dbSalvo === "object") F.db = dbSalvo; } catch (e) { /* ignora */ }
   }
@@ -48,6 +49,8 @@ const FAKE = `<script>
     { id: "MODEL", name: "Modelo", required: true, value_type: "string" },
     { id: "COLOR", name: "Cor", value_type: "string", variationAttribute: true, values: [{ id: "52049", name: "Preto" }, { id: "52028", name: "Azul" }] },
     { id: "SIZE", name: "Tamanho", value_type: "string", variationAttribute: true },
+    { id: "MATERIAL", name: "Material", value_type: "list", values: [{ id: "100", name: "Inox" }, { id: "200", name: "Plástico" }] },
+    { id: "CAPACITY", name: "Capacidade", value_type: "number_unit", allowed_units: [{ id: "ml", name: "ml" }, { id: "l", name: "l" }] },
     { id: "SELLER_PACKAGE_HEIGHT", name: "Altura da embalagem", value_type: "number_unit", tags: { hidden: true }, allowed_units: [{ id: "cm", name: "cm" }, { id: "mm", name: "mm" }] },
     { id: "SELLER_PACKAGE_WIDTH", name: "Largura da embalagem", value_type: "number_unit", tags: { hidden: true }, allowed_units: [{ id: "cm", name: "cm" }, { id: "mm", name: "mm" }] },
     { id: "SELLER_PACKAGE_LENGTH", name: "Comprimento da embalagem", value_type: "number_unit", tags: { hidden: true }, allowed_units: [{ id: "cm", name: "cm" }, { id: "mm", name: "mm" }] },
@@ -207,7 +210,13 @@ const FAKE = `<script>
           taxaFixa: corpo.taxa_fixa || 0, lucro: lucro, margemPct: lucro == null ? null : Math.round(lucro / preco * 10000) / 100, motivos: [] };
       }) }];
     }
-    if (p === "/anuncios-meli/criacao/categorias") return [200, { ok: true, categorias: [{ category_id: "MLB2", category_name: "Fones", domain_name: "Fones" }] }];
+    if (p === "/anuncios-meli/criacao/categorias") return [200, { ok: true, categorias: [{ category_id: "MLB2", category_name: "Fones", domain_name: "Fones" }, { category_id: "MLB3", category_name: "Canecas", domain_name: "Canecas" }] }];
+    if (p === "/anuncios-meli/criacao/sugestoes" && metodo === "GET") {
+      if (F.sugestoesErro) return [500, { ok: false, codigo: "ERRO_INTERNO", motivo: "Falha ao consultar o histórico." }];
+      var catSug = qs.get("category_id") || "";
+      var respSug = (F.sugestoesPorCat && F.sugestoesPorCat[catSug]) || { ok: true, categoria: catSug, base: 0, campos: {} };
+      return [200, respSug];
+    }
     if (/\\/atributos$/.test(p)) return [200, { ok: true, atributos: ATRIBUTOS }];
     if (/\\/sale-terms$/.test(p)) return [200, { ok: true, saleTerms: [
       { id: "WARRANTY_TYPE", name: "Tipo de garantia", values: [{ id: "2230280", name: "Garantia do vendedor" }, { id: "2230279", name: "Garantia de fábrica" }, { id: "2230281", name: "Sem garantia" }] },
@@ -407,6 +416,11 @@ const FAKE = `<script>
     }
     var espera = 20;
     if (/\\/fotos\\?/.test(urlStr) && F.atrasoFotos) espera = F.atrasoFotos;
+    if (/\\/criacao\\/sugestoes\\?/.test(urlStr)) {
+      var catSugUrl = new URL(urlStr, "http://localhost").searchParams.get("category_id") || "";
+      var atrasoSug = (F.sugestoesAtrasoPorCat && F.sugestoesAtrasoPorCat[catSugUrl]) || F.sugestoesAtraso || 0;
+      if (atrasoSug) espera = atrasoSug;
+    }
     return new Promise(function (res) {
       setTimeout(function () { res(new Response(JSON.stringify(r[1]), { status: r[0], headers: { "Content-Type": "application/json" } })); }, espera);
     });
@@ -637,6 +651,47 @@ async function escolherCategoriaFones(cdp) {
   await waitFor(cdp, q(".cam-cat-item"), "sem resultados");
   await clicar(cdp, ".cam-cat-item");
   await waitFor(cdp, `${q("#cam-attr-MODEL")} && ${q("#cam-st-WARRANTY_TYPE")}`, "ficha não carregou");
+}
+
+const SUG_FULL = {
+  ok: true, categoria: "MLB2", base: 12,
+  campos: {
+    condition: [{ valor: "new", n: 10 }, { valor: "used", n: 4 }],
+    listing_type_id: [{ valor: "gold_special", n: 7 }, { valor: "gold_pro", n: 5 }],
+    frete: [{ valor: "gratis", n: 9 }, { valor: "comprador", n: 3 }],
+    garantia: [
+      { tipo: { value_id: "2230280", value_name: "Garantia do vendedor" }, tempo: { value_id: null, value_name: "90 dias" }, n: 8 },
+      { tipo: { value_id: "2230279", value_name: "Garantia de fábrica" }, tempo: { value_id: null, value_name: "12 meses" }, n: 6 },
+      { tipo: { value_id: "2230281", value_name: "Sem garantia" }, tempo: null, n: 5 },
+      { tipo: { value_id: "2230280", value_name: "Garantia do vendedor" }, tempo: { value_id: null, value_name: "6 meses" }, n: 4 },
+      { tipo: { value_id: "2230280", value_name: "Garantia do vendedor" }, tempo: { value_id: null, value_name: "3 meses" }, n: 3 },
+      { tipo: { value_id: "2230279", value_name: "Garantia de fábrica" }, tempo: { value_id: null, value_name: "24 meses" }, n: 2 },
+      { tipo: { value_id: "2230279", value_name: "Garantia de fábrica" }, tempo: { value_id: null, value_name: "1 ano" }, n: 1 },
+    ],
+    embalagem: [{ altura: 10, largura: 20, comprimento: 30, peso: 0.5, n: 4 }],
+    atributos: {
+      BRAND: [{ value_id: "123", value_name: "Acme", n: 6 }],
+      MATERIAL: [{ value_id: "100", value_name: "Inox", n: 5 }],
+      CAPACITY: [{ value_id: null, value_name: "500 ml", n: 2 }],
+      MODEL: [{ value_id: null, value_name: "M1", n: 3 }],
+    },
+  },
+};
+
+const chipTextos = (cdp, sel) => cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(${JSON.stringify(sel + " .cam-sug__chip")})).map(function (b) { return b.textContent; })`);
+async function clicarChip(cdp, sel, prefixo) {
+  const ok = await cdp.evaluate(`(function () {
+    var b = Array.prototype.slice.call(document.querySelectorAll(${JSON.stringify(sel + " .cam-sug__chip")})).find(function (x) { return x.textContent.indexOf(${JSON.stringify(prefixo)}) === 0; });
+    if (!b) return false;
+    b.click();
+    return true;
+  })()`);
+  assert.ok(ok, `chip ausente em ${sel}: ${prefixo}`);
+}
+async function esperarPutDepois(cdp, antes) {
+  await waitFor(cdp, `${puts}.length > ${antes}`, "autosave não salvou depois do clique");
+  await sleep(80);
+  return cdp.evaluate(`${puts}.pop().corpo.dados`);
 }
 
 async function run() {
@@ -1447,6 +1502,215 @@ async function run() {
       assert.deepStrictEqual(aplicar.corpo, { clienteSlug: "loja", versoes: { "107": versaoDepoisSave } });
       await waitFor(cdp, `${q("#cam-pedido-modal")}.hidden && ${q("#cam-qty")}.value === "9" && ${q("#cam-title")}.value === "Título editado antes de revisar"`, "título editado sumiu ou estoque não aplicou");
       assert.strictEqual(await cdp.evaluate(`F.db[107].dados.title`), "Título editado antes de revisar");
+    });
+
+    await check("SG1 — escolher categoria busca sugestões uma vez e mostra chips (rótulo, 1º destacado, máx. 5)", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`F.sugestoesPorCat = { MLB2: ${JSON.stringify(SUG_FULL)} }; F.chamadas.length = 0`);
+      await escolherCategoriaFones(cdp);
+      await waitFor(cdp, `document.querySelectorAll(".cam-sug").length >= 9`, "chips não apareceram");
+      const sugs = await cdp.evaluate(`F.chamadas.filter(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url); })`);
+      assert.strictEqual(sugs.length, 1, "deveria buscar sugestões uma única vez");
+      assert.strictEqual(sugs[0].metodo, "GET");
+      const params = new URL("http://x" + sugs[0].url).searchParams;
+      assert.strictEqual(params.get("clienteSlug"), "loja");
+      assert.strictEqual(params.get("category_id"), "MLB2");
+      const rid = await cdp.evaluate(`new URLSearchParams(location.search).get("rascunho")`);
+      assert.ok(rid, "rascunho sem id na URL");
+      assert.strictEqual(params.get("rascunho"), rid, "rascunho errado na chamada");
+      const blocos = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-sug")).map(function (b) { return b.getAttribute("data-campo") + (b.getAttribute("data-attr-id") ? ":" + b.getAttribute("data-attr-id") : ""); }).sort()`);
+      ["atributo:BRAND", "atributo:CAPACITY", "atributo:MATERIAL", "atributo:MODEL", "condition", "embalagem", "frete", "garantia", "listing_type_id"].forEach((c) => {
+        assert.ok(blocos.indexOf(c) >= 0, "faltou bloco de sugestão: " + c + " em " + JSON.stringify(blocos));
+      });
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-sug")).every(function (b) {
+        var l = b.querySelector(".cam-sug__label");
+        return l && l.textContent === "Já usado nesta categoria";
+      })`), true, "rótulo discreto ausente ou errado");
+      assert.strictEqual(await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-sug")).every(function (b) { return b.querySelectorAll(".cam-sug__chip").length <= 5; })`), true, "mais de 5 chips");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="condition"]'), ["Usado · 4×"]);
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="listing_type_id"]'), ["Premium · 5×"]);
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="frete"]'), ["Frete grátis · 9×"]);
+      const garantiaChips = await chipTextos(cdp, '.cam-sug[data-campo="garantia"]');
+      assert.strictEqual(garantiaChips.length, 5, "garantia deveria cortar em 5 chips");
+      assert.strictEqual(garantiaChips[0], "Garantia do vendedor · 90 dias · 8×");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="embalagem"]'), ["30 × 20 × 10 cm · 0,5 kg · 4×"]);
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-attr-field[data-attr-id="BRAND"] .cam-sug'), ["Acme · 6×"]);
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-attr-field[data-attr-id="MATERIAL"] .cam-sug'), ["Inox · 5×"]);
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-attr-field[data-attr-id="MODEL"] .cam-sug'), ["M1 · 3×"]);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll('.cam-sug[data-campo="garantia"] .cam-sug__chip.is-first').length`), 1, "primeiro chip sem destaque único");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-sug[data-campo="garantia"] .cam-sug__chip.is-first') === document.querySelector('.cam-sug[data-campo="garantia"] .cam-sug__chip')`), true, "destaque não é o primeiro chip");
+    });
+
+    await check("SG2 — clique nos chips preenche e o autosave seguinte traz o valor (tipo, garantia, embalagem, atributos)", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`F.sugestoesPorCat = { MLB2: ${JSON.stringify(SUG_FULL)} }; F.chamadas.length = 0`);
+      await escolherCategoriaFones(cdp);
+      await waitFor(cdp, `document.querySelector('.cam-sug[data-campo="garantia"] .cam-sug__chip')`, "chips não apareceram");
+      await waitFor(cdp, `${puts}.length >= 1 && ${puts}.pop().corpo.dados.category_id === "MLB2"`, "categoria não salva");
+      await sleep(150);
+      let antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-sug[data-campo="listing_type_id"]', "Premium");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-lt-gold_pro")}.checked`), true, "tipo não marcou o rádio");
+      let dados = await esperarPutDepois(cdp, antes);
+      assert.strictEqual(dados.listing_type_id, "gold_pro");
+      antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-sug[data-campo="garantia"]', "Garantia do vendedor · 90 dias");
+      dados = await esperarPutDepois(cdp, antes);
+      assert.ok(Array.isArray(dados.sale_terms) && dados.sale_terms.some((t) => t.id === "WARRANTY_TYPE" && t.value_id === "2230280" && t.value_name === "Garantia do vendedor"), "WARRANTY_TYPE errado: " + JSON.stringify(dados.sale_terms));
+      assert.ok(dados.sale_terms.some((t) => t.id === "WARRANTY_TIME" && t.value_name === "90 dias"), "WARRANTY_TIME errado: " + JSON.stringify(dados.sale_terms));
+      antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-sug[data-campo="embalagem"]', "30 × 20 × 10 cm");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-embalagem-comprimento")}.value`), "30");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-embalagem-largura")}.value`), "20");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-embalagem-altura")}.value`), "10");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-embalagem-peso")}.value`), "0.5");
+      dados = await esperarPutDepois(cdp, antes);
+      const pkg = {};
+      (dados.attributes || []).forEach((a) => { if (/^SELLER_PACKAGE_/.test(a.id)) pkg[a.id] = a; });
+      const esperadoPkg = {
+        SELLER_PACKAGE_LENGTH: { id: "SELLER_PACKAGE_LENGTH", value_name: "30 cm", value_struct: { number: 30, unit: "cm" } },
+        SELLER_PACKAGE_WIDTH: { id: "SELLER_PACKAGE_WIDTH", value_name: "20 cm", value_struct: { number: 20, unit: "cm" } },
+        SELLER_PACKAGE_HEIGHT: { id: "SELLER_PACKAGE_HEIGHT", value_name: "10 cm", value_struct: { number: 10, unit: "cm" } },
+        SELLER_PACKAGE_WEIGHT: { id: "SELLER_PACKAGE_WEIGHT", value_name: "500 g", value_struct: { number: 500, unit: "g" } },
+      };
+      Object.keys(esperadoPkg).forEach((id) => {
+        assert.ok(pkg[id], "PUT sem " + id);
+        assert.deepStrictEqual({ id: pkg[id].id, value_name: pkg[id].value_name, value_struct: pkg[id].value_struct }, esperadoPkg[id], id + " errado");
+      });
+      antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-attr-field[data-attr-id="MATERIAL"] .cam-sug', "Inox");
+      dados = await esperarPutDepois(cdp, antes);
+      assert.ok((dados.attributes || []).some((a) => a.id === "MATERIAL" && a.value_id === "100" && a.value_name === "Inox"), "MATERIAL não salvo");
+      antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-attr-field[data-attr-id="BRAND"] .cam-sug', "Acme");
+      dados = await esperarPutDepois(cdp, antes);
+      assert.ok((dados.attributes || []).some((a) => a.id === "BRAND" && a.value_name === "Acme"), "BRAND não salvo");
+      antes = await cdp.evaluate(`${puts}.length`);
+      await clicarChip(cdp, '.cam-attr-field[data-attr-id="CAPACITY"] .cam-sug', "500 ml");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-attr-CAPACITY")}.value`), "500");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector('.cam-attr-unit[data-attr-id="CAPACITY"]').value`), "ml");
+      dados = await esperarPutDepois(cdp, antes);
+      assert.ok((dados.attributes || []).some((a) => a.id === "CAPACITY" && a.value_name === "500 ml"), "CAPACITY não salvo");
+    });
+
+    await check("SG3 — chip igual ao valor atual fica oculto e reaparece quando o campo muda", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`F.sugestoesPorCat = { MLB2: ${JSON.stringify(SUG_FULL)} }; F.chamadas.length = 0`);
+      await escolherCategoriaFones(cdp);
+      await waitFor(cdp, `document.querySelector('.cam-sug[data-campo="condition"] .cam-sug__chip')`, "chips de condição não apareceram");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="condition"]'), ["Usado · 4×"], "condition com new deveria ocultar Novo");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="listing_type_id"]'), ["Premium · 5×"], "listing com gold_special deveria ocultar Clássico");
+      await cdp.evaluate(`(function () { var e = ${q("#cam-condition")}; e.value = "used"; e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll('.cam-sug[data-campo="condition"] .cam-sug__chip')).some(function (b) { return /^Novo · 10×$/.test(b.textContent); })`, "chip Novo não reapareceu");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="condition"]'), ["Novo · 10×"], "chip Usado deveria ficar oculto");
+      await clicarChip(cdp, '.cam-sug[data-campo="listing_type_id"]', "Premium");
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll('.cam-sug[data-campo="listing_type_id"] .cam-sug__chip')).some(function (b) { return /^Clássico · 7×$/.test(b.textContent); })`, "chip Clássico não reapareceu");
+      assert.deepStrictEqual(await chipTextos(cdp, '.cam-sug[data-campo="listing_type_id"]'), ["Clássico · 7×"], "chip Premium deveria ficar oculto depois do clique");
+    });
+
+    await check("SG4 — resposta atrasada da categoria anterior é descartada na troca de categoria", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`F.sugestoesPorCat = {
+        MLB2: { ok: true, categoria: "MLB2", base: 3, campos: { atributos: { BRAND: [{ value_id: null, value_name: "Marca Antiga", n: 3 }] } } },
+        MLB3: { ok: true, categoria: "MLB3", base: 2, campos: { atributos: { BRAND: [{ value_id: null, value_name: "Marca Nova", n: 2 }] } } }
+      };
+      F.sugestoesAtrasoPorCat = { MLB2: 1500 };
+      F.chamadas.length = 0;`);
+      await digitar(cdp, "#cam-category-q", "fone");
+      await clicar(cdp, "#cam-category-search");
+      await waitFor(cdp, q('.cam-cat-item[data-id="MLB2"]'), "sem MLB2");
+      await clicar(cdp, '.cam-cat-item[data-id="MLB2"]');
+      await waitFor(cdp, `F.chamadas.some(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url) && /category_id=MLB2/.test(c.url); })`, "não pediu sugestões de MLB2");
+      await digitar(cdp, "#cam-category-q", "caneca");
+      await clicar(cdp, "#cam-category-search");
+      await waitFor(cdp, q('.cam-cat-item[data-id="MLB3"]'), "sem MLB3");
+      await clicar(cdp, '.cam-cat-item[data-id="MLB3"]');
+      await waitFor(cdp, `F.chamadas.some(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url) && /category_id=MLB3/.test(c.url); })`, "não pediu sugestões de MLB3");
+      await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".cam-sug__chip")).some(function (b) { return /Marca Nova/.test(b.textContent); })`, "chips de MLB3 não apareceram");
+      await sleep(1900);
+      const textos = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-sug__chip")).map(function (b) { return b.textContent; }).join(" | ")`);
+      assert.match(textos, /Marca Nova/);
+      assert.doesNotMatch(textos, /Marca Antiga/);
+      assert.strictEqual(await cdp.evaluate(`F.chamadas.filter(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url); }).length`), 2, "deveria ter feito duas buscas de sugestão");
+    });
+
+    await check("SG5 — sem sugestões (base 0) e erro 500: nenhum chip, nenhum toast/erro", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`F.sugestoesPorCat = { MLB2: { ok: true, categoria: "MLB2", base: 0, campos: {} } }; F.chamadas.length = 0`);
+      await escolherCategoriaFones(cdp);
+      await waitFor(cdp, `F.chamadas.some(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url) && /category_id=MLB2/.test(c.url); })`, "não pediu sugestões");
+      await sleep(120);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".cam-sug, .cam-sug__chip, .cam-sug__label").length`), 0, "surgiram chips sem sugestões");
+      assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".vf-toast, .vf-toast__title")`), false, "toast inesperado em base 0");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-errors")}.hidden`), true, "erro visível em base 0");
+      await cdp.evaluate(`F.sugestoesErro = true`);
+      await digitar(cdp, "#cam-category-q", "caneca");
+      await clicar(cdp, "#cam-category-search");
+      await waitFor(cdp, q('.cam-cat-item[data-id="MLB3"]'), "sem MLB3");
+      await clicar(cdp, '.cam-cat-item[data-id="MLB3"]');
+      await waitFor(cdp, `F.chamadas.some(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url) && /category_id=MLB3/.test(c.url); })`, "não pediu sugestões no erro");
+      await sleep(120);
+      assert.strictEqual(await cdp.evaluate(`document.querySelectorAll(".cam-sug, .cam-sug__chip, .cam-sug__label").length`), 0, "surgiram chips no erro 500");
+      assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".vf-toast, .vf-toast__title")`), false, "toast inesperado no erro 500");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-errors")}.hidden`), true, "erro visível no erro 500");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-conflict")}.hidden`), true, "conflito visível no erro 500");
+    });
+
+    await check("SG6 — valor com HTML aparece como texto literal e não executa script", async () => {
+      await novoDoZero(cdp, porta);
+      await cdp.evaluate(`delete window.__xss; F.sugestoesPorCat = { MLB2: { ok: true, categoria: "MLB2", base: 2, campos: { atributos: { BRAND: [{ value_id: null, value_name: "<img src=x onerror=window.__xss=1>", n: 2 }] } } } }; F.chamadas.length = 0`);
+      await escolherCategoriaFones(cdp);
+      await waitFor(cdp, `document.querySelector('.cam-attr-field[data-attr-id="BRAND"] .cam-sug__chip')`, "chip XSS não apareceu");
+      await sleep(150);
+      assert.strictEqual(await cdp.evaluate(`typeof window.__xss === "undefined"`), true, "script inline executou");
+      assert.strictEqual(await cdp.evaluate(`document.querySelector(".cam-sug img") === null`), true, "HTML virou elemento img");
+      const txt = await cdp.evaluate(`document.querySelector('.cam-attr-field[data-attr-id="BRAND"] .cam-sug__chip').textContent`);
+      assert.strictEqual(txt, "<img src=x onerror=window.__xss=1> · 2×");
+      assert.ok(await cdp.evaluate(`document.querySelector('.cam-attr-field[data-attr-id="BRAND"] .cam-sug__chip').innerHTML.indexOf("&lt;img") >= 0`), "não apareceu escapado no innerHTML");
+    });
+
+    await check("SG7 — abrir rascunho com categoria busca sugestões com o próprio id e não preenche nada sem clique", async () => {
+      await abrir(cdp, porta);
+      await escolherCliente(cdp);
+      await cdp.evaluate(`F.sugestoesPorCat = { MLB1: ${JSON.stringify({
+        ok: true, categoria: "MLB1", base: 7,
+        campos: {
+          condition: [{ valor: "used", n: 4 }],
+          listing_type_id: [{ valor: "gold_special", n: 6 }, { valor: "gold_pro", n: 2 }],
+          embalagem: [{ altura: 5, largura: 10, comprimento: 15, peso: 0.2, n: 3 }],
+          atributos: {
+            BRAND: [{ value_id: null, value_name: "Outra Marca", n: 5 }],
+            MODEL: [{ value_id: null, value_name: "M2", n: 2 }],
+          },
+        },
+      })} }; F.chamadas.length = 0`);
+      await clicar(cdp, '.cam-rasc-abrir[data-id="1"]');
+      await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q("#cam-attr-BRAND")}`, "rascunho 1 não abriu");
+      await waitFor(cdp, `document.querySelector('.cam-attr-field[data-attr-id="BRAND"] .cam-sug__chip')`, "sugestões do rascunho não chegaram");
+      const chamadas = await cdp.evaluate(`F.chamadas.filter(function (c) { return /\\/criacao\\/sugestoes\\?/.test(c.url); })`);
+      assert.strictEqual(chamadas.length, 1, "deveria pedir sugestões uma vez");
+      const params = new URL("http://x" + chamadas[0].url).searchParams;
+      assert.strictEqual(chamadas[0].metodo, "GET");
+      assert.strictEqual(params.get("clienteSlug"), "loja");
+      assert.strictEqual(params.get("category_id"), "MLB1");
+      assert.strictEqual(params.get("rascunho"), "1");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-condition")}.value`), "new", "condição foi preenchida sozinha");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-lt-gold_pro")}.checked`), true, "tipo foi preenchido sozinho");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-attr-BRAND")}.value`), "Stanley", "atributo foi preenchido sozinho");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-frete-comprador")}.checked`), true, "frete foi preenchido sozinho");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-st-WARRANTY_TYPE")}.value`), "", "garantia foi preenchida sozinha");
+      assert.strictEqual(await cdp.evaluate(`${q("#cam-embalagem-comprimento")}.value`), "", "embalagem foi preenchida sozinha");
+      const txt = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".cam-sug__chip")).map(function (b) { return b.textContent; }).join(" | ")`);
+      assert.match(txt, /Usado · 4×/);
+      assert.match(txt, /Clássico · 6×/);
+      assert.match(txt, /Outra Marca · 5×/);
+      assert.match(txt, /15 × 10 × 5 cm · 0,2 kg · 3×/);
+    });
+
+    await check("CB1 — cache-bust ?v=20261221-2 no js e no css", async () => {
+      const html = fs.readFileSync(path.join(PORTAL_DIR, "criar-anuncios-meli.html"), "utf8");
+      assert.ok(html.indexOf('criar-anuncios-meli.js?v=20261221-2') >= 0, "js sem cache-bust");
+      assert.ok(html.indexOf('css/pages/criar-anuncios-meli-v2.css?v=20261221-2') >= 0, "css sem cache-bust");
     });
 
     await check("E1 — modo escuro troca as superfícies pelos tokens", async () => {

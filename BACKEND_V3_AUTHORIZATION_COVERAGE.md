@@ -181,3 +181,12 @@ Restam **2 rotas com role gate apenas** (dívida aceitável, §4), nenhuma delas
 
 1. `POST /importar-base` — re-import de uma base **já existente** casa pelo `nomeBase` do body (não por rota); cria/substitui dados de base, e o usuário fornece a própria planilha. Fix aditivo previsto para P2.7 (resolver o slug do body → `assertBaseNaCarteira`).
 2. `POST /fechamentos/financeiro` — processador **stateless** de planilha enviada pelo usuário; a identidade do cliente é conferida contra o `cliente_slug` do próprio arquivo. P2.6 revisita.
+
+---
+
+## 8. Nota — Oferta relâmpago Shopee (O1-RL, 21/12/2026)
+
+- `server/routes/shopeeFlashSaleRoutes.js` e `server/routes/shopeeFlashSaleRecorrenciaRoutes.js`: gate padrão trocado de `[authMiddleware, requireAdmin]` para `[authMiddleware, requireAutomacoesAccess]` (membros = `admin`, `user`, `membro`; `seller`, `shopee_reviewer` e sem role continuam 403).
+- Nova rota `GET /shopee/live/flash-sale/contas/:contaId/autorizacao` (controller + `statusAutorizacao` no service): valida a conta com `validarContaShopee` e lê só metadados do grant LIVE/marketing (`shop_id, status, access_token_expires_at`, sem `access_token_enc` e sem decifrar token), devolvendo `{ clienteContaId, autorizada, grantStatus, expirada }`. Existe para a tela `Portal/shopee-flash-sale.js` não depender mais da rota admin-only `GET /shopee/live/contas`.
+- Item `shopee-flash-sale` do menu (`Portal/vf-shell.js`) deixa de ter `papeis: ["admin"]`; mensagem 403 da tela vira "Acesso negado a esta tela.".
+- **Mantido como estava (sinalizado):** as rotas da relâmpago continuam **sem guarda de carteira** (`requireClienteContaNaCarteira`/`assertClienteContaNaCarteira`) — só o gate de papel; `GET /shopee/live/contas` e `Portal/shopee-admin.*` seguem admin-only e intocados.

@@ -122,6 +122,12 @@ function createShopeeFlashSaleController({ service, logger = console, diagnostic
     });
   }
 
+  // 0. GET /contas/:contaId/autorizacao (metadados do grant LIVE, sem token)
+  async function statusAutorizacao(req, res) {
+    const contaId = idDoPath(req.params.contaId);
+    return executar(req, res, "status_autorizacao", false, () => serviceAtual().statusAutorizacao(contaId));
+  }
+
   // 1. GET /contas/:contaId/ofertas
   async function listarOfertas(req, res) {
     const contaId = idDoPath(req.params.contaId);
@@ -219,6 +225,7 @@ function createShopeeFlashSaleController({ service, logger = console, diagnostic
   }
 
   return {
+    statusAutorizacao,
     listarOfertas,
     obterOferta,
     listarItensOferta,

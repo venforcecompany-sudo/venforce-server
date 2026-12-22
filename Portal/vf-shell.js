@@ -79,9 +79,14 @@ export const MODULOS = [
   { id: "automacoes", label: "Automações", rota: "automacoes.html", marketplaces: ["meli"] },
   // Ofertas relâmpago da Shopee (ShopFlashSale) — feature própria, independente do
   // shopee-admin.html. Módulo de CONTA, como Ads/Automações: a loja vem da sidebar
-  // (vf-context), só operações Shopee. A tela ainda confere o grant LIVE da loja. Só admin
-  // vê o item porque toda rota /shopee/live/flash-sale é requireAdmin na API.
-  { id: "shopee-flash-sale", label: "Relâmpago Shopee", rota: "shopee-flash-sale.html", marketplaces: ["shopee"], papeis: ["admin"] },
+  // (vf-context), só operações Shopee. A tela confere o grant LIVE da loja.
+  // Visível para todos os papéis; a API (/shopee/live/flash-sale) exige
+  // requireAutomacoesAccess (admin, user, membro).
+  { id: "shopee-flash-sale", label: "Relâmpago Shopee", rota: "shopee-flash-sale.html", marketplaces: ["shopee"] },
+  // Cupons (Mercado Livre + Shopee) — módulo de CONTA: a conta vem da sidebar
+  // (vf-context). Visível a admin|user|membro; a API (/api/cupons) exige
+  // requireAutomacoesAccess (admin, user, membro).
+  { id: "cupons", label: "Cupons", rota: "cupons.html", papeis: ["admin", "user", "membro"] },
 ];
 
 // Espelho da regra do BACKEND do Sentinel (sentinelAcesso.papelPermitido = authorizationService.ehAdmin
@@ -210,6 +215,8 @@ const ICONS = {
   diagnosticos: ICON_PULSO,
   // Relâmpago Shopee — raio dentro do relógio (oferta com hora marcada)
   "shopee-flash-sale": '<circle cx="12" cy="12" r="9"></circle><path d="M13 6.5 9 13h3l-1 4.5 4-6.5h-3z"></path>',
+  // Cupons — ticket com picote e linhas
+  cupons: '<path d="M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2a2 2 0 0 0 0 4v2a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-2a2 2 0 0 0 0-4z"></path><path d="M9 6v2"></path><path d="M9 11v2"></path><path d="M9 16v2"></path><path d="M13 10h4"></path><path d="M13 14h4"></path>',
   "promocoes-ml": ICON_TAG + '<path d="m8 14 6-6"></path>',
   resgate: '<circle cx="12" cy="12" r="9"></circle><circle cx="12" cy="12" r="4"></circle><path d="m5.6 5.6 3.6 3.6"></path><path d="m14.8 14.8 3.6 3.6"></path><path d="m14.8 9.2 3.6-3.6"></path><path d="m5.6 18.4 3.6-3.6"></path>',
   pessoas: ICON_PESSOAS,
@@ -399,7 +406,7 @@ if (typeof document !== "undefined") {
 export const GRUPOS_NAV = [
   { titulo: "Operação", ids: ["visao", "painel-contas"] },
   { titulo: "Performance", ids: ["central-vendas", "financeiro", "ads", "anuncios", "central-full", "curva-abc"] },
-  { titulo: "Execução", ids: ["automacoes", "ferramentas", "shopee-flash-sale"] },
+  { titulo: "Execução", ids: ["automacoes", "ferramentas", "shopee-flash-sale", "cupons"] },
   { titulo: "Gestão", ids: ["pessoas", "clientes-contas", "central-integracoes", "relatorios", "bases", "feedback"] },
 ];
 

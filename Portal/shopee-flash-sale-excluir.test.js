@@ -321,8 +321,8 @@ function criarApi() {
     const u = new URL(chamada.url);
     const p = chamada.pathname;
 
-    if (p === "/shopee/live/contas") {
-      return { ok: true, contas: [{ clienteContaId: CONTA, cliente: "Loja Teste", conta: "Shopee", grant: { status: "active", shopId: 4801 } }] };
+    if (p === "/shopee/live/flash-sale/contas/" + CONTA + "/autorizacao") {
+      return { ok: true, clienteContaId: CONTA, autorizada: true, grantStatus: "active", expirada: false };
     }
 
     if (p === LISTA_PATH && chamada.method === "GET") {

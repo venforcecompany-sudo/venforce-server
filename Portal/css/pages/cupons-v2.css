@@ -1,0 +1,162 @@
+/* Cupons (Mercado Livre + Shopee) — camada de página sobre a Fundação Global V2.
+   Só tokens do design system (claro/escuro). Componentes vêm de vf-components-v2.css;
+   aqui ficam apenas composição e o que é específico da tela. Regra da tela: nada rola na
+   horizontal — tabelas viram cartões empilhados quando não cabem. */
+
+.vf-page-cupons [hidden] { display: none !important; }
+.vf-page-cupons .cpn { min-width: 0; }
+
+/* ---------- cabeçalho ---------- */
+.vf-page-cupons .cpn-header-acoes { display: flex; flex-direction: column; align-items: flex-end; gap: var(--vf-sp-1); }
+.vf-page-cupons .cpn-nota-escrita { margin: 0; max-width: 260px; text-align: right; font-size: var(--vf-fs-xs); color: var(--vf-text-muted); line-height: var(--vf-lh-snug); }
+.vf-page-cupons #avisoTopo:empty { display: none; }
+.vf-page-cupons #avisoTopo { margin-bottom: var(--vf-sp-4); }
+
+/* ---------- utilitários de texto ---------- */
+.vf-page-cupons .cpn-hint { margin: 0; font-size: var(--vf-fs-xs); color: var(--vf-text-muted); line-height: var(--vf-lh-snug); }
+.vf-page-cupons .cpn-sub { display: block; margin-top: 2px; font-size: var(--vf-fs-xs); color: var(--vf-text-muted); }
+.vf-page-cupons .num { font-family: var(--vf-font-display); font-variant-numeric: tabular-nums; }
+.vf-page-cupons .cpn-perigo { color: var(--vf-danger-strong); }
+.vf-page-cupons .cpn-perigo:hover:not(:disabled) { background: var(--vf-danger-bg); color: var(--vf-danger-strong); }
+.vf-page-cupons .cpn-card-titulo { margin: 0; font-family: var(--vf-font-display); font-size: var(--vf-fs-md); font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+
+/* ---------- conteúdo e resumo ---------- */
+.vf-page-cupons .cpn-conteudo { display: flex; flex-direction: column; gap: var(--vf-sp-4); min-width: 0; }
+.vf-page-cupons .cpn-resumo { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.vf-page-cupons .cpn-kpi { padding: var(--vf-sp-4); }
+.vf-page-cupons .cpn-kpi .vf-kpi__value { font-size: var(--vf-fs-xl, 22px); }
+
+/* ---------- mensagens (vf-banner compacto, texto em bloco) ---------- */
+.vf-page-cupons .cpn-avisos:empty { display: none; }
+.vf-page-cupons .cpn-avisos { display: flex; flex-direction: column; gap: var(--vf-sp-2); }
+.vf-page-cupons .cpn-avisos { padding: var(--vf-sp-3) var(--vf-sp-4) 0; }
+.vf-page-cupons .cpn-msg { display: block; overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-msg ul { margin: var(--vf-sp-2) 0 0 18px; padding: 0; }
+.vf-page-cupons .cpn-drawer__body .cpn-avisos { padding: 0; }
+
+/* ---------- seletor de período do desempenho ---------- */
+.vf-page-cupons .cpn-periodo { display: flex; flex-direction: column; gap: var(--vf-sp-2); padding: var(--vf-sp-3) var(--vf-sp-4); border-bottom: 1px solid var(--vf-border); min-width: 0; }
+.vf-page-cupons .cpn-periodo__linha { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--vf-sp-2); min-width: 0; }
+.vf-page-cupons .cpn-periodo__rotulo { font-size: var(--vf-fs-sm); font-weight: var(--vf-fw-semibold); color: var(--vf-text); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-periodo__controles { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--vf-sp-3); min-width: 0; }
+.vf-page-cupons .cpn-periodo__atalhos { display: flex; flex-wrap: wrap; gap: var(--vf-sp-1); min-width: 0; }
+.vf-page-cupons .cpn-periodo__atalho.is-ativo,
+.vf-page-cupons .cpn-periodo__atalho[aria-pressed="true"] { background: var(--vf-primary-soft); color: var(--vf-primary-strong); border-color: var(--vf-primary-border); }
+.vf-page-cupons .cpn-periodo__custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--vf-sp-2); min-width: 0; }
+.vf-page-cupons .cpn-periodo__campo { flex: 0 1 140px; min-width: 0; }
+.vf-page-cupons .cpn-periodo__campo .vf-input { width: 100%; min-width: 0; }
+.vf-page-cupons .cpn-periodo__erro { font-size: var(--vf-fs-xs); font-weight: var(--vf-fw-semibold); color: var(--vf-danger-strong); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-periodo .cpn-hint { margin: 0; }
+.vf-page-cupons .cpn-carregando-periodo { font-size: var(--vf-fs-xs); color: var(--vf-text-muted); }
+.vf-page-cupons .cpn-periodo-valor .cpn-sub { text-align: right; }
+.vf-page-cupons .cpn-indisponivel { font-size: var(--vf-fs-xs); color: var(--vf-text-muted); }
+.vf-page-cupons .cpn-kpi__sub { text-align: left; }
+
+/* ---------- confirmação reforçada (cupom exclusivo) ---------- */
+.vf-page-cupons .cpn-confirmacao-reforcada { padding: var(--vf-sp-3); border: 1px solid var(--vf-border-strong); border-radius: var(--vf-radius-sm); background: var(--vf-danger-bg); min-width: 0; }
+.vf-page-cupons .cpn-check { display: flex; align-items: flex-start; gap: var(--vf-sp-2); font-size: var(--vf-fs-sm); font-weight: var(--vf-fw-semibold); color: var(--vf-text); line-height: var(--vf-lh-snug); cursor: pointer; }
+.vf-page-cupons .cpn-check input { flex: 0 0 auto; width: 16px; height: 16px; margin: 2px 0 0; }
+.vf-page-cupons .cpn-check__texto { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- filtros ---------- */
+.vf-page-cupons .cpn-filtros { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--vf-sp-3); padding: var(--vf-sp-3) var(--vf-sp-4); border-bottom: 1px solid var(--vf-border); }
+.vf-page-cupons .cpn-filtro { flex: 0 1 150px; min-width: 120px; }
+.vf-page-cupons .cpn-filtro--busca { flex: 1 1 210px; }
+.vf-page-cupons .cpn-limpar { margin-left: auto; }
+.vf-page-cupons .cpn-filtro .vf-input,
+.vf-page-cupons .cpn-filtro .vf-select { width: 100%; min-width: 0; }
+
+/* ---------- tabela (sem rolagem horizontal) ---------- */
+.vf-page-cupons .cpn-tabela { table-layout: auto; width: 100%; }
+.vf-page-cupons .cpn-tabela th,
+.vf-page-cupons .cpn-tabela td { padding-left: var(--vf-sp-2); padding-right: var(--vf-sp-2); }
+.vf-page-cupons .cpn-tabela td { vertical-align: middle; overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-tabela td.num,
+.vf-page-cupons .cpn-tabela th.num { text-align: right; }
+.vf-page-cupons .cpn-tabela .cpn-col-acoes { text-align: right; white-space: nowrap; width: 1%; }
+.vf-page-cupons .cpn-tabela .cpn-vazio { text-align: center; color: var(--vf-text-secondary); padding: var(--vf-sp-8) var(--vf-sp-4); }
+.vf-page-cupons .cpn-tabela td:first-child { min-width: 160px; }
+.vf-page-cupons .cpn-tabela .cpn-cupom { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.vf-page-cupons .cpn-cupom__nome { font-weight: var(--vf-fw-semibold); color: var(--vf-text); line-height: var(--vf-lh-snug); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-codigo { font-family: var(--vf-font-mono); font-size: var(--vf-fs-xs); color: var(--vf-text); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-selos { display: flex; flex-wrap: wrap; gap: 4px; }
+.vf-page-cupons .cpn-selo { height: auto; min-height: 20px; padding: 2px 6px; white-space: normal; line-height: 1.3; text-align: left; }
+.vf-page-cupons .cpn-nota-somente-leitura { font-size: var(--vf-fs-2xs); color: var(--vf-text-muted); line-height: var(--vf-lh-snug); }
+.vf-page-cupons .cpn-valor { display: flex; flex-direction: column; align-items: flex-end; }
+.vf-page-cupons .cpn-valor__principal { font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+.vf-page-cupons .cpn-orcamento { display: flex; flex-direction: column; align-items: flex-end; }
+.vf-page-cupons .cpn-vigencia { display: flex; flex-direction: column; align-items: flex-start; }
+.vf-page-cupons .cpn-data { font-size: var(--vf-fs-xs); color: var(--vf-text-secondary); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-tabela .cpn-btn-detalhe { white-space: nowrap; }
+
+/* Tabela vira lista de cartões quando não cabe (data-label em cada td). */
+@media (max-width: 1080px) {
+  .vf-page-cupons .cpn-tabela thead { display: none; }
+  .vf-page-cupons .cpn-tabela,
+  .vf-page-cupons .cpn-tabela tbody { display: block; width: 100%; }
+  .vf-page-cupons .cpn-tabela tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--vf-sp-2) var(--vf-sp-4); padding: var(--vf-sp-3) var(--vf-sp-4); border-bottom: 1px solid var(--vf-border); }
+  .vf-page-cupons .cpn-tabela tbody td { display: block; padding: 0; border: 0; text-align: left; min-width: 0; }
+  .vf-page-cupons .cpn-tabela tbody td.num { text-align: left; }
+  .vf-page-cupons .cpn-tabela td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 2px; font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-semibold); letter-spacing: var(--vf-ls-caps); text-transform: uppercase; color: var(--vf-text-muted); font-family: var(--vf-font-body); }
+  .vf-page-cupons .cpn-tabela td:first-child { grid-column: 1 / -1; min-width: 0; }
+  .vf-page-cupons .cpn-tabela td.cpn-col-acoes { grid-column: 1 / -1; text-align: left; width: auto; }
+  .vf-page-cupons .cpn-tabela td.cpn-vazio { grid-column: 1 / -1; text-align: center; }
+  .vf-page-cupons .cpn-tabela tbody tr:hover td { background: transparent; }
+  .vf-page-cupons .cpn-valor,
+  .vf-page-cupons .cpn-orcamento { align-items: flex-start; }
+}
+@media (max-width: 640px) {
+  .vf-page-cupons .cpn-tabela tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .vf-page-cupons .cpn-header-acoes { align-items: flex-start; }
+  .vf-page-cupons .cpn-nota-escrita { text-align: left; }
+}
+.vf-page-cupons .cpn-vazio { border-top: 1px solid var(--vf-border); }
+
+/* ---------- drawers ---------- */
+.vf-page-cupons .cpn-drawer { max-width: min(640px, 100vw); }
+.vf-page-cupons .cpn-drawer--xl { max-width: min(760px, 100vw); }
+.vf-page-cupons .cpn-drawer__body { display: flex; flex-direction: column; gap: var(--vf-sp-4); color: var(--vf-text); min-width: 0; overflow-x: hidden; }
+.vf-page-cupons .cpn-acoes { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vf-sp-2); }
+.vf-page-cupons .cpn-detalhe-resumo { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--vf-sp-3); }
+.vf-page-cupons .cpn-resumo__item { padding: var(--vf-sp-3); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface-2); min-width: 0; }
+.vf-page-cupons .cpn-resumo__rotulo { display: block; font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-semibold); letter-spacing: var(--vf-ls-caps); text-transform: uppercase; color: var(--vf-text-muted); }
+.vf-page-cupons .cpn-resumo__valor { display: block; margin-top: 4px; font-weight: var(--vf-fw-semibold); color: var(--vf-text); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-leitura { padding: var(--vf-sp-3); border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface-2); font-size: var(--vf-fs-sm); color: var(--vf-text-secondary); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-leitura__rotulo { display: block; margin-bottom: 2px; font-size: var(--vf-fs-2xs); font-weight: var(--vf-fw-semibold); letter-spacing: var(--vf-ls-caps); text-transform: uppercase; color: var(--vf-text-muted); }
+
+/* ---------- painel de operação (formulário / revisão / incerto) ---------- */
+.vf-page-cupons .cpn-op { display: flex; flex-direction: column; gap: var(--vf-sp-3); padding: var(--vf-sp-4); border: 1px solid var(--vf-primary-border); border-radius: var(--vf-radius); background: var(--vf-surface-2); min-width: 0; }
+.vf-page-cupons .cpn-op-titulo { margin: 0; font-family: var(--vf-font-display); font-size: var(--vf-fs-md); font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+.vf-page-cupons .cpn-form { display: flex; flex-direction: column; gap: var(--vf-sp-4); min-width: 0; }
+.vf-page-cupons .cpn-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--vf-sp-3); align-items: start; }
+.vf-page-cupons .cpn-campo { min-width: 0; }
+.vf-page-cupons .cpn-campo .vf-input,
+.vf-page-cupons .cpn-campo .vf-select { width: 100%; min-width: 0; }
+.vf-page-cupons .cpn-form-acoes { justify-content: flex-end; }
+.vf-page-cupons .cpn-revisao { display: flex; flex-direction: column; gap: var(--vf-sp-3); min-width: 0; }
+.vf-page-cupons .cpn-revisao__frase { margin: 0; font-size: var(--vf-fs-sm); font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+.vf-page-cupons .cpn-dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px var(--vf-sp-3); margin: 0; font-size: var(--vf-fs-sm); }
+.vf-page-cupons .cpn-dl__rotulo { color: var(--vf-text-muted); }
+.vf-page-cupons .cpn-dl__valor { margin: 0; color: var(--vf-text); font-weight: var(--vf-fw-medium); overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-compare { table-layout: fixed; width: 100%; }
+.vf-page-cupons .cpn-compare th,
+.vf-page-cupons .cpn-compare td { text-align: left; overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-compare tr.is-alterado td { background: var(--vf-primary-soft); }
+.vf-page-cupons .cpn-compare__campo { width: 32%; color: var(--vf-text-secondary); }
+.vf-page-cupons .cpn-riscos { display: flex; overflow-wrap: anywhere; }
+.vf-page-cupons .cpn-lista { margin: var(--vf-sp-2) 0 0 18px; padding: 0; font-size: var(--vf-fs-sm); }
+
+/* ---------- revisão em cartões no estreito ---------- */
+@media (max-width: 640px) {
+  .vf-page-cupons .cpn-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .vf-page-cupons .cpn-compare thead { display: none; }
+  .vf-page-cupons .cpn-compare,
+  .vf-page-cupons .cpn-compare tbody { display: block; width: 100%; }
+  .vf-page-cupons .cpn-compare tr { display: block; padding: var(--vf-sp-2) 0; border-bottom: 1px solid var(--vf-border); }
+  .vf-page-cupons .cpn-compare td { display: block; width: auto; padding: 2px 0; }
+  .vf-page-cupons .cpn-compare td.cpn-compare__campo { font-weight: var(--vf-fw-semibold); color: var(--vf-text); }
+  .vf-page-cupons .cpn-compare td.cpn-compare__antes::before { content: "Antes: "; color: var(--vf-text-muted); }
+  .vf-page-cupons .cpn-compare td.cpn-compare__depois::before { content: "Depois: "; color: var(--vf-text-muted); }
+  .vf-page-cupons .cpn-dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .vf-page-cupons .cpn-dl__rotulo { margin-top: var(--vf-sp-1); }
+}

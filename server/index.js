@@ -122,6 +122,7 @@ const tiktokShopRoutes = require("./routes/tiktokShopRoutes");
 const shopeeRoutes = require("./routes/shopeeRoutes");
 const shopeeFlashSaleRoutes = require("./routes/shopeeFlashSaleRoutes");
 const shopeeFlashSaleRecorrenciaRoutes = require("./routes/shopeeFlashSaleRecorrenciaRoutes");
+const cuponsRoutes = require("./routes/cuponsRoutes");
 const integracoesMatrizRoutes = require("./routes/integracoesMatrizRoutes");
 const centralIntegracoesRoutes = require("./routes/centralIntegracoesRoutes");
 const sellerRoutes = require("./routes/sellerRoutes");
@@ -155,6 +156,7 @@ const {
   ensureShopeeGrantsSchema,
   ensureShopeeFlashSaleRecorrenciaSchema,
   ensureFinanceiroCenariosRevisoesSchema,
+  ensureCuponsOperacoesSchema,
 } = require("./services/schema/schemaEnsure");
 const { logReadinessNoBoot, verificarSchemaV3 } = require("./services/schema/schemaReadiness");
 const {
@@ -932,6 +934,9 @@ app.use("/operacao/central-margem", margemPrecificacaoRoutes);
 // Central de Margem — simulação de cenários (preço/promoção/insumos) de um
 // MLB de uma conta. Somente leitura; a conta do corpo define o escopo.
 app.use("/api/margem", margemSimularRoutes);
+// Cupons do vendedor (ML + Shopee) por conta. Onda 1: só leitura. Sem carteira por
+// decisão do Vitor (qualquer membro em qualquer carteira); a conta é validada no servidor.
+app.use("/api/cupons", cuponsRoutes);
 // Central de Margem — Promo Snapshot por conta (lê o banco; POST /sync só
 // enfileira leitura no ML, nunca aplica promoção).
 app.use("/operacao/central-margem", promoSnapshotRoutes);
@@ -2276,6 +2281,14 @@ function etapasDeBoot() {
       nome: "margem-precificacao",
       executar: () => ensureMargemPrecificacaoSchema(),
       aoFalhar: (err) => console.error("[schema] erro ao garantir schema de margem_precificacao_aplicacoes no boot:", err.message),
+    },
+    {
+      // Cupons (ML + Shopee) — trilha das escritas (preparar → executar).
+      // Migration aditiva serializada por advisory lock; o repositório
+      // cuponsOperacoes chama o mesmo runner como proteção.
+      nome: "cupons-operacoes",
+      executar: () => ensureCuponsOperacoesSchema(),
+      aoFalhar: (err) => console.error("[schema] erro ao garantir schema de cupons_operacoes no boot:", err.message),
     },
     {
       // Anúncios ML — "Promoções com rebate": tabela de jobs.

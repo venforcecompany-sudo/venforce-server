@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <script src="vf-theme.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex">
+  <title>Venforce — Cupons</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Fundação Global V2: Hanken Grotesk (corpo) · Manrope (display) · IBM Plex Mono (códigos) -->
+  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/vf-tokens-v2.css">
+  <link rel="stylesheet" href="css/vf-components-v2.css">
+  <link rel="stylesheet" href="css/pages/cupons-v2.css">
+  <link rel="stylesheet" href="css/vf-shell.css">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+</head>
+<!-- Feature própria no Shell V3 (item "Cupons" da sidebar, admin|user|membro).
+     Escopo CONTA: cliente e operação vêm SÓ da sidebar (vf-context.js, evento vf:context).
+     A tela não tem seletor próprio de loja/conta. -->
+<body class="vf-page vf-page-cupons" data-vf-scope="account" data-vf-module="cupons">
+<main class="vf-content">
+<div class="vf-page-shell">
+<div class="vf-page-container vf-page-container--wide cpn">
+
+  <header class="vf-page-header">
+    <div class="vf-page-header__main">
+      <p class="vf-page-header__eyebrow">Marketing · Cupons</p>
+      <h1 class="vf-page-header__title">Cupons</h1>
+      <p class="vf-page-header__description" id="cuponsRotulo">Acompanhe e gerencie os cupons da conta.</p>
+    </div>
+    <div class="vf-page-header__actions cpn-header-acoes">
+      <button type="button" id="btnCriarCupom" class="vf-btn vf-btn--primary" disabled>Criar cupom</button>
+      <p class="cpn-nota-escrita" id="notaEscrita" hidden>Edição de cupons ainda não liberada neste ambiente</p>
+    </div>
+  </header>
+
+  <!-- Motivo de não operar: marketplace sem suporte, conta sem grant ou voucher não liberado. -->
+  <div id="avisoTopo" aria-live="polite"></div>
+
+  <div id="conteudoCupons" class="cpn-conteudo" hidden>
+    <div id="resumoCupons" class="vf-kpi-grid cpn-resumo" aria-label="Resumo dos cupons"></div>
+
+    <div class="vf-card cpn-card">
+      <div class="cpn-filtros" role="search" aria-label="Filtros de cupons">
+        <label class="vf-field cpn-filtro">
+          <span class="vf-field__label">Status</span>
+          <select id="filtroStatus" class="vf-select vf-select--sm">
+            <option value="">Todos</option>
+            <option value="agendado">Agendado</option>
+            <option value="ativo">Ativo</option>
+            <option value="encerrado">Encerrado</option>
+            <option value="excluido">Excluído</option>
+            <option value="desconhecido">Desconhecido</option>
+          </select>
+        </label>
+        <label class="vf-field cpn-filtro">
+          <span class="vf-field__label">Tipo</span>
+          <select id="filtroTipo" class="vf-select vf-select--sm">
+            <option value="">Todos</option>
+            <option value="valor">Valor fixo</option>
+            <option value="percentual">Percentual</option>
+          </select>
+        </label>
+        <label class="vf-field cpn-filtro">
+          <span class="vf-field__label">Audiência</span>
+          <select id="filtroAudiencia" class="vf-select vf-select--sm">
+            <option value="">Todas</option>
+            <option value="todos">Todos os clientes</option>
+            <option value="carrinho_abandonado">Carrinho abandonado</option>
+            <option value="novos_seguidores">Novos seguidores</option>
+            <option value="seguidores">Seguidores</option>
+            <option value="recompra">Recompra</option>
+            <option value="live">Live</option>
+            <option value="video">Vídeo</option>
+            <option value="afiliados">Afiliados</option>
+            <option value="desconhecida">Outro tipo</option>
+          </select>
+        </label>
+        <label class="vf-field cpn-filtro">
+          <span class="vf-field__label">Minha página</span>
+          <select id="filtroExclusivo" class="vf-select vf-select--sm">
+            <option value="">Todos</option>
+            <option value="sim">Exclusivo Minha página</option>
+            <option value="nao">Não exclusivo</option>
+          </select>
+        </label>
+        <label class="vf-field cpn-filtro cpn-filtro--busca">
+          <span class="vf-field__label">Busca</span>
+          <input type="search" id="filtroBusca" class="vf-input vf-input--sm vf-search" placeholder="Nome ou código" autocomplete="off" maxlength="80">
+        </label>
+        <button type="button" id="btnLimparFiltros" class="vf-btn vf-btn--ghost vf-btn--sm cpn-limpar">Limpar filtros</button>
+      </div>
+      <div id="avisoOperacao" class="cpn-avisos" aria-live="polite"></div>
+      <div id="avisoLista" class="cpn-avisos" aria-live="polite"></div>
+      <div class="cpn-periodo" role="group" aria-label="Período do desempenho">
+        <div class="cpn-periodo__linha">
+          <span class="vf-field__label">Período do desempenho</span>
+          <span id="periodoRotulo" class="cpn-periodo__rotulo">—</span>
+        </div>
+        <div class="cpn-periodo__controles">
+          <div class="cpn-periodo__atalhos" id="periodoAtalhos" role="group" aria-label="Atalhos de período">
+            <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-periodo__atalho" data-periodo="7" aria-pressed="false">7 dias</button>
+            <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-periodo__atalho" data-periodo="15" aria-pressed="false">15 dias</button>
+            <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-periodo__atalho" data-periodo="30" aria-pressed="false">30 dias</button>
+            <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-periodo__atalho" data-periodo="mes" aria-pressed="false">Mês atual</button>
+            <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-periodo__atalho" data-periodo="personalizado" aria-pressed="false">Personalizado</button>
+          </div>
+          <div class="cpn-periodo__custom">
+            <label class="vf-field cpn-periodo__campo">
+              <span class="vf-field__label">De</span>
+              <input type="date" id="periodoDe" class="vf-input vf-input--sm" aria-label="Data inicial do período">
+            </label>
+            <label class="vf-field cpn-periodo__campo">
+              <span class="vf-field__label">Até</span>
+              <input type="date" id="periodoAte" class="vf-input vf-input--sm" aria-label="Data final do período">
+            </label>
+            <button type="button" id="btnAplicarPeriodo" class="vf-btn vf-btn--secondary vf-btn--sm">Aplicar</button>
+          </div>
+        </div>
+        <div id="periodoErro" class="cpn-periodo__erro" role="alert" hidden></div>
+        <p class="cpn-hint">O período afeta as colunas e cartões de desempenho; não filtra a lista de cupons.</p>
+      </div>
+      <div id="avisoDesempenho" class="cpn-avisos" aria-live="polite"></div>
+      <table class="vf-table cpn-tabela">
+        <thead><tr>
+          <th scope="col">Cupom</th>
+          <th scope="col" title="desde o início do cupom">Desconto concedido</th>
+          <th scope="col">Desconto</th>
+          <th scope="col" class="num">Mínimo</th>
+          <th scope="col" class="num">Teto</th>
+          <th scope="col" class="num">Orçamento / saldo</th>
+          <th scope="col" class="num">Usos</th>
+          <th scope="col" class="num">No período</th>
+          <th scope="col">Vigência</th>
+          <th scope="col">Status</th>
+          <th scope="col"><span class="vf-visually-hidden">Ações</span></th>
+        </tr></thead>
+        <tbody id="corpoCupons"><tr><td colspan="11">Selecione uma conta.</td></tr></tbody>
+      </table>
+      <div id="vazioCupons" class="vf-empty vf-empty--compact cpn-vazio" hidden>
+        <p class="vf-empty__title">Nenhum cupom encontrado</p>
+        <p class="vf-empty__description">Ajuste os filtros para ver outros cupons.</p>
+        <div class="vf-empty__actions">
+          <button type="button" id="btnVazioLimpar" class="vf-btn vf-btn--secondary vf-btn--sm">Limpar filtros</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+</div>
+</main>
+
+<div class="vf-drawer-backdrop" id="cpnBackdrop"></div>
+
+<!-- ===================== DRAWER: DETALHE DO CUPOM ===================== -->
+<aside class="vf-drawer cpn-drawer cpn-drawer--xl" id="cardDetalhe" role="dialog" aria-modal="true" aria-labelledby="detalheTitulo" tabindex="-1" hidden>
+  <header class="vf-drawer__header">
+    <div class="vf-drawer__heading">
+      <h2 class="vf-drawer__title" id="detalheTitulo">Cupom <span class="vf-mono" id="detalheId"></span></h2>
+      <p class="vf-drawer__subtitle" id="detalheSub"></p>
+    </div>
+    <button id="btnDetalheFechar" type="button" class="vf-btn vf-btn--ghost vf-btn--sm" aria-label="Fechar detalhe">Fechar</button>
+  </header>
+  <div class="vf-drawer__body cpn-drawer__body">
+    <div id="avisoDetalhe" class="cpn-avisos" aria-live="polite"></div>
+    <div id="detalheCabecalho" class="cpn-detalhe-resumo"></div>
+    <div id="detalheNotaLeitura" class="cpn-leitura" hidden></div>
+    <div id="detalheAcoes" class="cpn-acoes" hidden>
+      <button id="btnDetalheEditar" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" data-acao="editar" hidden>Editar</button>
+      <button id="btnDetalheEncerrar" type="button" class="vf-btn vf-btn--secondary vf-btn--sm" data-acao="encerrar" hidden>Encerrar</button>
+      <button id="btnDetalheExcluir" type="button" class="vf-btn vf-btn--ghost vf-btn--sm cpn-perigo" data-acao="excluir" hidden>Excluir</button>
+    </div>
+    <div id="opPainel" class="cpn-op" hidden></div>
+  </div>
+</aside>
+
+<!-- ===================== DRAWER: CRIAR CUPOM ===================== -->
+<aside class="vf-drawer cpn-drawer" id="cardCriar" role="dialog" aria-modal="true" aria-labelledby="criarTitulo" tabindex="-1" hidden>
+  <header class="vf-drawer__header">
+    <div class="vf-drawer__heading">
+      <h2 class="vf-drawer__title" id="criarTitulo">Criar cupom</h2>
+      <p class="vf-drawer__subtitle">Preencha os campos e revise antes de confirmar.</p>
+    </div>
+    <button type="button" class="vf-btn vf-btn--ghost vf-btn--sm" data-fechar-drawer aria-label="Fechar">Fechar</button>
+  </header>
+  <div class="vf-drawer__body cpn-drawer__body">
+    <div id="criarAvisoMargem" class="vf-banner vf-banner--compact is-warning" role="note">O cupom se soma às promoções ativas; confira a margem.</div>
+    <div id="criarPainel" class="cpn-op"></div>
+  </div>
+</aside>
+
+<script src="cupons.js"></script>
+<script type="module" src="vf-shell.js"></script>
+</body>
+</html>

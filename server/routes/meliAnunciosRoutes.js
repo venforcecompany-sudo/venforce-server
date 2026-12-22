@@ -44,6 +44,7 @@
 //   POST   /anuncios-meli/criacao/pedidos-seller/:id/cancelar
 //   POST   /anuncios-meli/criacao/pedidos-seller/:id/aplicar  (respostas → rascunhos, com versão)
 //   GET    /anuncios-meli/criacao/pedidos-seller/:id/mensagem (texto pronto para o WhatsApp)
+//   GET    /anuncios-meli/criacao/sugestoes               (valores já usados por campo, cliente × categoria; só leitura)
 //   GET    /anuncios-meli/criacao/promocoes                (promoções DEAL/SELLER_CAMPAIGN da conta)
 //   POST   /anuncios-meli/:itemId/otimizar        (Otimizador IA — admin-only)
 //   POST   /anuncios-meli/:itemId/seo/titulos     (Title Engine SEO — admin-only, sem escrita)
@@ -93,6 +94,7 @@ const ctrl = require("../controllers/meliAnunciosController");
 const rascunhosCtrl = require("../controllers/meliRascunhosController");
 const rascunhosFotosCtrl = require("../controllers/meliRascunhosFotosController");
 const pedidosSellerCtrl = require("../controllers/meliPedidosSellerController");
+const sugestoesCtrl = require("../controllers/meliSugestoesController");
 const imagemValidator = require("../services/designImage/designImageValidator");
 
 // Upload de imagem do anúncio: memória, como o resto do servidor (o disco do
@@ -303,6 +305,10 @@ router.get("/criacao/pedidos-seller/:id", pedidosSellerCtrl.ler);
 router.post("/criacao/pedidos-seller/:id/cancelar", pedidosSellerCtrl.cancelar);
 router.post("/criacao/pedidos-seller/:id/aplicar", pedidosSellerCtrl.aplicar);
 router.get("/criacao/pedidos-seller/:id/mensagem", pedidosSellerCtrl.mensagem);
+// Sugestões por histórico: valores que a equipe já usou em cada campo nos
+// rascunhos do mesmo cliente e da mesma categoria (lista branca; sem preço,
+// custo, estoque, título, fotos nem GTIN). Só leitura; nada vai ao ML.
+router.get("/criacao/sugestoes", sugestoesCtrl.sugerir);
 router.post(
   "/criacao/:itemId/precos-atacado",
   ctrl.retryPrecosAtacado

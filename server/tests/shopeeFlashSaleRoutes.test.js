@@ -7,7 +7,8 @@ const path = require("path");
 const express = require("express");
 const { createShopeeFlashSaleController } = require("../controllers/shopeeFlashSaleController");
 const { createShopeeFlashSaleRouter } = require("../routes/shopeeFlashSaleRoutes");
-const { authMiddleware, requireAdmin } = require("../middlewares/authMiddleware");
+const { authMiddleware } = require("../middlewares/authMiddleware");
+const { requireAutomacoesAccess } = require("../middlewares/accessMiddleware");
 
 const PREFIXO = "[Shopee FlashSale]";
 const PREFIXO_ROTAS = "/shopee/live/flash-sale";
@@ -16,8 +17,9 @@ const DIAGNOSTICOS_TESTE = {
   TOKEN_RECUSADO: "access_token recusado (teste).",
 };
 
-// ── tabela das 11 rotas (método, path, função e argumentos esperados) ──
+// ── tabela das 12 rotas (método, path, função e argumentos esperados) ──
 const CASOS = [
+  { n: 12, metodo: "GET", path: "/contas/48/autorizacao", fn: "statusAutorizacao", args: [48] },
   {
     n: 1, metodo: "GET",
     path: "/contas/48/ofertas?type=1&offset=2&limit=30&startTime=1000&endTime=2000",
@@ -62,6 +64,7 @@ const CASOS = [
 ];
 
 const METODOS_SERVICE = [
+  "statusAutorizacao",
   "listarOfertas", "obterOferta", "listarItensOferta", "listarHorarios", "obterCriteriosItens",
   "criarOferta", "adicionarItens", "atualizarStatusOferta", "atualizarItens", "excluirOferta", "excluirItens",
 ];
@@ -77,6 +80,9 @@ function criarServiceFalso() {
         const erro = estado.proximoErro;
         estado.proximoErro = null;
         throw erro;
+      }
+      if (metodo === "statusAutorizacao") {
+        return { clienteContaId: 48, autorizada: true, grantStatus: "active", expirada: false };
       }
       return { clienteContaId: 48, shopId: "900", shopeeRequestId: "rq-1", aviso: null, dados: { funcao: metodo } };
     };
@@ -142,19 +148,15 @@ function casoPorNumero(n) {
 
   try {
     // ── 1. cada rota chama a função certa com os argumentos certos ──
-    console.log("\n▸ 1. as 11 rotas: método/path → função e argumentos");
+    console.log("\n▸ 1. as 12 rotas: método/path → função e argumentos");
     for (const caso of CASOS) {
       const antes = falso.chamadas.length;
       const r = await pedir(base, caso);
       assert.strictEqual(r.status, 200, `rota ${caso.n}: HTTP 200`);
-      assert.deepStrictEqual(r.body, {
-        ok: true,
-        clienteContaId: 48,
-        shopId: "900",
-        shopeeRequestId: "rq-1",
-        aviso: null,
-        dados: { funcao: caso.fn },
-      }, `rota ${caso.n}: corpo é o retorno do service + ok:true`);
+      const esperado = caso.fn === "statusAutorizacao"
+        ? { ok: true, clienteContaId: 48, autorizada: true, grantStatus: "active", expirada: false }
+        : { ok: true, clienteContaId: 48, shopId: "900", shopeeRequestId: "rq-1", aviso: null, dados: { funcao: caso.fn } };
+      assert.deepStrictEqual(r.body, esperado, `rota ${caso.n}: corpo do retorno`);
       assert.strictEqual(falso.chamadas.length, antes + 1, `rota ${caso.n}: service chamado 1x`);
       const chamada = falso.chamadas[falso.chamadas.length - 1];
       assert.strictEqual(chamada.metodo, caso.fn, `rota ${caso.n}: função do service`);
@@ -333,8 +335,8 @@ function casoPorNumero(n) {
       console.log("  ✓ leitura com erro: loga com op= e resultado=erro");
     }
 
-    // ── 7. auth bloqueia tudo; router padrão tem authMiddleware+requireAdmin ──
-    console.log("\n▸ 7. autenticação e middlewares do router padrão");
+    // ── 7. auth bloqueia tudo; router padrão tem authMiddleware+requireAutomacoesAccess ──
+    console.log("\n▸ 7. autenticação, papéis e middlewares do router padrão");
     {
       const falsoBloqueado = criarServiceFalso();
       const loggerBloqueado = criarLogger();
@@ -355,15 +357,16 @@ function casoPorNumero(n) {
       } finally {
         await fechar(srvBloq);
       }
-      console.log("  ✓ fakeAuth 401 bloqueia as 11 rotas sem chamar o service");
+      console.log("  ✓ fakeAuth 401 bloqueia as 12 rotas sem chamar o service");
 
       const routerPadrao = require("../routes/shopeeFlashSaleRoutes");
       const modulosAB = Object.keys(require.cache)
         .filter((chave) => /shopeeFlashSaleService\.js$|shopeeBusinessClient\.js$/.test(chave));
       assert.deepStrictEqual(modulosAB, [], "router carrega sem exigir os módulos dos agentes A/B");
       const camadas = routerPadrao.stack.filter((l) => l.route);
-      assert.strictEqual(camadas.length, 11, "router padrão tem exatamente 11 rotas");
+      assert.strictEqual(camadas.length, 12, "router padrão tem exatamente 12 rotas");
       const rotasEsperadas = [
+        ["get", "/contas/:contaId/autorizacao"],
         ["get", "/contas/:contaId/ofertas"],
         ["get", "/contas/:contaId/ofertas/:flashSaleId"],
         ["get", "/contas/:contaId/ofertas/:flashSaleId/itens"],
@@ -385,11 +388,63 @@ function casoPorNumero(n) {
         const handles = camada.route.stack.map((s) => s.handle);
         assert.strictEqual(handles.length, 3, `${metodo} ${caminho}: 2 middlewares + handler`);
         assert.strictEqual(handles[0], authMiddleware, `${metodo} ${caminho}: authMiddleware primeiro`);
-        assert.strictEqual(handles[1], requireAdmin, `${metodo} ${caminho}: requireAdmin depois`);
+        assert.strictEqual(handles[1], requireAutomacoesAccess, `${metodo} ${caminho}: requireAutomacoesAccess depois`);
         assert.strictEqual(typeof handles[2], "function", `${metodo} ${caminho}: handler final`);
       }
       assert.strictEqual(typeof routerPadrao.createShopeeFlashSaleRouter, "function", "export da fábrica");
-      console.log("  ✓ router padrão: 11 rotas, todas com authMiddleware + requireAdmin");
+      console.log("  ✓ router padrão: 12 rotas, todas com authMiddleware + requireAutomacoesAccess");
+    }
+
+    // ── 7b. papéis: admin/user/membro passam; seller/shopee_reviewer/sem role → 403 ──
+    console.log("\n▸ 7b. papéis permitidos e bloqueados");
+    {
+      const falsoPapeis = criarServiceFalso();
+      const ctrlPapeis = createShopeeFlashSaleController({
+        service: falsoPapeis.service,
+        logger: criarLogger().logger,
+        diagnosticos: DIAGNOSTICOS_TESTE,
+      });
+      const autenticarPorHeader = (req, _res, next) => {
+        const role = req.headers["x-role"];
+        req.user = { id: 7, role: role === undefined ? undefined : role };
+        next();
+      };
+      const routerPapeis = createShopeeFlashSaleRouter({
+        controller: ctrlPapeis,
+        auth: [autenticarPorHeader, requireAutomacoesAccess],
+      });
+      const { srv: srvPapeis, base: basePapeis } = await subirApp(routerPapeis);
+      try {
+        for (const role of ["admin", "user", "membro"]) {
+          const antes = falsoPapeis.chamadas.length;
+          const r = await fetch(basePapeis + PREFIXO_ROTAS + "/contas/48/autorizacao", {
+            headers: { "x-role": role },
+          });
+          assert.strictEqual(r.status, 200, `${role} deveria passar`);
+          const corpo = await r.json();
+          assert.strictEqual(corpo.ok, true);
+          assert.strictEqual(corpo.autorizada, true);
+          assert.strictEqual(falsoPapeis.chamadas.length, antes + 1, `${role}: service chamado`);
+        }
+        for (const role of ["seller", "shopee_reviewer", ""]) {
+          for (const caso of [CASOS[0], casoPorNumero(1), casoPorNumero(10)]) {
+            const antes = falsoPapeis.chamadas.length;
+            const headers = { "x-role": role };
+            const opcoes = { method: caso.metodo, headers };
+            if (caso.metodo === "POST") {
+              headers["Content-Type"] = "application/json";
+              opcoes.body = JSON.stringify(caso.body || {});
+            }
+            const r = await fetch(basePapeis + PREFIXO_ROTAS + caso.path, opcoes);
+            assert.strictEqual(r.status, 403, `${role || "(sem role)"} bloqueado em ${caso.metodo} ${caso.path}`);
+            assert.deepStrictEqual(await r.json(), { ok: false, erro: "Acesso restrito às automações." });
+            assert.strictEqual(falsoPapeis.chamadas.length, antes, `${role || "(sem role)"}: service não chamado`);
+          }
+        }
+        console.log("  ✓ user e membro passam; seller/shopee_reviewer/sem role → 403 sem chamar o service");
+      } finally {
+        await fechar(srvPapeis);
+      }
     }
 
     // ── 8. index.js contém só a montagem esperada (texto, sem require) ──
