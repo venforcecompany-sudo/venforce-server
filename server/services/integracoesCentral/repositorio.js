@@ -88,6 +88,20 @@ SELECT l.id, l.acao, l.status, l.user_nome, l.detalhes, ${utc("l.created_at")} A
      OR (l.detalhes->>'cliente_conta_id' IS NULL AND l.detalhes->>'ml_user_id' = ANY($3::text[])))
  ORDER BY l.id DESC`;
 
+// Clientes em que a pessoa responde pela carteira: gestora do cliente
+// (cliente_responsaveis) ou gestora/coordenadora do Squad vigente. É a mesma
+// régua do "Responsável" da lista. Outros membros do Squad veem, mas só pedem.
+const SQL_CLIENTES_GERIDOS = `/* integracoesCentral:CLIENTES_GERIDOS */
+SELECT c.id FROM clientes c
+ WHERE c.ativo = true AND (
+   EXISTS (SELECT 1 FROM cliente_responsaveis r
+            WHERE r.cliente_id = c.id AND r.user_id = $1 AND r.ativo = true AND r.papel = 'gestor')
+   OR EXISTS (SELECT 1 FROM cliente_squad_history csh
+                JOIN squads s ON s.id = csh.squad_id AND s.ativo = true
+                JOIN squad_members sm ON sm.squad_id = csh.squad_id AND sm.user_id = $1 AND sm.ativo = true
+                 AND sm.funcao IN ('gestor', 'coordenador')
+               WHERE csh.cliente_id = c.id AND csh.fim_em IS NULL))`;
+
 const SQL_JORNADAS = `/* integracoesCentral:JORNADAS */
 SELECT j.cliente_conta_id AS conta, j.id, j.status, j.apps, j.criado_em, j.expira_em, j.concluido_em, j.revogado_em, j.motivo_revogacao,
        u.nome AS criado_por, r.nome AS revogado_por
@@ -112,6 +126,10 @@ function criarRepositorio({ db }) {
       const ids = linhas.map((l) => String(l.id));
       const lojasMl = linhas.filter((l) => l.marketplace === "meli" && l.external_account_id).map((l) => String(l.external_account_id));
       return (await db.query(SQL_LOGS, [acoes, ids, lojasMl])).rows;
+    },
+    async clientesGeridos(userId) {
+      if (!Number.isInteger(Number(userId))) return [];
+      return (await db.query(SQL_CLIENTES_GERIDOS, [Number(userId)])).rows.map((r) => Number(r.id));
     },
     async lerJornadas(ids, limite) {
       const jornadas = (await db.query(SQL_JORNADAS, [ids, limite])).rows;

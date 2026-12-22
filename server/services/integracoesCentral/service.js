@@ -13,6 +13,7 @@ const { contaLiberada } = require("../shopee/fechamento/fechamentoShopeeApiServi
 const { workerHabilitadoDoEnv } = require("../shopee/shopeeFlashSaleRecorrenciaService");
 const J = require("../shopee/shopeeAutorizacaoJornada");
 const { enabled } = require("../../config/clientesUnificacao");
+const { gestorGeraLinks } = require("../../config/centralIntegracoes");
 const { ACOES, criarRepositorio } = require("./repositorio");
 const { CAPACIDADES } = require("./capacidades");
 const { classificarConta } = require("./saude");
@@ -29,6 +30,9 @@ class ErroCentral extends Error {
 const ERROS = {
   INTEGRACOES_SEM_ACESSO: [403, "A Central de Integrações é exclusiva da equipe interna."],
   ACESSO_NEGADO: [403, "Esta ação exige perfil de administrador."],
+  GERAR_LINK_NEGADO: [403, "Gerar link é para a administração e para quem responde por esta carteira. Use Solicitar autorização."],
+  CONFLITO_EXIGE_ADMIN: [409, "Esta conta tem um conflito de identidade: só a administração resolve. Use Solicitar suporte."],
+  LOJA_DA_JORNADA: [409, "Um novo link mantém a loja esperada do link ativo. Para trocar a loja, fale com a administração."],
   CONTA_NAO_ENCONTRADA: [404, "Conta não encontrada na sua carteira."],
   SHOP_ID_INVALIDO: [400, "Shop ID inválido: use só números, sem espaços."],
   SHOPEE_ACCOUNT_MISMATCH: [409, "O Shop ID informado é diferente da loja já vinculada a esta conta."],
@@ -60,7 +64,20 @@ function criarServico({
     if (!podeUsarPainel(user)) throw erro("INTEGRACOES_SEM_ACESSO");
     const escopo = await resolverEscopo(user, db);
     const admin = ehAdmin(user);
-    return { admin, perfil: admin ? "admin" : "gestor", vinculo: escopo.tipo, clientes: escopo.clientes.map((c) => ({ id: Number(c.id), nome: c.nome, slug: c.slug || null })), clienteIds: admin ? null : escopo.clientes.map((c) => Number(c.id)) };
+    const clienteIds = admin ? null : escopo.clientes.map((c) => Number(c.id));
+    // Lido a cada pedido: quem sai da carteira ou da função perde na hora.
+    const geridos = admin || !clienteIds.length || !gestorGeraLinks(env) ? new Set()
+      : new Set((await repo.clientesGeridos(user.id)).filter((id) => clienteIds.includes(id)));
+    return { admin, perfil: admin ? "admin" : "gestor", vinculo: escopo.tipo, clientes: escopo.clientes.map((c) => ({ id: Number(c.id), nome: c.nome, slug: c.slug || null })), clienteIds, geridos };
+  }
+
+  // O que esta pessoa pode fazer nesta conta. Gestor da carteira gera link e
+  // completa aplicativos; conflito de identidade fica com a administração.
+  function permissoesDe(escopo, { conta, analise }) {
+    if (escopo.admin) return { gerarLink: true, suporte: false };
+    const gerida = escopo.geridos.has(conta.cliente.id);
+    const conflito = analise.situacao === "conflito";
+    return { gerarLink: gerida && !conflito, suporte: gerida && conflito };
   }
 
   function montarItem(linha, logs, { admin, agora, cfg }) {
@@ -79,7 +96,9 @@ function criarServico({
     const { linhas, logs } = await repo.lerContas({ clienteIds: escopo.clienteIds, contaId });
     const logsPorConta = indexarLogs(linhas, logs);
     const base = { admin: escopo.admin, agora: now(), cfg: configuracao() };
-    return { escopo, linhas, itens: linhas.map((l) => montarItem(l, logsPorConta.get(Number(l.id)), base)) };
+    const itens = linhas.map((l) => montarItem(l, logsPorConta.get(Number(l.id)), base));
+    for (const i of itens) i.conta.permissoes = permissoesDe(escopo, i);
+    return { escopo, linhas, itens };
   }
 
   async function carregarConta(user, contaIdRaw) {
@@ -189,26 +208,33 @@ function criarServico({
       return { shopId: await validarShopId(conta, req.body?.shopId) };
     },
     async gerarAutorizacao(req, contaId) {
-      exigirAdmin(req.user);
-      const { item: { conta, analise } } = await carregarConta(req.user, contaId);
+      const { escopo, item: { conta, analise } } = await carregarConta(req.user, contaId);
+      const quem = { cliente_id: conta.cliente.id, marketplace: conta.marketplace, perfil: escopo.admin ? "admin" : "gestor" };
+      // Recusa de quem pode ver a conta também fica no histórico, sem link nem token.
+      const recusar = async (code) => { await auditar(req, ACOES.gerar, conta.id, { ...quem, codigo: code }, "negado"); throw erro(code); };
+      if (!escopo.admin && !conta.permissoes.gerarLink) await recusar(conta.permissoes.suporte ? "CONFLITO_EXIGE_ADMIN" : "GERAR_LINK_NEGADO");
       const body = req.body || {};
       if (conta.marketplace === "meli") {
         if (analise.eixos.cobertura.estado === "completa") throw erro("JA_INTEGRADA");
         // Link público e fixo da conta (mlController.iniciarConexaoContaMlController).
-        await auditar(req, ACOES.gerar, conta.id, { marketplace: "meli" });
+        await auditar(req, ACOES.gerar, conta.id, quem);
         return { caminho: `/ml/conectar-conta/${conta.id}`, jornada: null, substituiu: false };
       }
       if (analise.eixos.identidade.estado === "divergente") throw erro("VINCULO_DIVERGENTE");
       const loja = await validarShopId(conta, body.shopIdEsperado);
       if (!loja) throw erro("LOJA_ESPERADA_OBRIGATORIA");
+      // Gestor substitui um link ativo só com a mesma loja esperada.
+      const lojaAtiva = analise.jornadaSituacao === "ativa" ? conta.jornada?.shopIdEsperado || null : null;
+      if (!escopo.admin && lojaAtiva && String(lojaAtiva) !== String(loja)) await recusar("LOJA_DA_JORNADA");
       const pedidos = Array.isArray(body.apps) && body.apps.length ? body.apps.map(String) : analise.apps.filter((a) => a.exigeSeller).map((a) => a.app);
       const alvo = analise.apps.filter((a) => pedidos.includes(a.app) && a.exigeSeller);
       if (alvo.length && alvo.every((a) => !a.linkUnificado)) throw erro("LINK_NAO_COBRE_APP");
       if (!alvo.length && pedidos.every((p) => analise.apps.some((a) => a.app === p))) throw erro("JA_INTEGRADA");
       if (analise.jornadaSituacao === "ativa" && body.confirmarSubstituicao !== true) throw erro("JORNADA_ATIVA");
-      const r = await executar(jornada.gerarAdminController, req, { clienteContaId: conta.id, apps: pedidos, shopIdEsperado: loja, validadeHoras: body.validadeHoras });
+      // Validade: a do servidor para o gestor; o admin pode escolher.
+      const r = await executar(jornada.gerarAdminController, req, { clienteContaId: conta.id, apps: pedidos, shopIdEsperado: loja, validadeHoras: escopo.admin ? body.validadeHoras : undefined });
       const ok = r.body?.ok === true;
-      await auditar(req, ACOES.gerar, conta.id, { marketplace: "shopee", apps: pedidos, jornada: r.body?.jornada?.id ?? null, substituiu: Boolean(r.body?.revogouAnteriores), ...(ok ? {} : { codigo: r.body?.code || String(r.status) }) }, ok ? "sucesso" : "falha");
+      await auditar(req, ACOES.gerar, conta.id, { ...quem, apps: pedidos, shop_id_esperado: loja, jornada: r.body?.jornada?.id ?? null, substituiu: Boolean(r.body?.revogouAnteriores), ...(ok ? {} : { codigo: r.body?.code || String(r.status) }) }, ok ? "sucesso" : "falha");
       if (!ok) throw falhaDoController(r);
       const { shopIdEsperado, apps, criadoEm, expiraEm } = r.body.jornada;
       return { link: r.body.link, jornada: { shopIdEsperado, apps, criadoEm, expiraEm }, substituiu: r.body.revogouAnteriores > 0 };

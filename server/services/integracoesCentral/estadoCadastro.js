@@ -35,6 +35,8 @@ function resumirParaCadastro(item) {
     id: conta.id,
     marketplace: conta.marketplace,
     estado: { code, rotulo, tom },
+    // Calculadas no serviço (permissoesDe); a tela só decide o rótulo.
+    permissoes: conta.permissoes || { gerarLink: false, suporte: false },
     prioridade,
     progresso: { conectados: analise.eixos.cobertura.conectados, total: analise.eixos.cobertura.total },
     apps: analise.apps.map((a) => ({ app: a.app, rotulo: ROTULO_APP[a.app], conectado: a.conectado, estado: a.estado })),

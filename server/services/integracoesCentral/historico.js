@@ -6,6 +6,7 @@ const { conflitoParaPerfil } = require("./montagem");
 
 const MIN = 60_000;
 const ms = (v) => (v ? new Date(v).getTime() || 0 : 0);
+const MOTIVO_RECUSA = { CONFLITO_EXIGE_ADMIN: "conflito de identidade, fica com a administração", LOJA_DA_JORNADA: "troca da loja esperada", GERAR_LINK_NEGADO: "sem permissão nesta carteira" };
 const por = (nome) => (nome ? ` por ${nome}` : "");
 
 function montarEventos({ item, jornadas, etapas, logs, admin, agora }) {
@@ -49,6 +50,7 @@ function montarEventos({ item, jornadas, etapas, logs, admin, agora }) {
     else if (l.acao === ACOES.solicitar) add(l.em, "autorizacao_solicitada", `Link de autorização pedido${por(l.user_nome)}`);
     else if (l.acao === ACOES.confirmar && l.status === "sucesso") add(l.em, "identidade_confirmada", `Loja ${d.loja} confirmada${por(l.user_nome)}`);
     else if (l.acao === ACOES.renovar) add(l.em, "administrativa", `${ROTULO_APP[d.app] || "Acesso"}: renovação forçada${por(l.user_nome)}${l.status === "sucesso" ? "" : ", sem sucesso"}`, d.app);
+    else if (l.acao === ACOES.gerar && l.status === "negado") add(l.em, "administrativa", `Geração de link recusada${por(l.user_nome)}: ${MOTIVO_RECUSA[d.codigo] || "sem permissão"}`);
     else if (l.acao === ACOES.gerar && l.status === "sucesso" && meli) add(l.em, "autorizacao_iniciada", `Link da conta consultado${por(l.user_nome)}`);
     else if (l.acao === ACOES.correcao && d.operacao === "apply") add(l.em, "administrativa", String(d.conta_destino) === String(conta.id) ? "Vínculo de loja corrigido: esta conta recebeu a loja certa" : "Vínculo de loja corrigido: a loja que estava aqui foi para a conta certa");
   }

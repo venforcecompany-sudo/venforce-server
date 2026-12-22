@@ -47,6 +47,7 @@ const t = (n, f) => testes.push([n, f]);
     for (const c of ["/contas", `/contas/${MARISOL}`, `/contas/${MARISOL}/historico`, "/pendencias", "/resumo", "/historico"]) assert.strictEqual((await get(1, c)).status, 404, c);
     for (const c of ["autorizacao", "autorizacao/revogar", "solicitacao", "identidade/confirmar", "loja/validar", "apps/erp/renovar"]) assert.strictEqual((await post(1, `/contas/${MARISOL}/${c}`)).status, 404, c);
     assert.deepStrictEqual((await get(1, "/config")).body, { ok: true, habilitada: false, perfil: null });
+    assert.strictEqual((await post(HELENA, `/contas/${MARISOL}/autorizacao`, { confirmarSubstituicao: true })).status, 404, "gestor também não gera com a flag desligada");
     assert.deepStrictEqual(await contagem(), antes);
   });
   t("a flag só liga com \"true\" explícito", () => {
@@ -168,7 +169,7 @@ const t = (n, f) => testes.push([n, f]);
   });
   t("ações de admin negadas ao gestor, mesmo na própria carteira, sem efeito", async () => {
     const antes = await contagem();
-    for (const c of ["autorizacao", "autorizacao/revogar", "identidade/confirmar", "apps/erp/renovar"]) {
+    for (const c of ["autorizacao/revogar", "identidade/confirmar", "apps/erp/renovar"]) {
       const r = await post(HELENA, `/contas/${MARISOL}/${c}`, { shopIdEsperado: "900104033", confirmarSubstituicao: true, loja: "900104033", perfil: "admin", role: "admin" });
       assert.deepStrictEqual([r.status, r.body.code], [403, "ACESSO_NEGADO"], c);
     }
@@ -284,9 +285,129 @@ const t = (n, f) => testes.push([n, f]);
     const ligada2 = (await get(1, "/contas?marketplace=meli&situacao=operacional")).body.itens[0].conta.id;
     assert.strictEqual((await post(1, `/contas/${ligada2}/autorizacao`, {})).body.code, "JA_INTEGRADA");
   });
+  // ── Gestor da carteira gera link ─────────────────────────────────────
+  const novaConta = async (id, marketplace) => {
+    await pool.query("INSERT INTO cliente_contas (id,cliente_id,marketplace,nome,slug) SELECT $1, cliente_id, $2, $3, $4 FROM cliente_contas WHERE id=$5",
+      [id, marketplace, `Conta nova ${id}`, `conta-nova-${id}`, MARISOL]);
+    return id;
+  };
+  const gerar = (quem, conta, b = {}) => post(quem, `/contas/${conta}/autorizacao`, b);
+  // Cada teste começa do cenário semeado: a divergência é montada aqui.
+  const divergir = () => pool.query("UPDATE shopee_grants SET shop_id=900777009 WHERE cliente_conta_id=$1 AND app='erp'", [MARISOL2]);
+  const ultimoLog = async () => (await logs("integracoes.autorizacao.gerar")).slice(-1)[0];
+  t("permissões por conta: admin tudo; gestor e coordenação da carteira geram; membro comum só solicita", async () => {
+    await divergir();
+    const adm = (await get(1, "/contas?limite=500")).body.itens;
+    assert.ok(adm.every((i) => i.conta.permissoes.gerarLink === true && i.conta.permissoes.suporte === false));
+    const h = new Map((await get(HELENA, "/contas?limite=500")).body.itens.map((i) => [i.conta.id, i.conta.permissoes]));
+    assert.deepStrictEqual(h.get(MARISOL), { gerarLink: true, suporte: false });
+    assert.deepStrictEqual(h.get(MARISOL2), { gerarLink: false, suporte: true }, "conflito fica com a administração");
+    assert.deepStrictEqual(h.get(TAPERA), { gerarLink: false, suporte: true });
+    const m = (await get(PESSOAS.membro, "/contas?limite=500")).body.itens;
+    assert.ok(m.length > 0 && m.every((i) => i.conta.permissoes.gerarLink === false && i.conta.permissoes.suporte === false));
+    const coord = (await get(PESSOAS.coordenador, "/contas?limite=500")).body.itens;
+    assert.ok(coord.length > 0 && coord.some((i) => i.conta.permissoes.gerarLink) && coord.every((i) => i.conta.squad.id === 3));
+    const est = (await get(HELENA, "/estados")).body.contas.find((c) => c.id === MARISOL);
+    assert.deepStrictEqual(est.permissoes, { gerarLink: true, suporte: false });
+  });
+  t("membro comum e conflito: recusa no servidor, registrada, sem jornada", async () => {
+    await divergir();
+    const antes = (await contagem()).j;
+    const r = await gerar(PESSOAS.membro, MARISOL, { confirmarSubstituicao: true });
+    assert.deepStrictEqual([r.status, r.body.code], [403, "GERAR_LINK_NEGADO"]);
+    const l = await ultimoLog();
+    assert.deepStrictEqual([l.user_id, l.status, l.detalhes.codigo, l.detalhes.perfil, l.detalhes.marketplace, l.detalhes.cliente_conta_id], [PESSOAS.membro, "negado", "GERAR_LINK_NEGADO", "gestor", "shopee", MARISOL]);
+    assert.ok(Number.isInteger(l.detalhes.cliente_id));
+    for (const c of [MARISOL2, TAPERA]) assert.strictEqual((await gerar(HELENA, c, { shopIdEsperado: "900108510", confirmarSubstituicao: true })).body.code, "CONFLITO_EXIGE_ADMIN", String(c));
+    assert.strictEqual((await contagem()).j, antes);
+    const ev = (await get(1, `/contas/${MARISOL2}/historico`)).body.eventos;
+    assert.ok(ev.some((e) => /Geração de link recusada por Helena Prado: conflito/.test(e.texto)));
+  });
+  t("outra carteira, sem carteira e seller: nada a gerar", async () => {
+    const antes = (await contagem()).j;
+    const fora = await gerar(BIANCA, MARISOL, { confirmarSubstituicao: true });
+    assert.deepStrictEqual([fora.status, fora.body.code], [404, "CONTA_NAO_ENCONTRADA"]);
+    assert.strictEqual((await gerar(PESSOAS.semCarteira, MARISOL, {})).status, 404);
+    assert.strictEqual((await gerar(PESSOAS.seller, MARISOL, {})).status, 403);
+    assert.strictEqual((await contagem()).j, antes);
+  });
+  t("gestor, conta sem loja: Shop ID esperado obrigatório e protegido; link só na resposta; validade do servidor", async () => {
+    const id = await novaConta(4801, "shopee");
+    assert.strictEqual((await gerar(HELENA, id, {})).body.code, "LOJA_ESPERADA_OBRIGATORIA");
+    assert.strictEqual((await gerar(HELENA, id, { shopIdEsperado: "900107733" })).body.code, "SHOP_EM_OUTRA_CONTA");
+    const r = await gerar(HELENA, id, { shopIdEsperado: "900566001", validadeHoras: 999 });
+    assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+    assert.match(r.body.link, /^https:\/\/homologacao\.invalid\/shopee\/conectar#t=/);
+    const horas = (new Date(r.body.jornada.expiraEm) - new Date(r.body.jornada.criadoEm)) / 3600e3;
+    assert.ok(horas <= 168 && horas !== 999, "gestor usa a validade padrão");
+    const l = await ultimoLog();
+    assert.deepStrictEqual([l.user_id, l.status, l.detalhes.perfil, l.detalhes.marketplace, l.detalhes.shop_id_esperado, l.detalhes.substituiu], [HELENA, "sucesso", "gestor", "shopee", "900566001", false]);
+    const segredo = r.body.link.split("#t=")[1];
+    assert.ok(!JSON.stringify(await pool.query("SELECT * FROM activity_logs")).includes(segredo), "link fora da auditoria");
+    assert.ok(!JSON.stringify((await pool.query("SELECT * FROM shopee_autorizacao_jornadas WHERE cliente_conta_id=$1", [id])).rows).includes(segredo), "token não fica em texto puro");
+    const i = await item(HELENA, id);
+    assert.deepStrictEqual([i.analise.jornadaSituacao, i.conta.jornada.shopIdEsperado], ["ativa", "900566001"]);
+    assert.ok(!JSON.stringify(i).includes(segredo), "o link não pode ser lido de novo");
+  });
+  t("gestor, jornada ativa: confirma para substituir e não troca a loja esperada", async () => {
+    const id = await novaConta(4801, "shopee");
+    assert.strictEqual((await gerar(HELENA, id, { shopIdEsperado: "900566001" })).status, 200);
+    assert.strictEqual((await gerar(HELENA, id, { shopIdEsperado: "900566001" })).body.code, "JORNADA_ATIVA");
+    assert.strictEqual((await gerar(HELENA, id, { shopIdEsperado: "900566777", confirmarSubstituicao: true })).body.code, "LOJA_DA_JORNADA");
+    assert.strictEqual((await ultimoLog()).detalhes.codigo, "LOJA_DA_JORNADA");
+    const r = await gerar(HELENA, id, { shopIdEsperado: "900566001", confirmarSubstituicao: true });
+    assert.deepStrictEqual([r.status, r.body.substituiu, r.body.jornada.shopIdEsperado], [200, true, "900566001"]);
+    assert.strictEqual((await ultimoLog()).detalhes.substituiu, true);
+    // A administração pode trocar a loja esperada antes de existir vínculo.
+    assert.strictEqual((await gerar(1, id, { shopIdEsperado: "900566777", confirmarSubstituicao: true })).status, 200);
+  });
+  t("gestor, conta vinculada: usa a loja da conta e não aceita outra", async () => {
+    assert.strictEqual((await gerar(HELENA, 1206, { shopIdEsperado: "900999123" })).body.code, "SHOPEE_ACCOUNT_MISMATCH");
+  });
+  t("gestor completa revogado e pendente de link expirado sem tocar nos acessos válidos", async () => {
+    const grants = async (id) => (await pool.query("SELECT id, app, status, access_token_enc, refresh_token_enc, updated_at FROM shopee_grants WHERE cliente_conta_id=$1 ORDER BY app", [id])).rows;
+    const lume = (await get(1, "/contas?busca=lume")).body.itens[0];
+    assert.strictEqual(lume.analise.jornadaSituacao, "expirada");
+    const antesLume = await grants(lume.conta.id), antesBruma = await grants(1206);
+    const a = await gerar(HELENA, lume.conta.id, {});
+    assert.deepStrictEqual([a.status, a.body.jornada.apps], [200, ["produto"]]);
+    const b = await gerar(HELENA, 1206, { apps: ["erp", "marketing"] });
+    assert.deepStrictEqual([b.status, b.body.jornada.apps], [200, ["erp", "marketing"]], "pedido aceito; a jornada só oferece ao seller o que falta");
+    assert.deepStrictEqual(await grants(lume.conta.id), antesLume);
+    assert.deepStrictEqual(await grants(1206), antesBruma);
+    assert.strictEqual((await local.sellerAutoriza(1206, null)).statusCode, 200);
+    const depois = await grants(1206);
+    assert.deepStrictEqual(depois.filter((g) => g.app !== "erp"), antesBruma.filter((g) => g.app !== "erp"), "Marketing e Product intactos");
+    assert.strictEqual(depois.find((g) => g.app === "erp").status, "active");
+  });
+  t("gestor, Mercado Livre: mesmo link fixo da conta, registrado", async () => {
+    const id = await novaConta(4802, "meli");
+    const r = await gerar(HELENA, id, {});
+    assert.deepStrictEqual([r.status, r.body.caminho, r.body.jornada], [200, `/ml/conectar-conta/${id}`, null]);
+    const l = await ultimoLog();
+    assert.deepStrictEqual([l.user_id, l.detalhes.marketplace, l.detalhes.perfil, l.status], [HELENA, "meli", "gestor", "sucesso"]);
+  });
+  t("perder a função ou a carteira tira a permissão na hora; a chave do servidor desliga só o gestor", async () => {
+    const id = MARISOL;
+    await pool.query("UPDATE cliente_responsaveis SET ativo=false WHERE user_id=$1", [HELENA]);
+    await pool.query("UPDATE squad_members SET funcao='membro' WHERE user_id=$1", [HELENA]);
+    try { assert.strictEqual((await gerar(HELENA, id, { confirmarSubstituicao: true })).body.code, "GERAR_LINK_NEGADO"); } finally { await pool.query("UPDATE squad_members SET funcao='gestor' WHERE user_id=$1", [HELENA]); }
+    await pool.query("UPDATE squad_members SET ativo=false WHERE user_id=$1", [HELENA]);
+    try { assert.strictEqual((await gerar(HELENA, id, { confirmarSubstituicao: true })).status, 404); } finally {
+      await pool.query("UPDATE squad_members SET ativo=true WHERE user_id=$1", [HELENA]); await pool.query("UPDATE cliente_responsaveis SET ativo=true WHERE user_id=$1", [HELENA]);
+    }
+    const original = local;
+    local = montarServicos(contador, { env: { ...ENV, CENTRAL_INTEGRACOES_GESTOR_LINKS: "false" } });
+    try {
+      assert.strictEqual((await gerar(HELENA, id, { confirmarSubstituicao: true })).body.code, "GERAR_LINK_NEGADO");
+      assert.strictEqual((await item(HELENA, id)).conta.permissoes.gerarLink, false);
+      assert.strictEqual((await gerar(1, id, { confirmarSubstituicao: true })).status, 200, "admin não muda");
+    } finally { local = original; }
+  });
   t("cliente desativado e conta desativada somem", async () => {
     await pool.query("UPDATE cliente_contas SET ativo=false WHERE id=$1", [MARISOL2]);
     assert.strictEqual((await get(1, `/contas/${MARISOL2}`)).status, 404);
+    assert.strictEqual((await post(HELENA, `/contas/${MARISOL2}/autorizacao`, {})).status, 404, "gestor não gera em conta desativada");
     await pool.query("UPDATE clientes SET ativo=false WHERE id=(SELECT cliente_id FROM cliente_contas WHERE id=$1)", [MARISOL]);
     assert.strictEqual((await get(1, `/contas/${MARISOL}`)).status, 404);
   });

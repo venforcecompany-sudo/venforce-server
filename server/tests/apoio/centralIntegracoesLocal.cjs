@@ -23,7 +23,7 @@ const ENV = {
 };
 ["MARKETING", "ERP", "PRODUTO"].forEach((a, i) => { ENV[`SHOPEE_LIVE_${a}_PARTNER_ID`] = String(2000001 + i); ENV[`SHOPEE_LIVE_${a}_PARTNER_KEY`] = `chave-falsa-${a}`; });
 
-const PESSOAS = { admin: 1, semCarteira: 30, seller: 31, inativo: 32, coordenador: 33 };
+const PESSOAS = { admin: 1, semCarteira: 30, seller: 31, inativo: 32, coordenador: 33, membro: 34 };
 
 // O pool do servidor (config/database) exige SSL. Aqui ele é trocado pelo pool
 // local ANTES de qualquer módulo o carregar: nenhum código testado alcança outro banco.
@@ -78,6 +78,9 @@ async function semear(pool, { agora = Date.now() } = {}) {
   for (const s of SQUADS) await q("INSERT INTO squads (id,nome,slug) VALUES ($1,$2,$3)", [s.id, s.nome, slug(s.nome)]);
   for (const g of GESTORES) { await usuario(10 + g.id, g.nome, "user"); await q("INSERT INTO squad_members (squad_id,user_id,funcao) VALUES ($1,$2,'gestor')", [g.squadId, 10 + g.id]); }
   await q("INSERT INTO squad_members (squad_id,user_id,funcao) VALUES (3,$1,'coordenador')", [PESSOAS.coordenador]);
+  // Membro comum do Squad Litoral: vê a carteira, mas não responde por ela.
+  await usuario(PESSOAS.membro, "Membro Litoral", "user");
+  await q("INSERT INTO squad_members (squad_id,user_id,funcao) VALUES (1,$1,'membro')", [PESSOAS.membro]);
 
   const { contas, clientes } = criarCenario(agora);
   for (const c of clientes) {
