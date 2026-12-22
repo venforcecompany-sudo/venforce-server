@@ -27,7 +27,6 @@ const WORKER = Object.freeze({
 
 // A Shopee responde isto quando o lojista (ou a própria Shopee) desfez a ligação
 // da loja com o aplicativo: insistir na renovação não resolve.
-const LOJA_DESVINCULADA = /:shop_no_linked\b/i;
 const ML_EXIGE_SELLER = new Set(["blocked", "invalid"]);
 
 const ms = (v) => (v ? new Date(v).getTime() || 0 : 0);
@@ -64,10 +63,8 @@ function classificarApp(conta, grant, { agora, cfg }) {
     if (base.estado === "reautorizar") {
       const estado = { GRANT_REVOGADO: "revogado", REFRESH_TOKEN_VENCIDO: "expirado" }[base.motivo] || "falha_renovacao";
       // Renovação recusada não derruba o acesso em curso: ele vale até vencer.
-      r = sem(estado, base.motivo, { utilizavel: base.motivo === "REFRESH_RECUSADO" && acessoValido });
-    } else if (LOJA_DESVINCULADA.test(String(grant.ultimoErroRefresh || ""))) {
-      // A jornada ainda conta este app como conectado e pularia a etapa dele.
-      r = sem("falha_renovacao", "LOJA_DESVINCULADA", { utilizavel: acessoValido, linkUnificado: false });
+      // Renovação recusada ou loja desvinculada não derruba na hora o acesso em curso.
+      r = sem(estado, base.motivo, { utilizavel: ["REFRESH_RECUSADO", "LOJA_DESVINCULADA"].includes(base.motivo) && acessoValido });
     }
   } else if (grant.status === "revoked") r = sem("revogado", "GRANT_REVOGADO");
   else if (ML_EXIGE_SELLER.has(grant.status)) r = sem("falha_renovacao", "ACESSO_BLOQUEADO");
