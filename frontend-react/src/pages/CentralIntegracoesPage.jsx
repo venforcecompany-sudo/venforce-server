@@ -9,7 +9,7 @@ import { nomeDoCliente, useVfContext } from "../hooks/useVfContext.js";
 import { FILTROS_VAZIOS, contarSituacoes, filtrar, ordenar, precisaDeAcao } from "../utils/integracoes/filtros.js";
 import { hora } from "../utils/integracoes/formato.js";
 import { cx } from "../utils/cx.js";
-import { linkResolve, perguntaAoSeller } from "../components/centralIntegracoes/acoes.js";
+import { geraLink, linkResolve, pedeSuporte, perguntaAoSeller, rotuloAutorizacao } from "../components/centralIntegracoes/acoes.js";
 import { Autorizacao } from "../components/centralIntegracoes/Autorizacao.jsx";
 import { Confirmacao } from "../components/centralIntegracoes/Confirmacao.jsx";
 import { DrawerConta } from "../components/centralIntegracoes/DrawerConta.jsx";
@@ -130,7 +130,8 @@ export default function CentralIntegracoesPage() {
   function agir(p, item) {
     const { conta } = item;
     if (p.acao === "gerar_link" || p.acao === "acompanhar_link") {
-      if (perfil === "gestor" && (conta.solicitacao || p.acao === "acompanhar_link")) abrir(conta.id);
+      // Quem não gera link acompanha pelo painel da conta; quem gera, pelo assistente.
+      if (!geraLink(conta, perfil) && (conta.solicitacao || p.acao === "acompanhar_link")) abrir(conta.id);
       else novoLink(conta);
     } else if (p.acao === "confirmar_identidade") confirmarIdentidade(conta);
     else abrir(conta.id, p.acao === "revisar_vinculo" ? "geral" : "apps");
@@ -140,7 +141,7 @@ export default function CentralIntegracoesPage() {
     const completa = analise.eixos.cobertura.estado === "completa";
     const ativo = analise.jornadaSituacao === "ativa";
     const divergente = analise.eixos.identidade.estado === "divergente";
-    const motivo = completa ? "Todos os acessos já estão conectados" : divergente ? "Revise o vínculo antes de gerar um link" : !linkResolve(analise) ? "O acesso que falta precisa do link individual" : undefined;
+    const motivo = completa ? "Todos os acessos já estão conectados" : divergente && !pedeSuporte(conta) ? "Revise o vínculo antes de gerar um link" : !linkResolve(analise) ? "O acesso que falta precisa do link individual" : undefined;
     // Forçar renovação só existe para a Shopee no servidor.
     const renovavel = conta.marketplace === "shopee" ? analise.apps.filter((a) => a.grant && !a.exigeSeller && !a.lojaDivergente) : [];
     return [
@@ -148,7 +149,7 @@ export default function CentralIntegracoesPage() {
       { rotulo: "Ver capacidades", acao: () => abrir(conta.id, "capacidades") },
       { rotulo: "Ver histórico", acao: () => abrir(conta.id, "historico") },
       { separador: true },
-      { rotulo: perfil === "admin" ? (ativo ? "Acompanhar autorização" : "Gerar link de autorização") : "Solicitar autorização", acao: () => novoLink(conta), desabilitado: Boolean(motivo), motivo },
+      { rotulo: rotuloAutorizacao(conta, analise, perfil), acao: () => novoLink(conta), desabilitado: Boolean(motivo), motivo },
       analise.eixos.identidade.estado === "nao_verificada" && { rotulo: "Confirmar identidade", acao: () => confirmarIdentidade(conta) },
       perfil === "admin" && (renovavel.length || ativo) && { separador: true, titulo: "Administração" },
       perfil === "admin" && renovavel.length && { rotulo: "Forçar renovação…", acao: () => (renovavel.length === 1 ? renovar(conta, renovavel[0].app) : abrir(conta.id, "apps")) },
@@ -190,7 +191,7 @@ export default function CentralIntegracoesPage() {
         <div className="ci-cabecalho__acoes">
           <VFButton variant="ghost" onClick={() => setHistorico(true)} disabled={!itens.length}><Icone nome="historico" /><span>Histórico</span></VFButton>
           <VFButton onClick={() => recarregar()} disabled={estado === "atualizando" || semDados}><Icone nome="atualizar" className={cx(estado === "atualizando" && "ci-girando")} /><span>Atualizar</span></VFButton>
-          <VFButton variant="primary" onClick={() => setAutorizacao({})} disabled={semDados || estado === "erro"}><Icone nome="mais" /><span>{perfil === "gestor" ? "Solicitar integração" : "Nova integração"}</span></VFButton>
+          <VFButton variant="primary" onClick={() => setAutorizacao({})} disabled={semDados || estado === "erro"}><Icone nome="mais" /><span>{perfil === "gestor" && !(dados?.itens || []).some((i) => geraLink(i.conta, perfil)) ? "Solicitar integração" : "Nova integração"}</span></VFButton>
         </div>
       </header>
 

@@ -10,6 +10,7 @@ import { dataHora, relativo } from "../../utils/integracoes/formato.js";
 import { Icone } from "./icones.jsx";
 import { Modal } from "./Modal.jsx";
 import { BotaoCopiar, EstadoApp, LogoMarketplace } from "./partes.jsx";
+import { geraLink, pedeSuporte } from "./acoes.js";
 
 const PASSOS = [["conta", "Conta"], ["loja", "Loja"], ["apps", "Aplicativos"], ["revisao", "Revisão"], ["envio", "Envio"]];
 const PASSO_PROGRESSO = 20_000;
@@ -62,7 +63,7 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
   const [clienteId, setClienteId] = useState(itemInicial ? String(itemInicial.conta.cliente.id) : "");
   const [marketplace, setMarketplace] = useState(itemInicial?.conta.marketplace || "");
   const [contaId, setContaId] = useState(itemInicial?.conta.id || null);
-  const linkEmAndamento = itemInicial?.analise.jornadaSituacao === "ativa" && perfil === "admin";
+  const linkEmAndamento = itemInicial?.analise.jornadaSituacao === "ativa" && geraLink(itemInicial.conta, perfil);
   const [passo, setPasso] = useState(linkEmAndamento ? "envio" : itemInicial ? "loja" : "conta");
   const [shopId, setShopId] = useState("");
   const [erroLoja, setErroLoja] = useState(null);
@@ -79,6 +80,10 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
   const conta = item?.conta;
   const analise = item?.analise;
   const meli = marketplace === "meli";
+  const admin = perfil === "admin";
+  // Quem gera nesta conta vem do servidor; o resto só pede (ou pede suporte, no conflito).
+  const gera = conta ? geraLink(conta, perfil) : admin || itens.some((i) => geraLink(i.conta, perfil));
+  const suporte = pedeSuporte(conta);
   const loja = conta?.lojaVinculada || shopId.trim() || null;
   // O link unificado não pede de novo um app desligado da loja na própria Shopee.
   const pedivel = (a) => a.exigeSeller && a.linkUnificado;
@@ -87,9 +92,9 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
   const completa = analise?.eixos.cobertura.estado === "completa";
   const ativo = analise?.jornadaSituacao === "ativa";
   const bloqueio = !analise || completa || passo === "envio" ? null
-    : analise.eixos.identidade.estado === "divergente" ? ["Loja divergente nesta conta", "Antes de um link novo, revise o vínculo: há um acesso concedido por outra loja."]
+    : analise.eixos.identidade.estado === "divergente" && !suporte ? ["Loja divergente nesta conta", "Antes de um link novo, revise o vínculo: há um acesso concedido por outra loja."]
     : !faltando.length ? ["O link unificado não resolve esta conta", "O acesso que falta foi desligado na Shopee e precisa do link individual, em Shopee, na Administração."]
-    : !meli && !jornadaHabilitada && perfil === "admin" ? ["Links unificados desligados no servidor", "Peça à equipe técnica para ligar a autorização unificada da Shopee."] : null;
+    : !meli && !jornadaHabilitada && gera ? ["Links unificados desligados no servidor", "Peça à equipe técnica para ligar a autorização unificada da Shopee."] : null;
   const contasDoCliente = useMemo(() => itens.filter((i) => String(i.conta.cliente.id) === clienteId && i.conta.marketplace === marketplace), [itens, clienteId, marketplace]);
 
   useEffect(() => { corpo.current?.closest(".vf-modal__body")?.scrollTo?.({ top: 0 }); }, [passo]);
@@ -128,12 +133,12 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
   }
 
   async function concluir() {
-    if (perfil === "gestor") {
+    if (!gera) {
       const r = await tentar(() => api.solicitarAutorizacao(contaId, conta.lojaVinculada || shopId.trim() || null));
       if (r) { setSolicitado(true); setPasso("envio"); onMudou(); }
       return;
     }
-    const r = await tentar(() => api.gerarAutorizacao(contaId, meli ? {} : { apps: pedidos, shopIdEsperado: loja, validadeHoras: validade, confirmarSubstituicao: ativo && ciente }));
+    const r = await tentar(() => api.gerarAutorizacao(contaId, meli ? {} : { apps: pedidos, shopIdEsperado: loja, validadeHoras: admin ? validade : undefined, confirmarSubstituicao: ativo && ciente }));
     if (r) { setGerado({ ...r, apps: pedidos }); setPasso("envio"); setCiente(false); await onMudou(); }
   }
 
@@ -146,15 +151,15 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
     conta: { rotulo: "Continuar", pode: Boolean(conta), fazer: () => setPasso("loja") },
     loja: { rotulo: "Continuar", pode: true, fazer: sairDaLoja },
     apps: { rotulo: "Revisar", pode: pedidos.length > 0, fazer: () => setPasso("revisao") },
-    revisao: { rotulo: perfil === "gestor" ? "Enviar solicitação" : meli ? "Mostrar link" : ativo ? "Cancelar o atual e gerar novo" : "Gerar link", pode: !(ativo && perfil === "admin") || ciente, fazer: concluir },
+    revisao: { rotulo: !gera ? (suporte ? "Enviar pedido de suporte" : "Enviar solicitação") : meli ? "Mostrar link" : ativo ? "Cancelar o atual e gerar novo" : "Gerar link", pode: !(ativo && gera) || ciente, fazer: concluir },
   }[passo];
   const voltar = { loja: "conta", apps: "loja", revisao: "apps" }[passo];
 
   const rodape = passo === "envio" ? (
     <>
       {analise && !completa && !meli && !ativo && !solicitado && <VFButton variant="primary" onClick={() => { setGerado(null); setErro(null); setPasso("loja"); }}>Gerar novo link</VFButton>}
-      {ativo && !solicitado && perfil === "admin" && <VFButton variant="ghost" onClick={revogar} disabled={ocupado}>Cancelar link</VFButton>}
-      {ativo && !gerado && !solicitado && perfil === "admin" && <VFButton onClick={() => setPasso("revisao")}>Gerar outro link</VFButton>}
+      {ativo && !solicitado && admin && <VFButton variant="ghost" onClick={revogar} disabled={ocupado}>Cancelar link</VFButton>}
+      {ativo && !gerado && !solicitado && gera && <VFButton onClick={() => setPasso("revisao")}>Gerar outro link</VFButton>}
       {(completa || solicitado) && conta && <VFButton onClick={() => { onFechar(); onAbrirConta(conta.id); }}>Ver conta</VFButton>}
       <VFButton variant={ativo || completa || solicitado || meli ? "primary" : "secondary"} onClick={onFechar}>Concluir</VFButton>
     </>
@@ -170,7 +175,7 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
   const jaTemConta = conta ? `${conta.cliente.nome} · ${conta.nome}` : "Escolha a conta que vai receber a autorização";
 
   return (
-    <Modal largo titulo={passo === "envio" && linkEmAndamento && !gerado ? "Acompanhar autorização" : perfil === "gestor" ? "Solicitar autorização" : "Nova autorização"} descricao={jaTemConta} onFechar={onFechar} topo={<Passos atual={passo} />} rodape={rodape} className="ci-autorizacao">
+    <Modal largo titulo={passo === "envio" && linkEmAndamento && !gerado ? "Acompanhar autorização" : !gera ? (suporte ? "Solicitar suporte" : "Solicitar autorização") : "Nova autorização"} descricao={jaTemConta} onFechar={onFechar} topo={<Passos atual={passo} />} rodape={rodape} className="ci-autorizacao">
       <div ref={corpo} className="ci-passo">
         {erro && <VFBanner tone="danger" title={erro} />}
         {completa && passo !== "envio" && passo !== "conta" && <VFBanner tone="success" title="Integração completa">Todos os acessos desta conta já estão conectados. Não há o que autorizar.</VFBanner>}
@@ -257,14 +262,17 @@ export function Autorizacao({ inicial, itens, clientes, perfil, api, jornadaHabi
               <dt>{meli ? "Acesso" : "Aplicativos"}</dt><dd>{meli ? "Autorização única da conta" : pedidos.map((a) => APPS[a].rotulo).join(", ")}</dd>
               {meli && <><dt>Validade</dt><dd>O link é fixo desta conta e não expira</dd></>}
             </dl>
-            {!meli && perfil === "admin" && <VFField label="Validade do link" className="ci-validade"><VFSelect value={validade} onChange={(e) => setValidade(Number(e.target.value))} options={VALIDADES.map(([value, label]) => ({ value, label }))} /></VFField>}
-            {ativo && perfil === "admin" && (
+            {!meli && admin && <VFField label="Validade do link" className="ci-validade"><VFSelect value={validade} onChange={(e) => setValidade(Number(e.target.value))} options={VALIDADES.map(([value, label]) => ({ value, label }))} /></VFField>}
+            {ativo && gera && (
               <VFBanner tone="warning" title="Já existe um link ativo para esta conta">
                 Gerado em {dataHora(conta.jornada.criadoEm)}, expira {relativo(conta.jornada.expiraEm, agora)}. Ao gerar outro, o link que o seller já recebeu deixa de funcionar. Os aplicativos que ele já autorizou continuam conectados.
                 <label className="vf-check ci-ciente"><input type="checkbox" checked={ciente} onChange={(e) => setCiente(e.target.checked)} />Entendi, vou enviar o novo link ao seller</label>
               </VFBanner>
             )}
-            {perfil === "gestor" && <p className="ci-nota">Só a administração gera o link. O pedido fica registrado nesta conta com estes dados. Avise a administração, que gera o link para você repassar ao seller.</p>}
+            {!meli && gera && !admin && <p className="ci-nota">O link vale pelo prazo padrão da Central. A loja esperada fica a mesma de antes e não pode ser trocada por aqui.</p>}
+            {!gera && (suporte
+              ? <p className="ci-nota">Esta conta tem um conflito de identidade: só a administração confere os cadastros e gera o link. O pedido fica registrado nesta conta.</p>
+              : <p className="ci-nota">Só a administração e quem responde por esta carteira geram o link. O pedido fica registrado nesta conta com estes dados. Avise a administração, que gera o link para você repassar ao seller.</p>)}
           </>
         )}
 

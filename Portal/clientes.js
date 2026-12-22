@@ -1203,10 +1203,13 @@ function acoesIntegracao(slug, conta, diag) {
   if (conta.marketplace !== "shopee" || !i) return { contextual: null, gerenciar };
   const autorizar = (label) => ({ label, href: urlCentral(slug, conta, { autorizar: true }) });
   const pedir = i.pendencia?.precisaAcao && i.pendencia.acao === "gerar_link";
+  // Quem gera link nesta conta vem do servidor (/integracoes/estados).
+  const gera = IS_ADMIN || i.permissoes?.gerarLink === true;
   let contextual = null;
-  if (i.estado.code === "aguardando_autorizacao") contextual = { label: "Acompanhar autorização", href: urlCentral(slug, conta) };
-  else if (i.estado.code === "conflito_identidade") contextual = { label: "Revisar vínculo", href: urlCentral(slug, conta) };
-  else if (pedir && !IS_ADMIN) contextual = i.solicitada ? { label: "Ver solicitação", href: urlCentral(slug, conta) } : autorizar("Solicitar autorização");
+  if (i.estado.code === "aguardando_autorizacao") contextual = gera ? autorizar("Acompanhar autorização") : { label: "Acompanhar autorização", href: urlCentral(slug, conta) };
+  else if (i.estado.code === "conflito_identidade") contextual = !IS_ADMIN && i.permissoes?.suporte ? autorizar("Solicitar suporte") : { label: "Revisar vínculo", href: urlCentral(slug, conta) };
+  else if (pedir && !gera) contextual = i.solicitada ? { label: "Ver solicitação", href: urlCentral(slug, conta) } : autorizar("Solicitar autorização");
+  else if (pedir && !IS_ADMIN) contextual = autorizar("Gerar link");
   else if (pedir) contextual = autorizar(i.estado.code === "sem_conexao" ? "Conectar conta" : "Completar autorizações");
   else if (i.pendencia?.precisaAcao) contextual = { label: "Ver falha", href: urlCentral(slug, conta) };
   return { contextual, gerenciar };

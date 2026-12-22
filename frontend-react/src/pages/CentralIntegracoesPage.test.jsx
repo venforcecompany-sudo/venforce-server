@@ -67,6 +67,41 @@ describe("Central de Integrações", () => {
     localStorage.clear();
   });
 
+  it("gestor da carteira gera o link: mensagem com cliente, conta e loja; sem cancelar nem validade", async () => {
+    const pode = { permissoes: { gerarLink: true, suporte: false } };
+    const minha = { ...falta, conta: { ...falta.conta, ...pode } };
+    const ativa = { ...minha, conta: { ...minha.conta, jornada: { shopIdEsperado: "900200002", criadoEm: "2026-12-21T12:00:00Z", expiraEm: "2026-12-24T12:00:00Z" } }, analise: { ...minha.analise, jornadaSituacao: "ativa" } };
+    integracoesApi.carregar.mockResolvedValueOnce(dados({ perfil: "gestor", vinculo: "carteira", itens: [boa, minha] }));
+    vi.spyOn(integracoesApi, "validarLoja").mockResolvedValue({ shopId: "900200002" });
+    const gerar = vi.spyOn(integracoesApi, "gerarAutorizacao").mockResolvedValue({ link: "https://exemplo.invalid/c#t=abc", jornada: { shopIdEsperado: "900200002", apps: ["erp", "marketing", "produto"], expiraEm: "2026-12-24T12:00:00Z" }, substituiu: false });
+    await abrir();
+    expect(screen.getByRole("button", { name: "Nova integração" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Gerar link" }));
+    const d = await screen.findByRole("dialog", { name: /Nova autorização/ });
+    fireEvent.change(within(d).getByPlaceholderText("Só números"), { target: { value: "900200002" } });
+    fireEvent.click(within(d).getByRole("button", { name: "Continuar" }));
+    fireEvent.click(await within(d).findByRole("button", { name: "Revisar" }));
+    expect(within(d).queryByText("Validade do link")).toBeNull();
+    integracoesApi.carregar.mockResolvedValue(dados({ perfil: "gestor", vinculo: "carteira", itens: [boa, ativa] }));
+    fireEvent.click(within(d).getByRole("button", { name: "Gerar link" }));
+    await within(d).findByText("Mensagem para o seller");
+    const msg = d.querySelector("textarea.ci-mensagem");
+    expect(gerar).toHaveBeenCalledWith(2, expect.objectContaining({ shopIdEsperado: "900200002", validadeHoras: undefined }));
+    expect(msg.value).toMatch(/Loja principal, de Bazar Dois/);
+    expect(msg.value).toMatch(/Shop ID 900200002/);
+    expect(within(d).getByRole("button", { name: "Copiar mensagem" })).toBeInTheDocument();
+    expect(within(d).queryByRole("button", { name: "Cancelar link" })).toBeNull();
+  });
+
+  it("gestor diante de conflito pede suporte; membro sem permissão continua solicitando", async () => {
+    const conflito = { ...falta, conta: { ...falta.conta, permissoes: { gerarLink: false, suporte: true } }, analise: { ...falta.analise, situacao: "conflito" } };
+    integracoesApi.carregar.mockResolvedValueOnce(dados({ perfil: "gestor", vinculo: "carteira", itens: [boa, conflito] }));
+    await abrir();
+    fireEvent.click(screen.getByRole("button", { name: /Ações de Bazar Dois/ }));
+    expect(await screen.findByRole("menuitem", { name: "Solicitar suporte" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Solicitar integração" })).toBeInTheDocument();
+  });
+
   it("não lê nem apaga o cliente e a conta que o Shell guarda na URL", async () => {
     window.history.replaceState(null, "", "/central-integracoes.html?cliente=bazar&conta=2&marketplace=shopee");
     await abrir();

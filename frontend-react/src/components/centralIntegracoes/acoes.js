@@ -1,11 +1,21 @@
 import { RESPONSAVEIS } from "../../utils/integracoes/modelo.js";
 
-// Próxima ação de uma pendência, conforme o perfil. O gestor não gera link:
-// as rotas da jornada são requireAdmin no servidor.
+// Quem gera link nesta conta: o servidor decide (conta.permissoes). Sem a
+// informação, só a administração.
+export const geraLink = (conta, perfil) => (conta?.permissoes ? conta.permissoes.gerarLink === true : perfil === "admin");
+// Gestor da carteira diante de um conflito: o caso vai para a administração.
+export const pedeSuporte = (conta) => conta?.permissoes?.suporte === true;
+
+export function rotuloAutorizacao(conta, analise, perfil) {
+  if (geraLink(conta, perfil)) return analise.jornadaSituacao === "ativa" ? "Acompanhar autorização" : "Gerar link de autorização";
+  return pedeSuporte(conta) ? "Solicitar suporte" : "Solicitar autorização";
+}
+
+// Próxima ação de uma pendência, conforme quem olha.
 export function rotuloAcao(pendencia, conta, perfil) {
   switch (pendencia.acao) {
     case "gerar_link":
-      if (perfil === "gestor") return conta.solicitacao ? "Ver solicitação" : "Solicitar autorização";
+      if (!geraLink(conta, perfil)) return conta.solicitacao ? "Ver solicitação" : "Solicitar autorização";
       return conta.solicitacao ? "Atender solicitação" : conta.jornada ? "Gerar novo link" : "Gerar link";
     case "acompanhar_link": return "Acompanhar link";
     case "revisar_vinculo": return "Revisar vínculo";
@@ -25,6 +35,6 @@ export function perguntaAoSeller(conta) {
 // Quem age, visto por quem está olhando: para o gestor, pedir o link e confirmar
 // a loja são passos dele.
 export function rotuloResponsavel(pendencia, conta, perfil) {
-  const doGestor = pendencia.responsavel === "gestor" || (pendencia.acao === "gerar_link" && !conta.solicitacao);
+  const doGestor = pendencia.responsavel === "gestor" || (pendencia.acao === "gerar_link" && (!conta.solicitacao || geraLink(conta, perfil)));
   return perfil === "gestor" && doGestor ? "Você" : RESPONSAVEIS[pendencia.responsavel];
 }

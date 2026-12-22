@@ -6,7 +6,7 @@ import {
   APPS, EIXO_IDENTIDADE, EIXO_OPERACAO, EIXO_TECNICA, ESTADO_CAPACIDADE, MARKETPLACES, MOTIVO_APP, SEVERIDADES,
 } from "../../utils/integracoes/modelo.js";
 import { dataHora, janela, relativo } from "../../utils/integracoes/formato.js";
-import { linkResolve, perguntaAoSeller, rotuloAcao, rotuloResponsavel } from "./acoes.js";
+import { geraLink, linkResolve, pedeSuporte, perguntaAoSeller, rotuloAcao, rotuloAutorizacao, rotuloResponsavel } from "./acoes.js";
 import { Icone } from "./icones.jsx";
 import { BotaoCopiar, EstadoApp, LogoMarketplace, Situacao } from "./partes.jsx";
 import { HistoricoConta } from "./LinhaTempo.jsx";
@@ -208,13 +208,14 @@ export function DrawerConta({ item, aba, onAba, perfil, agora, onFechar, onAcao,
   const { cobertura, identidade } = analise.eixos;
   const ativo = analise.jornadaSituacao === "ativa";
   // Com conflito, gerar link deixa de ser o passo sugerido; divergência confirmada o bloqueia.
-  const podePedir = cobertura.estado !== "completa" && identidade.estado !== "divergente" && linkResolve(analise) && !(perfil === "gestor" && (conta.solicitacao || ativo));
+  const gera = geraLink(conta, perfil);
+  const podePedir = cobertura.estado !== "completa" && (identidade.estado !== "divergente" || pedeSuporte(conta)) && linkResolve(analise) && !(!gera && (conta.solicitacao || ativo));
   return (
     <VFDrawer
       size="lg" onClose={onFechar} className="ci-drawer" bodyClassName="ci-drawer__corpo"
       title={<span className="ci-drawer__titulo"><LogoMarketplace marketplace={conta.marketplace} />{conta.cliente.nome}</span>}
       subtitle={<span className="ci-drawer__sub">{conta.nome} · {MARKETPLACES[conta.marketplace].rotulo} <Situacao situacao={analise.situacao} /></span>}
-      footer={podePedir ? <VFButton variant={analise.situacao === "conflito" ? "secondary" : "primary"} onClick={() => onNovoLink(conta)}><Icone nome="link" tam={14} />{perfil === "admin" ? (ativo ? "Acompanhar autorização" : "Gerar link de autorização") : "Solicitar autorização"}</VFButton> : null}
+      footer={podePedir ? <VFButton variant={analise.situacao === "conflito" ? "secondary" : "primary"} onClick={() => onNovoLink(conta)}><Icone nome="link" tam={14} />{rotuloAutorizacao(conta, analise, perfil)}</VFButton> : null}
     >
       <Eixos analise={analise} marketplace={conta.marketplace} />
       <VFTabs tabs={ABAS.map((a) => ({ ...a, panelId: "ci-painel-aba" }))} value={aba} onValueChange={onAba} ariaLabel="Detalhes da conta" className="ci-drawer__abas" />
