@@ -479,6 +479,69 @@ code { padding: 1px 5px; color: var(--vp-dark); background: var(--vp-soft); bord
 .rp-method-status--warning { color: #7a4100; background: var(--warn-bg); border: 1px solid var(--warn-border); }
 .rp-method-status--success { color: #0a5638; background: var(--ok-bg); border: 1px solid var(--ok-border); }
 
+/* Comparativo de meses */
+.rp-cmp-block { margin-top: 12px; }
+.rp-cmp-resumo p { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; }
+.rp-cmp-periodo { margin: -8px 0 12px; color: var(--text-3); font-size: 11px; }
+
+.rp-cmp-table-card { overflow: hidden; margin-top: 12px; }
+.rp-cmp-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.rp-cmp-scroll-hint { display: none; margin: 0; padding: 8px 14px; color: var(--text-3); background: var(--card-soft); border-bottom: 1px solid var(--card-border); font-size: 10px; line-height: 1.4; }
+.rp-cmp-table { width: 100%; border-collapse: separate; border-spacing: 0; color: var(--text); font-size: 12px; }
+.rp-cmp-table th, .rp-cmp-table td { padding: 9px 12px; border-bottom: 1px solid var(--card-border); vertical-align: middle; }
+.rp-cmp-table thead th { color: var(--text-2); background: var(--card-soft); border-bottom: 1px solid var(--border-strong); font-size: 9px; font-weight: 750; letter-spacing: .06em; text-align: right; text-transform: uppercase; white-space: nowrap; }
+.rp-cmp-table thead th:first-child { text-align: left; }
+.rp-cmp-table tbody th, .rp-cmp-table tbody td { font-variant-numeric: tabular-nums; }
+.rp-cmp-table tbody th.rp-cmp-indicador { min-width: 170px; max-width: 220px; color: var(--text); font-size: 12px; font-weight: 650; line-height: 1.35; text-align: left; white-space: normal; }
+.rp-cmp-table td.rp-cmp-val { color: var(--text); text-align: right; white-space: nowrap; }
+.rp-cmp-table td.rp-cmp-vazio { color: var(--text-3); font-size: 11px; font-weight: 500; }
+.rp-cmp-table tbody tr:last-child th, .rp-cmp-table tbody tr:last-child td { border-bottom: 0; }
+.rp-cmp-table th:first-child, .rp-cmp-table td:first-child { position: sticky; left: 0; z-index: 1; background: var(--card); box-shadow: 1px 0 0 var(--card-border); }
+.rp-cmp-table thead th:first-child { z-index: 2; background: var(--card-soft); }
+
+.rp-cmp-listas { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px; margin-top: 12px; }
+.rp-cmp-lista-card { min-width: 0; }
+.rp-cmp-lista { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.rp-cmp-lista li { position: relative; padding-left: 15px; color: var(--text-2); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.rp-cmp-lista li::before { content: ""; position: absolute; left: 0; top: .55em; width: 6px; height: 6px; border-radius: 50%; background: var(--vp); }
+.rp-cmp-lista--ok li::before { background: var(--ok); }
+.rp-cmp-lista--warn li::before { background: var(--warn); }
+
+.rp-cmp-var-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 8px 12px; }
+.rp-cmp-var-item { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 9px 11px; background: var(--card-soft); border: 1px solid var(--card-border); border-radius: var(--r-sm); }
+.rp-cmp-var-nome { color: var(--text); font-size: 11px; font-weight: 680; line-height: 1.35; }
+.rp-cmp-var-valor { color: var(--text-2); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1.4; overflow-wrap: anywhere; }
+
+.rp-cmp-aviso { margin: 0 0 10px; padding: 9px 11px; color: #7a4100; background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--r-sm); font-size: 11px; line-height: 1.5; }
+.rp-cmp-acoes-bloco { min-width: 0; }
+.rp-cmp-acoes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 10px; }
+.rp-cmp-acao { min-width: 0; padding: 12px 13px; background: var(--card); border: 1px solid var(--card-border); border-left: 3px solid var(--border-strong); border-radius: var(--r-sm); overflow-wrap: anywhere; }
+.rp-cmp-acao--alta { border-left-color: var(--crit); }
+.rp-cmp-acao--media { border-left-color: var(--warn); }
+.rp-cmp-acao--baixa { border-left-color: var(--blue); }
+.rp-cmp-acao--outra { border-left-color: var(--border-strong); }
+.rp-cmp-acao-prio { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; color: var(--text-2); font-size: 10px; font-weight: 720; letter-spacing: .05em; line-height: 1.4; text-transform: uppercase; }
+.rp-cmp-acao-dot { width: 7px; height: 7px; flex: 0 0 7px; border-radius: 50%; background: var(--text-3); }
+.rp-cmp-acao--alta .rp-cmp-acao-dot { background: var(--crit); }
+.rp-cmp-acao--media .rp-cmp-acao-dot { background: var(--warn); }
+.rp-cmp-acao--baixa .rp-cmp-acao-dot { background: var(--blue); }
+.rp-cmp-acao-title { color: var(--text); font-size: 13px; font-weight: 690; line-height: 1.4; }
+.rp-cmp-acao-desc { margin-top: 4px; color: var(--text-2); font-size: 12px; line-height: 1.5; white-space: pre-line; }
+
+.rp-cmp-prod-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.rp-cmp-prod-col { min-width: 0; padding: 14px 15px; background: var(--card-soft); border: 1px solid var(--card-border); border-radius: var(--r-sm); }
+.rp-cmp-prod-col-title { margin-bottom: 6px; color: var(--text-2); font-size: 10px; font-weight: 720; letter-spacing: .06em; text-transform: uppercase; }
+.rp-cmp-prod-item { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--card-border); }
+.rp-cmp-prod-item:last-child { border-bottom: 0; padding-bottom: 0; }
+.rp-cmp-prod-nome { min-width: 0; color: var(--text); font-size: 12px; font-weight: 620; line-height: 1.4; overflow-wrap: anywhere; }
+.rp-cmp-prod-tag { display: block; margin-top: 2px; color: var(--text-3); font-size: 10px; font-weight: 500; }
+.rp-cmp-prod-delta { flex: 0 0 auto; color: var(--text); font-size: 12px; font-weight: 680; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+
+.rp-cmp-notas { margin-top: 14px; padding: 14px 16px; background: var(--card-soft); border: 1px solid var(--card-border); border-radius: var(--r-sm); }
+.rp-cmp-notas-title { margin: 0 0 8px; color: var(--text-2); font-size: 10px; font-weight: 720; letter-spacing: .08em; text-transform: uppercase; }
+.rp-cmp-notas ul { margin: 0; padding-left: 18px; color: var(--text-2); font-size: 11px; line-height: 1.6; }
+.rp-cmp-notas li { overflow-wrap: anywhere; }
+
 /* Responsividade */
 @media (max-width: 1024px) {
   .rp-report-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 0; }
@@ -494,6 +557,11 @@ code { padding: 1px 5px; color: var(--vp-dark); background: var(--vp-soft); bord
   .rp-result-grid, .rp-insights-grid, .rp-charts-row { grid-template-columns: 1fr; }
   .rp-prio-grid { grid-template-columns: 1fr; }
   .rp-chart-wrap { height: 280px; }
+  .rp-cmp-scroll-hint { display: block; }
+  .rp-cmp-table { font-size: 11px; }
+  .rp-cmp-table th, .rp-cmp-table td { padding: 8px 9px; }
+  .rp-cmp-table thead th { font-size: 8px; }
+  .rp-cmp-table tbody th.rp-cmp-indicador { min-width: 124px; max-width: 148px; font-size: 11px; }
 }
 
 @media (max-width: 480px) {
@@ -565,4 +633,21 @@ code { padding: 1px 5px; color: var(--vp-dark); background: var(--vp-soft); bord
   .rp-metod .rp-metod-body { display: block; padding: 0; }
   .rp-metod-step { break-inside: avoid; page-break-inside: avoid; }
   .rp-formula { background: #f6f2fb; }
+  .rp-cmp-scroll-hint { display: none !important; }
+  .rp-cmp-scroll { overflow: visible; }
+  .rp-cmp-table-card { border: 0; overflow: visible; }
+  .rp-cmp-table { width: 100%; min-width: 0; table-layout: fixed; font-size: 5.4pt; }
+  .rp-cmp-table thead { display: table-header-group; }
+  .rp-cmp-table th, .rp-cmp-table td { padding: .9mm .35mm; white-space: normal; overflow-wrap: normal; word-break: normal; font-size: 5.4pt; line-height: 1.25; }
+  .rp-cmp-table thead th, .rp-cmp-table td.rp-cmp-val, .rp-cmp-table tbody th.rp-cmp-indicador { white-space: normal; overflow-wrap: normal; word-break: normal; }
+  .rp-cmp-table thead th { font-size: 4.8pt; letter-spacing: 0; }
+  .rp-cmp-table tbody th.rp-cmp-indicador { min-width: 0; max-width: none; font-size: 5.4pt; }
+  .rp-cmp-table td.rp-cmp-val.rp-cmp-vazio { font-size: 5.4pt; font-weight: 500; white-space: normal; overflow-wrap: normal; word-break: normal; }
+  .rp-cmp-table th:first-child, .rp-cmp-table td:first-child { position: static; width: 22%; box-shadow: none; }
+  .rp-cmp-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .rp-cmp-block, .rp-cmp-var-item, .rp-cmp-acao, .rp-cmp-prod-item, .rp-cmp-notas, .rp-cmp-lista li { break-inside: avoid; page-break-inside: avoid; }
+  .rp-cmp-listas, .rp-cmp-prod-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 3mm; }
+  .rp-cmp-acoes { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3mm; }
+  .rp-cmp-var-list { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2mm; }
+  .rp-cmp-resumo p, .rp-cmp-lista li, .rp-cmp-acao-desc, .rp-cmp-prod-nome, .rp-cmp-prod-delta, .rp-cmp-var-nome, .rp-cmp-var-valor { font-size: 8pt; }
 }

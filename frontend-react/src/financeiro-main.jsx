@@ -12,6 +12,7 @@ import "./styles/financeiro-shopee-v3.css";
 import "./styles/financeiro-composicao.css";
 import "./styles/financeiro-biblioteca.css";
 import "./styles/financeiro-refino.css";
+import "./styles/financeiro-comparativo.css";
 
 createRoot(document.getElementById("root")).render(
   <StrictMode>

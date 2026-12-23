@@ -22,6 +22,7 @@ const AI_TASKS = Object.freeze({
   SEO_TITLE: "seo_title",
   SEO_DESCRIPTION: "seo_description",
   LEGACY_OPTIMIZER: "legacy_optimizer",
+  FINANCEIRO_COMPARATIVO: "financeiro_comparativo",
 });
 
 // Só tasks com modelo próprio configurável. O otimizador legado fica de fora
@@ -29,12 +30,14 @@ const AI_TASKS = Object.freeze({
 const ENV_MODELO_POR_TASK = Object.freeze({
   [AI_TASKS.SEO_TITLE]: "AI_SEO_TITLE_MODEL",
   [AI_TASKS.SEO_DESCRIPTION]: "AI_SEO_DESCRIPTION_MODEL",
+  [AI_TASKS.FINANCEIRO_COMPARATIVO]: "AI_FINANCEIRO_COMPARATIVO_MODEL",
 });
 
 // Só tasks com provedor próprio configurável.
 const ENV_PROVIDER_POR_TASK = Object.freeze({
   [AI_TASKS.SEO_TITLE]: "AI_SEO_TITLE_PROVIDER",
   [AI_TASKS.SEO_DESCRIPTION]: "AI_SEO_DESCRIPTION_PROVIDER",
+  [AI_TASKS.FINANCEIRO_COMPARATIVO]: "AI_FINANCEIRO_COMPARATIVO_PROVIDER",
 });
 
 // Tasks presas a um provedor, independentemente de AI_PROVIDER.

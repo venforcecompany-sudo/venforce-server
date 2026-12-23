@@ -130,6 +130,8 @@ export function MesaFechamento({
   onTrabalho,
   onAbrirBiblioteca = null,
   pedidoInicial = null,
+  rascunhoEntrega = null,
+  onRascunhoAplicado = null,
 }) {
   const f = useFechamentoNativo({ clienteSlug, clienteNome, clienteId, clienteContaId, marketplace, periodo, onSalvo, contextoValidado });
   const [drawer, setDrawer] = useState(null); // preparar | pendencias | detalhes | entrega
@@ -156,6 +158,17 @@ export function MesaFechamento({
     setDrawer(null);
     setPedidoProdutos(null);
   }, [clienteSlug, clienteContaId, periodo]);
+
+  // Rascunho vindo do "Comparar meses" (FinanceiroPage): abre a entrega já
+  // na competência certa; a aplicação acontece uma única vez no painel.
+  const rascunhoAbertoRef = useRef(null);
+  useEffect(() => {
+    if (!rascunhoEntrega || !entrega) return;
+    if (Number(rascunhoEntrega.entregaId) !== Number(entrega.id)) return;
+    if (rascunhoAbertoRef.current === rascunhoEntrega.id) return;
+    rascunhoAbertoRef.current = rascunhoEntrega.id;
+    setDrawer("entrega");
+  }, [rascunhoEntrega, entrega]);
 
   // Salvar a planilha de custos como base falhou (ex.: 409 nome já usado,
   // 403): o erro mora no card Custos, então o drawer de preparo volta a abrir
@@ -445,6 +458,12 @@ export function MesaFechamento({
             periodo={periodo}
             periodoLabel={periodoLabel}
             onAlterado={setApresentacaoAlterada}
+            rascunho={
+              rascunhoEntrega && entrega && Number(rascunhoEntrega.entregaId) === Number(entrega.id)
+                ? rascunhoEntrega
+                : null
+            }
+            onRascunhoAplicado={onRascunhoAplicado}
           />
         )}
       </div>
@@ -1761,6 +1780,12 @@ export function MesaFechamento({
             periodo={periodo}
             periodoLabel={periodoLabel}
             onAlterado={setApresentacaoAlterada}
+            rascunho={
+              rascunhoEntrega && entrega && Number(rascunhoEntrega.entregaId) === Number(entrega.id)
+                ? rascunhoEntrega
+                : null
+            }
+            onRascunhoAplicado={onRascunhoAplicado}
           />
         </VFDrawer>
       )}

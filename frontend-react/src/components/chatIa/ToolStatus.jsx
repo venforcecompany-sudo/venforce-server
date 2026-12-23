@@ -12,6 +12,7 @@ export const ROTULOS_TOOLS = {
   margem_prejuizo: "margem",
   ads_resumo: "Ads",
   reputacao_conta: "reputação",
+  comparar_meses: "comparativo de meses",
 };
 
 export function rotuloTool(nome) {

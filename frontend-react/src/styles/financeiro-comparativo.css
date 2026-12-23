@@ -1,0 +1,103 @@
+/* Financeiro V3 — comparativo de meses (drawer e seção da entrega).
+   Só classes vf-fin-comp-meses__* e tokens --vf-*; sem cor fixa. */
+
+.vf-fin-comp-meses { min-width: 0; }
+.vf-fin-comp-meses__painel { max-width: min(1180px, 96vw); }
+
+.vf-fin-comp-meses__controles { display: grid; grid-template-columns: auto minmax(220px, 1fr); gap: 12px 16px; align-items: start; }
+.vf-fin-comp-meses__controles > * { min-width: 0; }
+.vf-fin-comp-meses__periodo { display: grid; gap: 4px; }
+.vf-fin-comp-meses__rotulo { font-size: var(--vf-fs-xs); color: var(--vf-text-secondary); font-weight: 600; }
+.vf-fin-comp-meses .vf-segmented__item { min-height: 32px; }
+
+.vf-fin-comp-meses__rolagem { max-width: 100%; overflow-x: auto; border: 1px solid var(--vf-border); border-radius: var(--vf-radius); background: var(--vf-surface); }
+.vf-fin-comp-meses__rolagem:focus-visible { outline: 2px solid var(--vf-focus-color); outline-offset: 2px; }
+.vf-fin-comp-meses__dica-rolagem { margin: 0; font-size: var(--vf-fs-xs); color: var(--vf-text-muted); }
+.vf-fin-comp-meses__tabela { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--vf-fs-sm); }
+.vf-fin-comp-meses__tabela th,
+.vf-fin-comp-meses__tabela td { padding: 8px 10px; border-bottom: 1px solid var(--vf-border); vertical-align: top; }
+.vf-fin-comp-meses__tabela tbody tr:last-child th,
+.vf-fin-comp-meses__tabela tbody tr:last-child td { border-bottom: 0; }
+.vf-fin-comp-meses__tabela thead th { background: var(--vf-surface-2); color: var(--vf-text-secondary); font-size: var(--vf-fs-2xs); font-weight: 600; letter-spacing: .03em; text-transform: uppercase; text-align: left; white-space: nowrap; }
+.vf-fin-comp-meses__tabela th.vf-fin-comp-meses__num,
+.vf-fin-comp-meses__tabela td.vf-fin-comp-meses__num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vf-fin-comp-meses__tabela th.vf-fin-comp-meses__mes { position: sticky; left: 0; z-index: 2; min-width: 112px; background: var(--vf-surface); text-align: left; font-weight: 600; white-space: nowrap; border-right: 1px solid var(--vf-border); }
+.vf-fin-comp-meses__tabela thead th.vf-fin-comp-meses__mes { z-index: 3; background: var(--vf-surface-2); }
+.vf-fin-comp-meses__tabela tfoot th,
+.vf-fin-comp-meses__tabela tfoot td { background: var(--vf-surface-2); font-weight: 600; border-top: 1px solid var(--vf-border); border-bottom: 0; }
+.vf-fin-comp-meses__valor { font-variant-numeric: tabular-nums; }
+.vf-fin-comp-meses__valor.is-ausente { color: var(--vf-text-muted); cursor: help; }
+.vf-fin-comp-meses__variacao { display: block; margin-top: 2px; font-size: var(--vf-fs-2xs); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vf-fin-comp-meses__variacao.is-bom { color: var(--vf-success-strong); }
+.vf-fin-comp-meses__variacao.is-ruim { color: var(--vf-danger-strong); }
+.vf-fin-comp-meses__variacao.is-neutro { color: var(--vf-text-muted); }
+.vf-fin-comp-meses__sem-fechamento { color: var(--vf-text-secondary); font-style: italic; text-align: left; }
+
+.vf-fin-comp-meses__bloco { min-width: 0; padding: 12px; border: 1px solid var(--vf-border); border-radius: var(--vf-radius); background: var(--vf-surface); display: grid; gap: 10px; }
+.vf-fin-comp-meses__titulo { margin: 0; font-size: var(--vf-fs-sm); font-weight: 700; color: var(--vf-text); }
+.vf-fin-comp-meses__subtitulo { margin: 0; font-size: var(--vf-fs-xs); font-weight: 600; color: var(--vf-text-secondary); }
+.vf-fin-comp-meses__avisos-lista { margin: 0; padding-left: 18px; display: grid; gap: 2px; }
+
+.vf-fin-comp-meses__produtos-grade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.vf-fin-comp-meses__produtos-grupo { min-width: 0; display: grid; gap: 6px; align-content: start; }
+.vf-fin-comp-meses__produtos-lista { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.vf-fin-comp-meses__produto { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid var(--vf-border); border-radius: var(--vf-radius-sm); background: var(--vf-surface-2); }
+.vf-fin-comp-meses__produto-nome { flex: 1 1 140px; min-width: 0; font-size: var(--vf-fs-sm); overflow-wrap: anywhere; }
+.vf-fin-comp-meses__produto-delta { font-size: var(--vf-fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.vf-fin-comp-meses__acoes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.vf-fin-comp-meses__erro { margin: 0; font-size: var(--vf-fs-sm); color: var(--vf-danger-strong); overflow-wrap: anywhere; }
+.vf-fin-comp-meses__aviso-trechos,
+.vf-fin-comp-meses__aviso-desatualizada { margin: 0; font-size: var(--vf-fs-sm); color: var(--vf-warning-strong); overflow-wrap: anywhere; }
+.vf-fin-comp-meses__falha-copia { display: grid; gap: 4px; }
+.vf-fin-comp-meses__copia-manual { width: 100%; font-family: var(--vf-font-mono); font-size: var(--vf-fs-xs); }
+.vf-fin-comp-meses__confirmacao { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--vf-warning-border); border-radius: var(--vf-radius); background: var(--vf-warning-bg); }
+.vf-fin-comp-meses__confirmacao p { margin: 0; font-size: var(--vf-fs-sm); }
+
+.vf-fin-comp-meses__analise-editor { min-width: 0; }
+.vf-fin-comp-meses__campo { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 6px; }
+.vf-fin-comp-meses__linha { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.vf-fin-comp-meses__linha .vf-input,
+.vf-fin-comp-meses__linha .vf-textarea { flex: 1 1 auto; min-width: 0; }
+.vf-fin-comp-meses__linha .vf-btn { flex: none; }
+.vf-fin-comp-meses__acao { display: grid; gap: 6px; min-width: 0; }
+.vf-fin-comp-meses__acao-topo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(104px, auto) auto; gap: 6px; align-items: start; min-width: 0; }
+.vf-fin-comp-meses__acao-topo > * { min-width: 0; }
+.vf-fin-comp-meses__acao .vf-textarea { width: 100%; min-width: 0; }
+.vf-fin-comp-meses__nota { margin: 0; font-size: var(--vf-fs-xs); color: var(--vf-text-muted); }
+.vf-fin-comp-meses__leitura { margin: 0; font-size: var(--vf-fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.vf-fin-comp-meses__leitura-lista { margin: 0; padding-left: 18px; font-size: var(--vf-fs-sm); overflow-wrap: anywhere; }
+
+.vf-fin-comp-meses__motivos { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.vf-fin-comp-meses__usar { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--vf-border); border-radius: var(--vf-radius); background: var(--vf-surface-2); }
+.vf-fin-comp-meses__opcao { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: var(--vf-fs-sm); cursor: pointer; }
+.vf-fin-comp-meses__opcao input { width: 16px; height: 16px; accent-color: var(--vf-primary); flex: none; }
+.vf-fin-comp-meses__opcao span { min-width: 0; overflow-wrap: anywhere; }
+.vf-fin-comp-meses__opcao:has(input:disabled) { cursor: not-allowed; color: var(--vf-text-muted); }
+
+.vf-fin-comp-meses .vf-btn { min-height: 32px; }
+.vf-fin-comp-meses .vf-input,
+.vf-fin-comp-meses .vf-select,
+.vf-fin-comp-meses .vf-textarea { min-height: 32px; }
+.vf-fin-comp-meses button:focus-visible,
+.vf-fin-comp-meses input:focus-visible,
+.vf-fin-comp-meses textarea:focus-visible,
+.vf-fin-comp-meses select:focus-visible { outline: 2px solid var(--vf-focus-color); outline-offset: 2px; }
+
+.vf-fin-comp-meses__conflito { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--vf-warning-border); border-radius: var(--vf-radius); background: var(--vf-warning-bg); }
+.vf-fin-comp-meses__conflito p { margin: 0; font-size: var(--vf-fs-sm); }
+.vf-fin-comp-meses__na-entrega .vf-fin-comp-meses__tabela { font-size: var(--vf-fs-xs); }
+
+@media (max-width: 720px) {
+  .vf-fin-comp-meses__controles { grid-template-columns: 1fr; }
+  .vf-fin-comp-meses__produtos-grade { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 480px) {
+  .vf-fin-comp-meses__bloco,
+  .vf-fin-comp-meses__usar,
+  .vf-fin-comp-meses__confirmacao { padding: 8px; }
+  .vf-fin-comp-meses__linha { flex-wrap: wrap; }
+  .vf-fin-comp-meses__acao-topo { grid-template-columns: minmax(0, 1fr) minmax(88px, auto) auto; gap: 4px; }
+  .vf-fin-comp-meses__tabela th.vf-fin-comp-meses__mes { min-width: 96px; }
+}

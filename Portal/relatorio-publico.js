@@ -79,6 +79,308 @@ function pickVal(obj, candidates) {
   }
 }
 
+// ── COMPARATIVO DE MESES (payload.entrega.comparativo) ───────────────────────
+
+const CMP_INDICADORES = [
+  { id: "receitaBruta", rotulo: "Receita bruta", tipo: "moeda" },
+  { id: "receitaLiquida", rotulo: "Receita líquida", tipo: "moeda" },
+  { id: "lc", rotulo: "Lucro de contribuição", tipo: "moeda" },
+  { id: "mc", rotulo: "Margem de contribuição", tipo: "percentual" },
+  { id: "ads", rotulo: "Investimento em anúncios", tipo: "moeda" },
+  { id: "tacos", rotulo: "Anúncios sobre a receita (TACoS)", tipo: "percentual" },
+  { id: "tacox", rotulo: "Custos de venda e mídia sobre a receita (TACoX)", tipo: "percentual" },
+  { id: "resultadoFinal", rotulo: "Resultado final", tipo: "moeda" },
+];
+
+const CMP_PRIORIDADES = {
+  alta: { rotulo: "Alta prioridade", classe: "rp-cmp-acao--alta" },
+  media: { rotulo: "Média prioridade", classe: "rp-cmp-acao--media" },
+  baixa: { rotulo: "Baixa prioridade", classe: "rp-cmp-acao--baixa" },
+};
+
+const CMP_SITUACAO_PRODUTO = {
+  novo: "Novo no período",
+  saiu: "Saiu do período",
+  ambos: "Presente nos dois meses",
+};
+
+function cmpNumero(v) {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+function cmpMoeda(v) {
+  const n = cmpNumero(v);
+  if (n === null) return "—";
+  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(n);
+}
+
+function cmpNumeroFmt(v, casas = 2) {
+  const n = cmpNumero(v);
+  if (n === null) return "—";
+  return n.toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
+}
+
+function cmpPct(v) {
+  const n = cmpNumero(v);
+  if (n === null) return "—";
+  return cmpNumeroFmt(n) + "%";
+}
+
+function cmpDeltaMoeda(v) {
+  const n = cmpNumero(v);
+  if (n === null) return "—";
+  if (n > 0) return "+" + cmpMoeda(n);
+  if (n < 0) return "-" + cmpMoeda(Math.abs(n));
+  return cmpMoeda(0);
+}
+
+function cmpTexto(v) {
+  return typeof v === "string" ? v.trim() : "";
+}
+
+function cmpListaTexto(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  for (const item of v) {
+    const t = cmpTexto(item);
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+function lerComparativo(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const entrega = payload.entrega;
+  if (!entrega || typeof entrega !== "object" || Array.isArray(entrega)) return null;
+  const bruto = entrega.comparativo;
+  if (!bruto || typeof bruto !== "object" || Array.isArray(bruto)) return null;
+  if (!Array.isArray(bruto.meses) || !bruto.meses.length) return null;
+
+  const meses = [];
+  for (const m of bruto.meses) {
+    if (!m || typeof m !== "object" || Array.isArray(m)) continue;
+    const periodo = cmpTexto(m.periodo);
+    if (!periodo) continue;
+    const fechado = m.fechado === true;
+    const rotulo = cmpTexto(m.rotulo) || periodo;
+    const fonte = m.valores && typeof m.valores === "object" && !Array.isArray(m.valores) ? m.valores : {};
+    const valores = {};
+    for (const ind of CMP_INDICADORES) {
+      valores[ind.id] = fechado ? cmpNumero(fonte[ind.id]) : null;
+    }
+    meses.push({ periodo, rotulo, fechado, valores });
+  }
+  if (!meses.length) return null;
+
+  let variacaoPeriodo = null;
+  const vp = bruto.variacaoPeriodo;
+  if (vp && typeof vp === "object" && !Array.isArray(vp)) {
+    const fonte = vp.valores && typeof vp.valores === "object" && !Array.isArray(vp.valores) ? vp.valores : {};
+    const valores = {};
+    for (const ind of CMP_INDICADORES) {
+      const item = fonte[ind.id];
+      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      const absoluta = cmpNumero(item.absoluta);
+      const percentual = cmpNumero(item.percentual);
+      if (absoluta === null && percentual === null) continue;
+      valores[ind.id] = { absoluta, percentual };
+    }
+    if (Object.keys(valores).length) {
+      variacaoPeriodo = { de: cmpTexto(vp.de), ate: cmpTexto(vp.ate), valores };
+    }
+  }
+
+  const t = bruto.textos && typeof bruto.textos === "object" && !Array.isArray(bruto.textos) ? bruto.textos : {};
+  const acoes = [];
+  if (Array.isArray(t.acoes)) {
+    for (const a of t.acoes) {
+      if (!a || typeof a !== "object" || Array.isArray(a)) continue;
+      const titulo = cmpTexto(a.titulo);
+      const desc = cmpTexto(a.desc);
+      if (!titulo && !desc) continue;
+      acoes.push({ titulo, desc, prioridade: cmpTexto(a.prioridade).toLowerCase() });
+    }
+  }
+  const textos = {
+    resumo: cmpTexto(t.resumo),
+    melhorou: cmpListaTexto(t.melhorou),
+    piorou: cmpListaTexto(t.piorou),
+    causas: cmpListaTexto(t.causas),
+    acoes,
+  };
+
+  let produtos = null;
+  const p = bruto.produtos;
+  if (p && typeof p === "object" && !Array.isArray(p)) {
+    const lerLista = (lista) => {
+      if (!Array.isArray(lista)) return [];
+      const out = [];
+      for (const item of lista) {
+        if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+        const titulo = cmpTexto(item.titulo);
+        const delta = cmpNumero(item.delta);
+        if (!titulo && delta === null) continue;
+        out.push({ titulo, delta, situacao: cmpTexto(item.situacao).toLowerCase() });
+      }
+      return out;
+    };
+    const subiram = lerLista(p.subiram);
+    const cairam = lerLista(p.cairam);
+    if (subiram.length || cairam.length) {
+      produtos = { de: cmpTexto(p.de), ate: cmpTexto(p.ate), subiram, cairam };
+    }
+  }
+
+  return {
+    de: cmpTexto(bruto.de),
+    ate: cmpTexto(bruto.ate),
+    meses,
+    variacaoPeriodo,
+    produtos,
+    textos,
+    notas: cmpListaTexto(bruto.notas),
+  };
+}
+
+function cmpRotuloPeriodo(c, periodo) {
+  if (!periodo) return "";
+  for (const m of c.meses) if (m.periodo === periodo) return m.rotulo;
+  return periodo;
+}
+
+function cmpPeriodoTexto(de, ate, c) {
+  const a = de || (c.meses[0] && c.meses[0].periodo) || "";
+  const b = ate || (c.meses[c.meses.length - 1] && c.meses[c.meses.length - 1].periodo) || "";
+  const ra = cmpRotuloPeriodo(c, a);
+  const rb = cmpRotuloPeriodo(c, b);
+  if (ra && rb) return ra === rb ? ra : `${ra} a ${rb}`;
+  return ra || rb;
+}
+
+function cmpVariacaoTexto(tipo, v) {
+  if (!v || typeof v !== "object") return null;
+  const absoluta = cmpNumero(v.absoluta);
+  const percentual = cmpNumero(v.percentual);
+  if (absoluta === null && percentual === null) return null;
+  const base = absoluta !== null ? absoluta : percentual;
+  if (base === 0) return "Sem variação";
+  const palavra = base > 0 ? "Alta" : "Queda";
+  if (tipo === "percentual") {
+    if (absoluta !== null) {
+      return `${palavra}: ${absoluta > 0 ? "+" : "-"}${cmpNumeroFmt(Math.abs(absoluta))} p.p.`;
+    }
+    return `${palavra}: ${percentual > 0 ? "+" : "-"}${cmpPct(Math.abs(percentual))}`;
+  }
+  const partes = [];
+  if (absoluta !== null) partes.push(`${absoluta > 0 ? "+" : "-"}${cmpMoeda(Math.abs(absoluta))}`);
+  if (percentual !== null) partes.push(`${percentual > 0 ? "+" : percentual < 0 ? "-" : ""}${cmpPct(Math.abs(percentual))}`);
+  return `${palavra}: ${partes.join(" · ")}`;
+}
+
+function buildComparativo(c) {
+  if (!c || typeof c !== "object" || !Array.isArray(c.meses) || !c.meses.length) return "";
+  const meses = c.meses;
+  const textos = c.textos || {};
+  const partes = [];
+
+  if (textos.resumo) {
+    partes.push(`<div class="rp-card rp-cmp-block rp-cmp-resumo"><h3 class="rp-card-title">Resumo</h3><p>${esc(textos.resumo)}</p></div>`);
+  }
+
+  const indicadores = CMP_INDICADORES.filter(ind => meses.some(m => m.valores[ind.id] !== null));
+  if (indicadores.length) {
+    const thead = `<tr><th scope="col">Indicador</th>${meses.map(m => `<th scope="col" class="rp-cmp-val">${esc(m.rotulo)}</th>`).join("")}</tr>`;
+    const linhas = indicadores.map(ind => {
+      const celulas = meses.map(m => {
+        if (!m.fechado) return `<td class="rp-cmp-val rp-cmp-vazio">Sem fechamento</td>`;
+        const v = m.valores[ind.id];
+        if (v === null) return `<td class="rp-cmp-val rp-cmp-vazio">—</td>`;
+        const texto = ind.tipo === "percentual" ? cmpPct(v) : cmpMoeda(v);
+        return `<td class="rp-cmp-val">${esc(texto)}</td>`;
+      }).join("");
+      return `<tr><th scope="row" class="rp-cmp-indicador">${esc(ind.rotulo)}</th>${celulas}</tr>`;
+    }).join("");
+    partes.push(`<div class="rp-table-card rp-cmp-table-card">
+        <div class="rp-table-head"><span class="rp-table-title">Meses do período</span></div>
+        <p class="rp-cmp-scroll-hint">Deslize a tabela para ver todos os meses.</p>
+        <div class="rp-cmp-scroll">
+          <table class="rp-cmp-table">
+            <thead>${thead}</thead>
+            <tbody>${linhas}</tbody>
+          </table>
+        </div>
+      </div>`);
+  }
+
+  if (c.variacaoPeriodo && c.variacaoPeriodo.valores) {
+    const itens = [];
+    for (const ind of CMP_INDICADORES) {
+      const txt = cmpVariacaoTexto(ind.tipo, c.variacaoPeriodo.valores[ind.id]);
+      if (!txt) continue;
+      itens.push(`<li class="rp-cmp-var-item"><span class="rp-cmp-var-nome">${esc(ind.rotulo)}</span><span class="rp-cmp-var-valor">${esc(txt)}</span></li>`);
+    }
+    if (itens.length) {
+      const per = cmpPeriodoTexto(c.variacaoPeriodo.de, c.variacaoPeriodo.ate, c);
+      partes.push(`<div class="rp-card rp-cmp-block rp-cmp-variacao"><h3 class="rp-card-title">Variação no período</h3>${per ? `<div class="rp-cmp-periodo">${esc(per)}</div>` : ""}<ul class="rp-cmp-var-list">${itens.join("")}</ul></div>`);
+    }
+  }
+
+  const blocoLista = (titulo, itens, classeLista) => (itens && itens.length
+    ? `<div class="rp-card rp-cmp-block rp-cmp-lista-card"><h3 class="rp-card-title">${esc(titulo)}</h3><ul class="rp-cmp-lista ${classeLista}">${itens.map(t => `<li>${esc(t)}</li>`).join("")}</ul></div>`
+    : "");
+  const melhorouHtml = blocoLista("O que melhorou", textos.melhorou, "rp-cmp-lista--ok");
+  const piorouHtml = blocoLista("O que piorou", textos.piorou, "rp-cmp-lista--warn");
+  if (melhorouHtml || piorouHtml) partes.push(`<div class="rp-cmp-listas">${melhorouHtml}${piorouHtml}</div>`);
+
+  if (textos.causas && textos.causas.length) {
+    partes.push(`<div class="rp-card rp-cmp-block rp-cmp-causas"><h3 class="rp-card-title">Possíveis causas</h3><p class="rp-cmp-aviso">São hipóteses: podem ter relação com o resultado, mas não são causas comprovadas.</p><ul class="rp-cmp-lista">${textos.causas.map(t => `<li>${esc(t)}</li>`).join("")}</ul></div>`);
+  }
+
+  const acoes = (textos.acoes || []).map(a => {
+    const prio = CMP_PRIORIDADES[a.prioridade] || { rotulo: "Prioridade não informada", classe: "rp-cmp-acao--outra" };
+    return `<div class="rp-cmp-acao ${prio.classe}">
+          <div class="rp-cmp-acao-prio"><span class="rp-cmp-acao-dot"></span><span>${esc(prio.rotulo)}</span></div>
+          ${a.titulo ? `<div class="rp-cmp-acao-title">${esc(a.titulo)}</div>` : ""}
+          ${a.desc ? `<div class="rp-cmp-acao-desc">${esc(a.desc)}</div>` : ""}
+        </div>`;
+  }).join("");
+  if (acoes) {
+    partes.push(`<div class="rp-cmp-block rp-cmp-acoes-bloco"><h3 class="rp-card-title">Próximas ações</h3><div class="rp-cmp-acoes">${acoes}</div></div>`);
+  }
+
+  if (c.produtos) {
+    const blocoProd = (titulo, lista) => (lista && lista.length
+      ? `<div class="rp-cmp-prod-col"><div class="rp-cmp-prod-col-title">${esc(titulo)}</div><div class="rp-cmp-prod-list">${lista.map(p => {
+          const sit = CMP_SITUACAO_PRODUTO[p.situacao] || "";
+          return `<div class="rp-cmp-prod-item"><div class="rp-cmp-prod-nome">${esc(p.titulo || "—")}${sit ? `<span class="rp-cmp-prod-tag">${esc(sit)}</span>` : ""}</div><div class="rp-cmp-prod-delta">${esc(cmpDeltaMoeda(p.delta))}</div></div>`;
+        }).join("")}</div></div>`
+      : "");
+    const colSubiram = blocoProd("Produtos que subiram", c.produtos.subiram);
+    const colCairam = blocoProd("Produtos que caíram", c.produtos.cairam);
+    if (colSubiram || colCairam) {
+      const per = cmpPeriodoTexto(c.produtos.de, c.produtos.ate, c);
+      partes.push(`<div class="rp-card rp-cmp-block rp-cmp-produtos"><h3 class="rp-card-title">Produtos que mais influenciaram o resultado</h3>${per ? `<div class="rp-cmp-periodo">${esc(per)}</div>` : ""}<div class="rp-cmp-prod-grid">${colSubiram}${colCairam}</div></div>`);
+    }
+  }
+
+  if (c.notas && c.notas.length) {
+    partes.push(`<div class="rp-cmp-notas"><h3 class="rp-cmp-notas-title">Notas</h3><ul>${c.notas.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>`);
+  }
+
+  if (!partes.length) return "";
+  const periodo = cmpPeriodoTexto(c.de, c.ate, c);
+  return `
+
+    <div class="rp-section rp-cmp" id="rp-comparativo">
+      <div class="rp-section-head">
+        <span class="rp-section-badge">Evolução</span>
+        <h2 class="rp-section-title">Comparativo de meses</h2>
+        ${periodo ? `<div class="rp-section-sub">Período: ${esc(periodo)}</div>` : ""}
+      </div>
+      ${partes.join("")}
+    </div>`;
+}
+
 // ── EXTRAÇÃO DO PAYLOAD ───────────────────────────────────────────────────────
 
 function extractData(payload) {
@@ -135,6 +437,7 @@ function extractData(payload) {
     refunds, refCnt, lostRev, cancCnt, cancLost, unpaidCnt, unpaidLost,
     periodo, geradoEm, cliente, ads, venforce, affiliates, ignoredRev,
     rows, unmatched, destaques, atencoes, prio,
+    comparativo: lerComparativo(payload),
   };
 }
 
@@ -415,6 +718,7 @@ MC = LC / Venda Total × 100</div>
 function renderReport(payload, opts = {}) {
   destroyCharts();
   const d = extractData(payload);
+  const comparativoHtml = buildComparativo(d.comparativo);
   const root = document.getElementById("rp-root");
   if (!root) return;
 
@@ -709,7 +1013,7 @@ function renderReport(payload, opts = {}) {
             </div>`;
           }).join("")}
         </div>
-    </div>` : ""}
+    </div>` : ""}${comparativoHtml}
 
     <!-- PERFORMANCE DOS PRODUTOS -->
     ${d.rows.length ? `

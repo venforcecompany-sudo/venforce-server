@@ -4,6 +4,8 @@ const { isDeepStrictEqual } = require("util");
 const pool = require("../config/database");
 const { normalizarCompetencia } = require("../utils/competenciaCanonica");
 const { CODIGOS_CANONICOS } = require("../utils/erroContextoCanonico");
+const { sanitizarRetrato } = require("./financeiro/comparativo/comparativoRetrato");
+const { extrairIndicadores } = require("./financeiro/comparativo/comparativoIndicadores");
 
 const TIPOS_PERMITIDOS = new Set([
   "fechamento_mensal",
@@ -140,6 +142,102 @@ function normalizarPeriodoParaEscrita(periodoRaw) {
   const texto = String(periodoRaw).trim();
   if (!texto) return null;
   return normalizarCompetencia(texto) || texto;
+}
+
+function ehObjetoJson(v) {
+  return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+function periodoParaRetrato(periodo) {
+  const norm = normalizarPeriodoParaEscrita(periodo);
+  return norm && /^\d{4}-\d{2}$/.test(String(norm)) ? String(norm) : norm;
+}
+
+// Retrato carregado do banco nunca vira 422: se não terminar no período ou
+// estiver inválido, a chave é descartada.
+function tentarLevarComparativo(comparativoGravado, periodoFinal) {
+  if (!ehObjetoJson(comparativoGravado)) return null;
+  try {
+    return sanitizarRetrato(JSON.parse(JSON.stringify(comparativoGravado)), { periodo: periodoFinal });
+  } catch (_) {
+    return null;
+  }
+}
+
+// Criar: payload novo com `entrega.comparativo` é sanitizado (null remove a
+// chave). Payload sem a chave não é tocado.
+function sanitizarComparativoNovo(payload, periodoFinal) {
+  if (!ehObjetoJson(payload) || !ehObjetoJson(payload.entrega)) return payload;
+  if (!Object.prototype.hasOwnProperty.call(payload.entrega, "comparativo")) return payload;
+  const novo = JSON.parse(JSON.stringify(payload));
+  if (novo.entrega.comparativo === null) {
+    delete novo.entrega.comparativo;
+    return novo;
+  }
+  novo.entrega.comparativo = sanitizarRetrato(novo.entrega.comparativo, { periodo: periodoFinal });
+  return novo;
+}
+
+// Atualizar/substituir: sanitiza o retrato que veio no payload novo; se ele
+// não traz `entrega.comparativo`, leva o comparativo gravado (quando termina no
+// período final); se não traz `entrega` inteira, leva a entrega gravada
+// (destaques + comparativo). Nunca muta o body.
+function payloadParaAtualizacao(payloadNovo, payloadGravado, periodoFinal) {
+  if (!ehObjetoJson(payloadNovo)) return payloadNovo;
+  const novo = JSON.parse(JSON.stringify(payloadNovo));
+  const gravado = ehObjetoJson(payloadGravado) ? payloadGravado : null;
+  const entregaGravada = gravado && ehObjetoJson(gravado.entrega) ? gravado.entrega : null;
+
+  if (ehObjetoJson(novo.entrega)) {
+    if (Object.prototype.hasOwnProperty.call(novo.entrega, "comparativo")) {
+      if (novo.entrega.comparativo === null) {
+        delete novo.entrega.comparativo;
+      } else {
+        novo.entrega.comparativo = sanitizarRetrato(novo.entrega.comparativo, { periodo: periodoFinal });
+      }
+      return novo;
+    }
+    if (entregaGravada && Object.prototype.hasOwnProperty.call(entregaGravada, "comparativo")) {
+      const levado = tentarLevarComparativo(entregaGravada.comparativo, periodoFinal);
+      if (levado) novo.entrega.comparativo = levado;
+    }
+    return novo;
+  }
+
+  if (entregaGravada) {
+    const entregaCopia = JSON.parse(JSON.stringify(entregaGravada));
+    if (Object.prototype.hasOwnProperty.call(entregaCopia, "comparativo")) {
+      const levado = tentarLevarComparativo(entregaCopia.comparativo, periodoFinal);
+      if (levado) entregaCopia.comparativo = levado;
+      else delete entregaCopia.comparativo;
+    }
+    novo.entrega = entregaCopia;
+  }
+  return novo;
+}
+
+function mesmoNumeroComTolerancia(a, b) {
+  const va = typeof a === "number" && Number.isFinite(a) ? a : null;
+  const vb = typeof b === "number" && Number.isFinite(b) ? b : null;
+  if (va === null || vb === null) return va === vb;
+  return Math.abs(va - vb) <= 0.01 + 1e-9;
+}
+
+// Publicar: com comparativo gravado, o último mês do retrato precisa bater com
+// o summary atual em receitaBruta, lc e resultadoFinal (tolerância 0,01;
+// null = null). Sem comparativo: nada muda.
+function comparativoDesatualizado(comparativo, summary) {
+  if (!ehObjetoJson(comparativo)) return false;
+  const meses = Array.isArray(comparativo.meses) ? comparativo.meses : [];
+  if (!meses.length) return false;
+  const ultimo = meses[meses.length - 1];
+  const valores = ehObjetoJson(ultimo?.valores) ? ultimo.valores : {};
+  const atuais = extrairIndicadores(ehObjetoJson(summary) ? summary : {}, {}).valores;
+  return !(
+    mesmoNumeroComTolerancia(valores.receitaBruta, atuais.receitaBruta) &&
+    mesmoNumeroComTolerancia(valores.lc, atuais.lc) &&
+    mesmoNumeroComTolerancia(valores.resultadoFinal, atuais.resultadoFinal)
+  );
 }
 
 // V3 P2.6 D1 — resolve e VALIDA a operacao (ClienteConta) da entrega.
@@ -407,7 +505,7 @@ async function criarEntrega({ userId, body }) {
             ? { id: cliente_id, slug: cliente_slug, nome: cliente_nome }
             : null,
       })
-    : payloadInput;
+    : sanitizarComparativoNovo(payloadInput, periodoParaRetrato(periodo));
 
   const ins = await pool.query(
     `INSERT INTO entregas_cliente
@@ -611,13 +709,21 @@ async function atualizarEntrega({ idRaw, body, userId = null }) {
     patches.push(`periodo = $${params.length}`);
   }
 
+  const periodoFinal = Object.prototype.hasOwnProperty.call(body || {}, "periodo")
+    ? normalizarPeriodoParaEscrita(body?.periodo)
+    : normalizarPeriodoParaEscrita(atual.rows[0].periodo);
+
   if (Object.prototype.hasOwnProperty.call(body || {}, "payload_json")) {
-    const payload = body?.payload_json;
-    if (payload === null || payload === undefined || typeof payload !== "object" || Array.isArray(payload)) {
+    const payloadBruto = body?.payload_json;
+    if (payloadBruto === null || payloadBruto === undefined || typeof payloadBruto !== "object" || Array.isArray(payloadBruto)) {
       throw criarErroHttp(400, { ok: false, erro: "payload_json inválido." });
     }
+    const payloadGravado = atual.rows[0].payload_json;
+    // Sanitiza o retrato ANTES da comparação de conteúdo histórico e leva o
+    // que já estava gravado quando o payload novo não traz a chave.
+    const payload = payloadParaAtualizacao(payloadBruto, payloadGravado, periodoParaRetrato(periodoFinal));
     // JSON round-trip: o que o cliente mandou, como o banco (jsonb) devolveria.
-    const mudouConteudo = !isDeepStrictEqual(JSON.parse(JSON.stringify(payload)), atual.rows[0].payload_json);
+    const mudouConteudo = !isDeepStrictEqual(JSON.parse(JSON.stringify(payload)), payloadGravado);
     if (comLink && mudouConteudo) {
       camposHistoricosAlterados.push("payload_json");
     }
@@ -867,7 +973,9 @@ async function publicarEntrega({ idRaw }) {
     `SELECT e.id, e.token_publico, e.tipo, e.cliente_conta_id,
             e.payload_json->'metadados'->>'fonteVendas' AS fonte_vendas,
             COALESCE(e.payload_json->>'marketplace', e.payload_json->'metadados'->>'marketplace') AS marketplace_payload,
-            cc.marketplace AS marketplace_conta
+            cc.marketplace AS marketplace_conta,
+            e.payload_json->'entrega'->'comparativo' AS comparativo,
+            e.payload_json->'summary' AS summary
        FROM entregas_cliente e
        LEFT JOIN cliente_contas cc ON cc.id = e.cliente_conta_id
       WHERE e.id = $1`,
@@ -890,6 +998,15 @@ async function publicarEntrega({ idRaw }) {
         marketplaceConta: mkConta,
       });
     }
+  }
+
+  // Comparativo gravado tem que bater com o fechamento atual no último mês.
+  if (comparativoDesatualizado(atual.rows[0].comparativo, atual.rows[0].summary)) {
+    throw criarErroHttp(409, {
+      ok: false,
+      code: "COMPARATIVO_DESATUALIZADO",
+      erro: "O fechamento mudou depois que o comparativo foi incluído. Inclua de novo ou remova a seção antes de publicar.",
+    });
   }
 
   // Fechamento Shopee via API: o relatório público ainda não foi homologado
