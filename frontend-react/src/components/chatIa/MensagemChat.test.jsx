@@ -55,7 +55,10 @@ describe("MensagemChat", () => {
           conteudo: "A **margem** está saudável.",
           estado: "erro",
           erro: "Falha ao consultar vendas.",
-          ferramentas: [{ id: "t1", nome: "carteira_resumo", estado: "ok", erro: null }],
+          ferramentas: [
+            { id: "t1", nome: "carteira_resumo", estado: "ok", erro: null },
+            { id: "t2", nome: "vendas_prejuizo", estado: "ok", erro: null },
+          ],
           criadoEm,
         }}
         onTentarDeNovo={tentarDeNovo}
@@ -66,6 +69,7 @@ describe("MensagemChat", () => {
     expect(mensagem).toHaveClass("chat-ia__msg--assistente");
     expect(mensagem.querySelector("strong")).toHaveTextContent("margem");
     expect(screen.getByText("Consultou carteira")).toBeInTheDocument();
+    expect(screen.getByText("Consultou vendas com prejuízo")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent("Falha ao consultar vendas.");
     expect(mensagem.querySelector(".chat-ia__msg-rodape time")).toHaveTextContent(horarioEsperado(criadoEm));
 
