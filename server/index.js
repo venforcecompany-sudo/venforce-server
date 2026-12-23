@@ -84,6 +84,8 @@ const usuarioImagemRoutes = require("./routes/usuarioImagemRoutes");
 const visaoRoutes = require("./routes/visaoRoutes");
 const inicioRoutes = require("./routes/inicioRoutes");
 const financeiroVisaoRoutes = require("./routes/financeiroVisaoRoutes");
+const financeiroComparativoRoutes = require("./routes/financeiroComparativoRoutes");
+const financeiroComparativoAnaliseRoutes = require("./routes/financeiroComparativoAnaliseRoutes");
 const shopeeFechamentoApiRoutes = require("./routes/shopeeFechamentoApiRoutes");
 const { verificarDependenciasCliente } = require("./services/clientes/clienteDependenciasService");
 const { purgarClientePermanentemente } = require("./services/clientes/clientePurgeService");
@@ -946,6 +948,8 @@ app.use("/resgate", resgateRoutes);
 app.use("/operacao/visao", visaoRoutes);
 app.use("/operacao/inicio", inicioRoutes);
 app.use("/financeiro", financeiroVisaoRoutes);
+app.use("/financeiro", financeiroComparativoRoutes);
+app.use("/financeiro", financeiroComparativoAnaliseRoutes);
 app.use("/financeiro", shopeeFechamentoApiRoutes);
 // Cliente 360 V3 (Projeto_cliente360, FASE 1) - ilha nova, prefixo proprio,
 // nao aninhado em /operacao/cliente-360: contrato aditivo, nao altera o

@@ -21,13 +21,77 @@ import { useEntregaApresentacao } from "../../../hooks/useEntregaApresentacao.js
 import { EntregaAcoes } from "../EntregaAcoes.jsx";
 import { MK_LABEL } from "../../../utils/financeiro/marketplace.js";
 import { EntregaEditor } from "./EntregaEditor.jsx";
+import { VFButton } from "../../ui/index.js";
+import { TabelaComparativo } from "../comparativo/TabelaComparativo.jsx";
+import { AnaliseComparativo } from "../comparativo/AnaliseComparativo.jsx";
+import { dadosDoRetrato, rotuloPeriodo } from "../../../utils/financeiro/comparativoMeses.js";
 
-export function EntregaPainel({ entrega, entregas, clienteNome, marketplace, contaNome, clienteContaId, periodo, periodoLabel, onAlterado }) {
+function BlocoComparativo({ comparativo, somenteLeitura, onChange, onRemover }) {
+  const dados = dadosDoRetrato(comparativo);
+  const periodoTexto = rotuloPeriodo(comparativo.de, comparativo.ate);
+  const notas = Array.isArray(comparativo.notas) ? comparativo.notas : [];
+  return (
+    <section className="vf-section vf-section--inset vf-stack vf-fin-comp-meses__na-entrega" aria-label="Comparativo de meses">
+      <div className="vf-cluster vf-cluster--between">
+        <h3 className="vf-fin-novo__passo-titulo">Comparativo de meses</h3>
+        {periodoTexto ? <span className="vf-field__hint">{periodoTexto}</span> : null}
+      </div>
+      <TabelaComparativo
+        indicadores={dados.indicadores}
+        meses={dados.meses}
+        periodoCompleto={dados.periodoCompleto}
+        legenda="Comparativo de meses para o cliente"
+      />
+      <AnaliseComparativo
+        analise={comparativo.textos}
+        somenteLeitura={somenteLeitura}
+        onChange={(novosTextos) => onChange({ ...comparativo, textos: novosTextos })}
+      />
+      <div className="vf-stack vf-stack--sm">
+        <h4 className="vf-fin-comp-meses__subtitulo">O cliente verá estas observações</h4>
+        {notas.length ? (
+          <ul className="vf-fin-leitura">
+            {notas.map((nota, i) => (
+              <li key={i} className="vf-fin-leitura__item is-neutral">
+                {nota}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="vf-field__hint">Nenhuma observação para o cliente.</p>
+        )}
+      </div>
+      {!somenteLeitura ? (
+        <div className="vf-cluster">
+          <VFButton type="button" variant="ghost" size="sm" onClick={onRemover}>
+            Remover seção
+          </VFButton>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+export function EntregaPainel({
+  entrega,
+  entregas,
+  clienteNome,
+  marketplace,
+  contaNome,
+  clienteContaId,
+  periodo,
+  periodoLabel,
+  onAlterado,
+  rascunho = null,
+  onRascunhoAplicado = null,
+}) {
   const historica = !!entrega?.token_publico;
   const apresentacao = useEntregaApresentacao({
     entregaId: entrega?.id ?? null,
     imutavel: historica,
     identidade: { cliente: clienteNome || null, periodo: periodo || null },
+    rascunho,
+    onRascunhoAplicado,
   });
 
   const alterado = !!entrega && apresentacao.alterado;
@@ -64,6 +128,26 @@ export function EntregaPainel({ entrega, entregas, clienteNome, marketplace, con
         {entrega.publicado ? ` · publicada em ${formatarDataHora(entrega.published_at)}` : ""}
       </p>
 
+      {apresentacao.rascunhoAplicado && (
+        <p className="vf-status is-success" role="status">
+          Rascunho da análise acrescentado. Revise e salve.
+        </p>
+      )}
+
+      {apresentacao.conflitoComparativo && !historica && (
+        <div className="vf-fin-comp-meses__conflito" role="group" aria-label="Confirmar troca do comparativo">
+          <p>Esta entrega já tem um comparativo de meses. Deseja trocar pelo novo?</p>
+          <div className="vf-cluster">
+            <VFButton type="button" size="sm" onClick={apresentacao.trocarComparativo}>
+              Trocar pelo novo
+            </VFButton>
+            <VFButton type="button" variant="ghost" size="sm" onClick={apresentacao.manterComparativo}>
+              Manter o atual
+            </VFButton>
+          </div>
+        </div>
+      )}
+
       <details className="vf-fin-disclosure" open={!historica || undefined}>
         <summary>Apresentação para o cliente</summary>
         {apresentacao.carregando ? (
@@ -77,6 +161,16 @@ export function EntregaPainel({ entrega, entregas, clienteNome, marketplace, con
               </p>
             )}
             <EntregaEditor conteudo={apresentacao.conteudo} onChange={apresentacao.setConteudo} somenteLeitura={historica} />
+            {apresentacao.conteudo.comparativo ? (
+              <BlocoComparativo
+                comparativo={apresentacao.conteudo.comparativo}
+                somenteLeitura={historica}
+                onChange={(novoComparativo) =>
+                  apresentacao.setConteudo({ ...apresentacao.conteudo, comparativo: novoComparativo })
+                }
+                onRemover={() => apresentacao.setConteudo({ ...apresentacao.conteudo, comparativo: null })}
+              />
+            ) : null}
             {!historica && (
               <div className="vf-cluster">
                 <button

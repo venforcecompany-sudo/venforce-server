@@ -11,6 +11,7 @@
 const ENVS = [
   "ANTHROPIC_MODEL", "AI_SEO_TITLE_MODEL", "AI_SEO_DESCRIPTION_MODEL", "AI_PROVIDER",
   "AI_SEO_TITLE_PROVIDER", "AI_SEO_DESCRIPTION_PROVIDER", "MIMO_MODEL",
+  "AI_FINANCEIRO_COMPARATIVO_PROVIDER", "AI_FINANCEIRO_COMPARATIVO_MODEL",
 ];
 delete process.env.MIMO_API_KEY;
 for (const k of ENVS) delete process.env[k];
@@ -19,7 +20,7 @@ process.env.ANTHROPIC_API_KEY = "sk-teste-secreta";
 const assert = require("assert");
 const claudeClient = require("../services/ai/claudeClient");
 const aiProvider = require("../services/ai/aiProvider");
-const { AI_TASKS, ENV_MODELO_POR_TASK, modeloDaTask } = require("../services/ai/aiTasks");
+const { AI_TASKS, ENV_MODELO_POR_TASK, ENV_PROVIDER_POR_TASK, modeloDaTask } = require("../services/ai/aiTasks");
 
 claudeClient._deps.sleep = async () => {};
 let relogio = 1000;
@@ -60,10 +61,29 @@ async function check(nome, fn) {
 (async () => {
   console.log("aiProvider (F6)");
 
-  await check("tasks centralizadas: seo_title, seo_description, legacy_optimizer (congeladas)", () => {
-    assert.deepStrictEqual({ ...AI_TASKS }, { SEO_TITLE: "seo_title", SEO_DESCRIPTION: "seo_description", LEGACY_OPTIMIZER: "legacy_optimizer" });
+  await check("tasks centralizadas: seo_title, seo_description, legacy_optimizer, financeiro_comparativo (congeladas)", () => {
+    assert.deepStrictEqual({ ...AI_TASKS }, {
+      SEO_TITLE: "seo_title",
+      SEO_DESCRIPTION: "seo_description",
+      LEGACY_OPTIMIZER: "legacy_optimizer",
+      FINANCEIRO_COMPARATIVO: "financeiro_comparativo",
+    });
     assert.ok(Object.isFrozen(AI_TASKS));
-    assert.deepStrictEqual({ ...ENV_MODELO_POR_TASK }, { seo_title: "AI_SEO_TITLE_MODEL", seo_description: "AI_SEO_DESCRIPTION_MODEL" });
+    assert.deepStrictEqual({ ...ENV_MODELO_POR_TASK }, {
+      seo_title: "AI_SEO_TITLE_MODEL",
+      seo_description: "AI_SEO_DESCRIPTION_MODEL",
+      financeiro_comparativo: "AI_FINANCEIRO_COMPARATIVO_MODEL",
+    });
+    assert.deepStrictEqual({ ...ENV_PROVIDER_POR_TASK }, {
+      seo_title: "AI_SEO_TITLE_PROVIDER",
+      seo_description: "AI_SEO_DESCRIPTION_PROVIDER",
+      financeiro_comparativo: "AI_FINANCEIRO_COMPARATIVO_PROVIDER",
+    });
+    // Tasks atuais continuam idênticas.
+    assert.strictEqual(AI_TASKS.SEO_TITLE, "seo_title");
+    assert.strictEqual(AI_TASKS.SEO_DESCRIPTION, "seo_description");
+    assert.strictEqual(AI_TASKS.LEGACY_OPTIMIZER, "legacy_optimizer");
+    assert.strictEqual(AI_TASKS.FINANCEIRO_COMPARATIVO, "financeiro_comparativo");
   });
 
   // ── Resolução de modelo ─────────────────────────────────────────────────
@@ -225,6 +245,75 @@ async function check(nome, fn) {
     assert.deepStrictEqual(prov(AI_TASKS.SEO_TITLE), ["anthropic", "padrao"], "env inválida de outra task não afeta o título");
     reset([], { AI_PROVIDER: "openai" });
     assert.deepStrictEqual(prov(AI_TASKS.LEGACY_OPTIMIZER), ["INVALIDO", "AI_PROVIDER"], "AI_PROVIDER inválido falha até no legado");
+  });
+
+  // ── financeiro_comparativo: task nova, sem mudar as existentes ─────────
+  await check("financeiro_comparativo: sem env nova → anthropic + Haiku (igual às outras)", () => {
+    reset([]);
+    assert.deepStrictEqual(prov(AI_TASKS.FINANCEIRO_COMPARATIVO), ["anthropic", "padrao"]);
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.FINANCEIRO_COMPARATIVO), {
+      provider: "anthropic", model: "claude-haiku-4-5-20251001", origem: "DEFAULT_MODEL",
+    });
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_TITLE), ["anthropic", "padrao"]);
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_DESCRIPTION), ["anthropic", "padrao"]);
+    assert.deepStrictEqual(prov(AI_TASKS.LEGACY_OPTIMIZER), ["anthropic", "fixo"]);
+  });
+
+  await check("financeiro_comparativo: AI_FINANCEIRO_COMPARATIVO_PROVIDER=mimo isola a task", () => {
+    reset([], { AI_FINANCEIRO_COMPARATIVO_PROVIDER: "mimo" });
+    assert.deepStrictEqual(prov(AI_TASKS.FINANCEIRO_COMPARATIVO), ["mimo", "AI_FINANCEIRO_COMPARATIVO_PROVIDER"]);
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.FINANCEIRO_COMPARATIVO), {
+      provider: "mimo", model: "mimo-v2.6-pro", origem: "DEFAULT_MODEL",
+    });
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_TITLE), ["anthropic", "padrao"]);
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_DESCRIPTION), ["anthropic", "padrao"]);
+    reset([], { AI_FINANCEIRO_COMPARATIVO_PROVIDER: "mimo", MIMO_MODEL: "mimo-v2.6-flash" });
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.FINANCEIRO_COMPARATIVO), {
+      provider: "mimo", model: "mimo-v2.6-flash", origem: "MIMO_MODEL",
+    });
+  });
+
+  await check("financeiro_comparativo: AI_FINANCEIRO_COMPARATIVO_MODEL vale no provedor resolvido", () => {
+    reset([], { AI_FINANCEIRO_COMPARATIVO_MODEL: "claude-sonnet-5-5" });
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.FINANCEIRO_COMPARATIVO), {
+      provider: "anthropic", model: "claude-sonnet-5-5", origem: "AI_FINANCEIRO_COMPARATIVO_MODEL",
+    });
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.SEO_TITLE).model, "claude-haiku-4-5-20251001");
+    // AI_PROVIDER=mimo leva a nova task para a MiMo; override da task vence.
+    reset([], { AI_PROVIDER: "mimo" });
+    assert.deepStrictEqual(prov(AI_TASKS.FINANCEIRO_COMPARATIVO), ["mimo", "AI_PROVIDER"]);
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_TITLE), ["mimo", "AI_PROVIDER"]);
+    reset([], { AI_PROVIDER: "mimo", AI_FINANCEIRO_COMPARATIVO_PROVIDER: "anthropic", AI_FINANCEIRO_COMPARATIVO_MODEL: "claude-sonnet-5-5" });
+    assert.deepStrictEqual(aiProvider.resolverModelo(AI_TASKS.FINANCEIRO_COMPARATIVO), {
+      provider: "anthropic", model: "claude-sonnet-5-5", origem: "AI_FINANCEIRO_COMPARATIVO_MODEL",
+    });
+    assert.deepStrictEqual(prov(AI_TASKS.SEO_TITLE), ["mimo", "AI_PROVIDER"]);
+  });
+
+  await check("financeiro_comparativo: provider inválido → AI_PROVIDER_INVALID sem chamada", async () => {
+    reset([], { AI_FINANCEIRO_COMPARATIVO_PROVIDER: "openai" });
+    const r = await aiProvider.gerarJSON({ task: AI_TASKS.FINANCEIRO_COMPARATIVO, prompt: "P" });
+    assert.deepStrictEqual([r.ok, r.codigo, chamadas.length], [false, "AI_PROVIDER_INVALID", 0]);
+    assert.ok(r.erro.startsWith("AI_FINANCEIRO_COMPARATIVO_PROVIDER inválido"));
+    assert.ok(!r.erro.includes("openai"));
+  });
+
+  await check("financeiro_comparativo: chamada na MiMo usa o task no log e o modelo da task", async () => {
+    process.env.MIMO_API_KEY = "mimo-teste";
+    try {
+      reset([ok('{"resumo":"ok"}')], {
+        AI_FINANCEIRO_COMPARATIVO_PROVIDER: "mimo",
+        AI_FINANCEIRO_COMPARATIVO_MODEL: "mimo-v2.6-flash",
+      });
+      const r = await aiProvider.gerarJSON({
+        task: AI_TASKS.FINANCEIRO_COMPARATIVO, system: "S", prompt: "P",
+        maxTokens: 2500, temperature: 0.3,
+      });
+      assert.deepStrictEqual([r.ok, r.provider, r.model, chamadas.length], [true, "mimo", "mimo-v2.6-flash", 1]);
+      assert.strictEqual(chamadas[0].body.max_tokens, 2500);
+      assert.ok(logs.length === 1 && logs[0].includes("task=financeiro_comparativo")
+        && logs[0].includes("provider=mimo") && logs[0].includes("model=mimo-v2.6-flash"));
+    } finally { delete process.env.MIMO_API_KEY; }
   });
 
   // ── O modelo resolvido chega ao request ────────────────────────────────

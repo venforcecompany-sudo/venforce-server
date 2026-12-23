@@ -75,6 +75,7 @@ const ARGS = {
   margem_prejuizo: {},
   ads_resumo: { mes: "2026-11" },
   reputacao_conta: {},
+  comparar_meses: { meses: 6 },
 };
 
 const gestorA = { id: 10, role: "membro" };
@@ -83,8 +84,8 @@ const gestorB = { id: 20, role: "user" };
 async function run() {
   const registro = carregarDaPasta();
   const nomes = registro.nomes().sort();
-  ok("registro real tem as 8 tools do MVP", JSON.stringify(nomes) === JSON.stringify(
-    ["ads_resumo", "anuncios_situacao", "carteira_resumo", "margem_prejuizo", "reputacao_conta", "vendas_prejuizo", "vendas_resumo", "vendas_top_produtos"]));
+  ok("registro real tem as 9 tools do MVP", JSON.stringify(nomes) === JSON.stringify(
+    ["ads_resumo", "anuncios_situacao", "carteira_resumo", "comparar_meses", "margem_prejuizo", "reputacao_conta", "vendas_prejuizo", "vendas_resumo", "vendas_top_produtos"]));
   ok("toda tool por cliente tem caso de args no teste", nomes.filter((n) => n !== "carteira_resumo").every((n) => ARGS[n]));
 
   const originalQuery = pool.query;

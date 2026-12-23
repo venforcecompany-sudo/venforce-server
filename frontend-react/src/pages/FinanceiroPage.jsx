@@ -19,9 +19,10 @@
 //
 // TikTok Shop continua no Financeiro legado (fallback em MesaFechamento).
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useOperacaoAtual } from "../hooks/useVfContext.js";
 import { useFinanceiro } from "../hooks/useFinanceiro.js";
+import { useComparativoMeses } from "../hooks/useComparativoMeses.js";
 import { useEntregasFechamento, entregaDoPeriodo, entregaLegadaDoPeriodo } from "../hooks/useEntregasFechamento.js";
 import { rotularCompetencia } from "../utils/dates.js";
 import { MK_LABEL } from "../utils/financeiro/marketplace.js";
@@ -33,6 +34,7 @@ import { RelatoriosTab } from "../components/financeiro/RelatoriosTab.jsx";
 import { HistoricoTab } from "../components/financeiro/HistoricoTab.jsx";
 import { BibliotecaFinanceira } from "../components/financeiro/biblioteca/BibliotecaFinanceira.jsx";
 import { CompetenciaFechamento, AvisosCompetencia } from "../components/financeiro/fechamento/CompetenciaFechamento.jsx";
+import { ComparativoDrawer } from "../components/financeiro/comparativo/ComparativoDrawer.jsx";
 
 const SEM_TRABALHO = { temTrabalho: false, processadoNaoSalvo: false };
 
@@ -43,6 +45,17 @@ export default function FinanceiroPage() {
   const { periodo, setPeriodo, dados, carregando, erro, contextoValidado: leituraValidada, recarregar: recarregarFinanceiro } = useFinanceiro({ clienteSlug, clienteContaId, pronta });
   const entregas = useEntregasFechamento({ clienteSlug, clienteContaId, habilitado: pronta });
   const [painel, setPainel] = useState(null); // historico | relatorios
+  const [comparativoAberto, setComparativoAberto] = useState(false);
+  const [rascunhoEntrega, setRascunhoEntrega] = useState(null);
+  const rascunhoSeqRef = useRef(0);
+  const suportaComparativo = ["meli", "shopee"].includes(String(marketplace || "").toLowerCase());
+  const comparativo = useComparativoMeses({
+    clienteSlug,
+    clienteContaId,
+    marketplace,
+    periodo,
+    aberto: comparativoAberto && suportaComparativo,
+  });
   // Biblioteca: documentos salvos do cliente (todas as contas). A mesa fica
   // montada por baixo (só escondida) para não perder trabalho em andamento.
   const [vista, setVista] = useState(() => (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("vista") === "biblioteca" ? "biblioteca" : "mesa"));
@@ -71,6 +84,15 @@ export default function FinanceiroPage() {
     setTrocaPendente(null);
     setPainel(null);
   }, [clienteSlug, clienteContaId]);
+
+  // Troca de contexto descarta o rascunho preparado para a entrega.
+  useEffect(() => {
+    setRascunhoEntrega(null);
+  }, [clienteSlug, clienteContaId, periodo, marketplace]);
+
+  useEffect(() => {
+    if (!suportaComparativo) setComparativoAberto(false);
+  }, [suportaComparativo]);
 
   // Convergência #3 §14 — o backend virou fail-safe (conta não resolvida =
   // legado-NULL, nunca união silenciosa). Se o contexto já está READY mas não
@@ -124,8 +146,23 @@ export default function FinanceiroPage() {
   });
 
   const aoSalvarFechamento = () => {
+    comparativo.invalidarDados?.();
     entregas.recarregar?.();
     recarregarFinanceiro?.();
+  };
+
+  const usarComparativoNaEntrega = ({ conteudo, comparativo: comparativoEntrega }) => {
+    if (!entregaDaConta || entregaDaConta.token_publico || !contextoValidado) return;
+    const id = ++rascunhoSeqRef.current;
+    setRascunhoEntrega({
+      id,
+      entregaId: entregaDaConta.id,
+      chave: comparativo.chave,
+      conteudo: conteudo || null,
+      comparativo: comparativoEntrega || null,
+    });
+    setComparativoAberto(false);
+    setVista("mesa");
   };
 
   function pedirTroca(nova) {
@@ -174,6 +211,11 @@ export default function FinanceiroPage() {
               <VFButton variant="ghost" size="sm" onClick={() => setPainel("relatorios")}>
                 Relatórios
               </VFButton>
+              {suportaComparativo ? (
+                <VFButton variant="ghost" size="sm" onClick={() => setComparativoAberto(true)}>
+                  Comparar meses
+                </VFButton>
+              ) : null}
             </div>
           </div>
         </header>
@@ -219,6 +261,8 @@ export default function FinanceiroPage() {
             onTrabalho={setTrabalho}
             onAbrirBiblioteca={() => setVista("biblioteca")}
             pedidoInicial={pedidoMesa}
+            rascunhoEntrega={rascunhoEntrega}
+            onRascunhoAplicado={(id) => setRascunhoEntrega((atual) => (atual && atual.id === id ? null : atual))}
           />
         </section>
       </div>
@@ -252,6 +296,20 @@ export default function FinanceiroPage() {
             contaRotuloExterno={contaRotuloExterno}
           />
         </VFDrawer>
+      )}
+
+      {comparativoAberto && suportaComparativo && (
+        <ComparativoDrawer
+          onFechar={() => setComparativoAberto(false)}
+          comparativo={comparativo}
+          contaNome={contaNome}
+          clienteContaId={clienteContaId}
+          marketplace={marketplace}
+          periodo={periodo}
+          entrega={entregaDaConta}
+          contextoValidado={contextoValidado}
+          onUsarNaEntrega={usarComparativoNaEntrega}
+        />
       )}
     </div>
   );

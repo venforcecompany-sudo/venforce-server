@@ -37,6 +37,7 @@ provedor registrado em metadata e log é sempre `mimo`. A chave é própria
 | `AI_TASKS.SEO_TITLE` | `seo_title` | Title Engine (`POST /seo/titulos`) | sim |
 | `AI_TASKS.SEO_DESCRIPTION` | `seo_description` | Description Engine (`POST /seo/descricao`) | sim |
 | `AI_TASKS.LEGACY_OPTIMIZER` | `legacy_optimizer` | otimizador legado (`POST /:itemId/otimizar`) | **não**: fixo em `anthropic` |
+| `AI_TASKS.FINANCEIRO_COMPARATIVO` | `financeiro_comparativo` | análise do comparativo de meses (`POST /financeiro/:cliente/comparativo/analise`) | sim |
 | — | — | Termos Complementares | não usa IA |
 
 ## Configuração
@@ -50,31 +51,36 @@ provedor registrado em metadata e log é sempre `mimo`. A chave é própria
 | `AI_PROVIDER` | não | provedor padrão das tasks configuráveis: `anthropic` ou `mimo` |
 | `AI_SEO_TITLE_PROVIDER` | não | provedor só de `seo_title` |
 | `AI_SEO_DESCRIPTION_PROVIDER` | não | provedor só de `seo_description` |
+| `AI_FINANCEIRO_COMPARATIVO_PROVIDER` | não | provedor só de `financeiro_comparativo` |
 | `AI_SEO_TITLE_MODEL` | não | modelo só de `seo_title` (ID do provedor resolvido) |
 | `AI_SEO_DESCRIPTION_MODEL` | não | modelo só de `seo_description` (ID do provedor resolvido) |
+| `AI_FINANCEIRO_COMPARATIVO_MODEL` | não | modelo só de `financeiro_comparativo` (ID do provedor resolvido) |
 
 Precedência do **provedor**:
 
 ```
 legacy_optimizer → anthropic (fixo)
-outras tasks:  AI_SEO_*_PROVIDER → AI_PROVIDER → anthropic
+outras tasks:  AI_<TASK>_PROVIDER (SEO_TITLE, SEO_DESCRIPTION, FINANCEIRO_COMPARATIVO)
+               → AI_PROVIDER → anthropic
 ```
 
 Precedência do **modelo** (depois de resolvido o provedor):
 
 ```
-AI_SEO_*_MODEL
+AI_SEO_TITLE_MODEL / AI_SEO_DESCRIPTION_MODEL / AI_FINANCEIRO_COMPARATIVO_MODEL
   → anthropic: ANTHROPIC_MODEL → claude-haiku-4-5-20251001
   → mimo:      MIMO_MODEL      → mimo-v2.6-pro
 ```
 
 - Env vazia ou só com espaços = não configurada. Provedor ignora maiúsculas.
-- `AI_SEO_*_MODEL` vale para o provedor que a task resolveu: com
-  `AI_SEO_TITLE_PROVIDER=mimo`, ele precisa ser um ID da MiMo.
+- `AI_SEO_*_MODEL` / `AI_FINANCEIRO_COMPARATIVO_MODEL` valem para o provedor
+  que a task resolveu: com `AI_SEO_TITLE_PROVIDER=mimo` (ou
+  `AI_FINANCEIRO_COMPARATIVO_PROVIDER=mimo`), o modelo precisa ser um ID da
+  MiMo.
 - Task ausente ou desconhecida não lê env de task: usa `AI_PROVIDER` e o
   padrão do provedor.
 - Não existe `AI_DEFAULT_MODEL`: cada provedor já tem o seu modelo padrão.
-- Valor fora de `anthropic`/`mimo` em `AI_PROVIDER` ou `AI_SEO_*_PROVIDER`
+- Valor fora de `anthropic`/`mimo` em `AI_PROVIDER` ou `AI_<TASK>_PROVIDER`
   (typo, `openai`, `gemini`…) **não** cai em silêncio em outro provedor: a
   geração devolve `{ ok:false, codigo:"AI_PROVIDER_INVALID" }` sem chamar API.
   A mensagem nomeia a env, mas não ecoa o valor. `AI_PROVIDER` inválido falha
@@ -91,6 +97,14 @@ AI_SEO_DESCRIPTION_PROVIDER=mimo
 MIMO_MODEL=mimo-v2.6-pro
 MIMO_API_KEY=<secret>
 ANTHROPIC_API_KEY=<secret>   # continua necessária para o otimizador legado
+```
+
+Exemplo — análise do comparativo de meses na MiMo (só ela muda):
+
+```
+AI_FINANCEIRO_COMPARATIVO_PROVIDER=mimo
+AI_FINANCEIRO_COMPARATIVO_MODEL=mimo-v2.6-pro
+MIMO_API_KEY=<secret>
 ```
 
 ## temperature e thinking
