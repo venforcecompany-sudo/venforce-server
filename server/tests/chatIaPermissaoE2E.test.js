@@ -70,6 +70,7 @@ const leiturasDeDados = () => log.filter((e) => !MARCADORES_AUTORIZACAO.some((m)
 const ARGS = {
   vendas_resumo: { de: "2026-11-01", ate: "2026-11-30" },
   vendas_top_produtos: { de: "2026-11-01", ate: "2026-11-30", metrica: "faturamento" },
+  vendas_prejuizo: { de: "2026-11-01", ate: "2026-11-30" },
   anuncios_situacao: { visao: "resumo" },
   margem_prejuizo: {},
   ads_resumo: { mes: "2026-11" },
@@ -83,8 +84,8 @@ const gestorB = { id: 20, role: "user" };
 async function run() {
   const registro = carregarDaPasta();
   const nomes = registro.nomes().sort();
-  ok("registro real tem as 8 tools do MVP", JSON.stringify(nomes) === JSON.stringify(
-    ["ads_resumo", "anuncios_situacao", "carteira_resumo", "comparar_meses", "margem_prejuizo", "reputacao_conta", "vendas_resumo", "vendas_top_produtos"]));
+  ok("registro real tem as 9 tools do MVP", JSON.stringify(nomes) === JSON.stringify(
+    ["ads_resumo", "anuncios_situacao", "carteira_resumo", "comparar_meses", "margem_prejuizo", "reputacao_conta", "vendas_prejuizo", "vendas_resumo", "vendas_top_produtos"]));
   ok("toda tool por cliente tem caso de args no teste", nomes.filter((n) => n !== "carteira_resumo").every((n) => ARGS[n]));
 
   const originalQuery = pool.query;

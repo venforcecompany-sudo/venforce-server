@@ -7,7 +7,8 @@
 export const ROTULOS_TOOLS = {
   carteira_resumo: "carteira",
   vendas_resumo: "vendas",
-  vendas_top_produtos: "produtos mais vendidos",
+  vendas_top_produtos: "ranking de produtos",
+  vendas_prejuizo: "vendas com prejuízo",
   anuncios_situacao: "anúncios",
   margem_prejuizo: "margem",
   ads_resumo: "Ads",

@@ -784,7 +784,7 @@ function itensPorMlb(pedidos) {
   return mapa;
 }
 
-function montarProdutos(pedidos, pedidosOficiais, pedidosLive, produtosCatalogo, metrica, { incompletoLive = false } = {}) {
+function montarProdutos(pedidos, pedidosOficiais, pedidosLive, produtosCatalogo, metrica, { incompletoLive = false, ordem = "desc" } = {}) {
   const abc = buildAbcProdutos(pedidos, produtosCatalogo || {});
   const lucroOficialPorMlb = new Map();
   if (pedidosOficiais.length) {
@@ -820,22 +820,32 @@ function montarProdutos(pedidos, pedidosOficiais, pedidosLive, produtosCatalogo,
     };
   });
   let rankingProvisorio = false;
+  let campoMetrica = "faturamento";
   if (metrica === "lucro") {
     const comOficial = lista.filter((p) => p.lucro !== null && p.lucro !== undefined);
     if (comOficial.length) {
       lista = comOficial;
-      lista.sort((a, b) => (b.lucro ?? -Infinity) - (a.lucro ?? -Infinity));
+      campoMetrica = "lucro";
     } else {
       const comProvisorio = lista.filter((p) => p.lucroProvisorio !== null && p.lucroProvisorio !== undefined);
       lista = comProvisorio;
       rankingProvisorio = comProvisorio.length > 0;
-      lista.sort((a, b) => (b.lucroProvisorio ?? -Infinity) - (a.lucroProvisorio ?? -Infinity));
+      campoMetrica = "lucroProvisorio";
     }
   } else if (metrica === "unidades") {
-    lista.sort((a, b) => (b.unidades ?? -Infinity) - (a.unidades ?? -Infinity));
-  } else {
-    lista.sort((a, b) => (b.faturamento ?? -Infinity) - (a.faturamento ?? -Infinity));
+    campoMetrica = "unidades";
   }
+  const crescente = ordem === "asc";
+  lista.sort((a, b) => {
+    const va = a[campoMetrica];
+    const vb = b[campoMetrica];
+    const aNulo = va === null || va === undefined;
+    const bNulo = vb === null || vb === undefined;
+    if (aNulo && bNulo) return 0;
+    if (aNulo) return 1;
+    if (bNulo) return -1;
+    return crescente ? va - vb : vb - va;
+  });
   return { lista, total: lista.length, rankingProvisorio };
 }
 
@@ -847,6 +857,7 @@ async function executarVendasTopProdutos({ args, cliente, conta }, deps = {}) {
   if (invalido) return invalido;
 
   const metrica = METRICAS.has(args.metrica) ? args.metrica : "faturamento";
+  const ordem = args.ordem === "asc" ? "asc" : "desc";
   const limite = Number.isInteger(args.limite) ? Math.min(Math.max(args.limite, 1), 30) : 10;
 
   const carga = (await carregarHibrido(deps)({ cliente, conta, de, ate, hoje }, deps)) || {};
@@ -874,15 +885,21 @@ async function executarVendasTopProdutos({ args, cliente, conta }, deps = {}) {
 
   const resultado = montarProdutos(pedidos, official, live, carga.produtosCatalogo, metrica, {
     incompletoLive: Boolean(provisorio && provisorio.incompleto),
+    ordem,
   });
   if (resultado.rankingProvisorio) {
     avisos.push("Ranking por lucro usa a leitura LIVE da Central: valores provisórios.");
   }
-  if (resultado.total > limite) avisos.push(`Exibindo ${limite} de ${resultado.total} produtos.`);
+  if (resultado.total > limite) {
+    avisos.push(ordem === "asc"
+      ? `Exibindo ${limite} de ${resultado.total} produtos (menores primeiro).`
+      : `Exibindo ${limite} de ${resultado.total} produtos.`);
+  }
 
   return {
     periodo: { de, ate },
     metrica,
+    ordem,
     metricaProvisoria: resultado.rankingProvisorio,
     totalProdutos: resultado.total,
     produtos: resultado.lista.slice(0, limite),
@@ -940,7 +957,9 @@ module.exports = [
       + "Para margem efetiva de período/vendas/loja, use esta tool e rotule \"margem efetiva (vendas realizadas, Central)\" (LIVE = provisória). "
       + "Faturamento/unidades vêm da Curva ABC de todos os pedidos (Central combinada + fallback ao vivo). "
       + "Lucro/margem definitivos vêm só dos pedidos oficiais da Central; lucro de pedidos LIVE da Central aparece separado como provisório e, sem oficial no período, o ranking por lucro fica marcado como provisório. "
-      + "Dias ao vivo do Mercado Livre não têm lucro/margem. Devolve no máximo 30 produtos. null = dado ausente.",
+      + "Dias ao vivo do Mercado Livre não têm lucro/margem. Devolve no máximo 30 produtos. null = dado ausente. "
+      + "`ordem: \"asc\"` lista os piores produtos (menor lucro/faturamento/unidades) e `ordem: \"desc\"` (padrão) os maiores. "
+      + "Para saber se houve uma VENDA com prejuízo no período, a tool certa é `vendas_prejuizo` (o ranking por produto agrega vendas e pode esconder uma venda negativa).",
     escopo: "cliente",
     schema: {
       type: "object",
@@ -948,6 +967,7 @@ module.exports = [
       properties: {
         ...propsPeriodo,
         metrica: { type: "string", enum: ["faturamento", "lucro", "unidades"], description: "métrica de ordenação" },
+        ordem: { type: "string", enum: ["desc", "asc"], description: "desc = maiores primeiro (padrão); asc = menores primeiro (piores produtos)" },
         limite: { type: "integer", minimum: 1, maximum: 30, description: "quantos produtos devolver (padrão 10, máximo 30)" },
       },
       required: ["cliente", "de", "ate", "metrica"],
@@ -955,3 +975,29 @@ module.exports = [
     executar: executarVendasTopProdutos,
   },
 ];
+
+// Helpers compartilhados com tools irmãs (ex.: vendasPrejuizo.js). Propriedade
+// nomeada do array: o registro (tools/index.js) itera só as definições.
+module.exports.internos = {
+  MOTIVO_SEM_VENDAS,
+  round2,
+  dataBr,
+  hojeDasDeps,
+  carregarHibrido,
+  recortar,
+  fonteDoPedido,
+  ehOficial,
+  ehLiveCentral,
+  ehAoVivo,
+  qualidadeLiveDoPedido,
+  livePedidoIncompleto,
+  livePedidoEntraNoResultado,
+  fontesDoPeriodo,
+  agregarAvisos,
+  frescorPublico,
+  frescorDoPeriodo,
+  montarProvisorio,
+  livePublico,
+  livePublicoDoPeriodo,
+  propsPeriodo,
+};

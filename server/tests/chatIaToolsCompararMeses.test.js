@@ -476,6 +476,11 @@ async function run() {
       && /repasse os avisos/.test(prompt) && /só cobre contas do Mercado Livre/.test(prompt));
     ok("prompt: regras existentes intactas", prompt.includes("margem efetiva (vendas realizadas, Central)")
       && prompt.includes("Use SOMENTE números que vieram das ferramentas") && prompt.includes("Contexto da tela:"));
+    ok("prompt: contém os blocos das duas tools novas na ordem (vendas_prejuizo → comparar_meses → Regras sobre os dados)",
+      prompt.includes("Vendas com prejuízo (vendas realizadas):")
+      && prompt.includes("vendas_prejuizo")
+      && prompt.indexOf("Vendas com prejuízo (vendas realizadas):") < prompt.indexOf("Comparativo de meses (comparar_meses):")
+      && prompt.indexOf("Comparativo de meses (comparar_meses):") < prompt.indexOf("Regras sobre os dados:"));
   }
 
   console.log(`\nchatIaToolsCompararMeses.test.js: ${checks} verificações passaram.`);
