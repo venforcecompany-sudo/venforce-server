@@ -162,6 +162,107 @@ function maiorIso(atual, candidato) {
   return atual === null || iso > atual ? iso : atual;
 }
 
+// CORRECOES-2 (F-01) — cobertura oficial não comprovada: import sem
+// coverage_date_* (legado) faz o mês inteiro valer como oficial, e import
+// publicado no meio da própria cobertura declara dias que ainda não tinham
+// acabado. Esses dias parecem "oficial sem venda"; sinalizamos à parte.
+function importsDoSnapshot(snapshot) {
+  const snap = snapshot || {};
+  return Array.isArray(snap.imports) && snap.imports.length
+    ? snap.imports
+    : (snap.importacao ? [snap.importacao] : []);
+}
+
+function importCobreDia(imp, dia) {
+  if (!imp) return false;
+  const covDe = diaDoRow(imp.coverage_date_from !== undefined && imp.coverage_date_from !== null
+    ? imp.coverage_date_from
+    : imp.coverageDateFrom);
+  const covAte = diaDoRow(imp.coverage_date_to !== undefined && imp.coverage_date_to !== null
+    ? imp.coverage_date_to
+    : imp.coverageDateTo);
+  if (!covDe || !covAte || dia < covDe || dia > covAte) return false;
+  const limites = monthBounds(imp.competencia);
+  if (limites && (dia < limites.inicio || dia > limites.fim)) return false;
+  return true;
+}
+
+// DIA (em São Paulo) da publicação do import: published_at, senão created_at
+// (aceita camelCase). Sem data válida → null.
+function diaPublicacaoDoImport(imp, liveConfig) {
+  if (!imp) return null;
+  const valores = [imp.published_at, imp.publishedAt, imp.created_at, imp.createdAt];
+  for (const valor of valores) {
+    if (valor === undefined || valor === null || valor === "") continue;
+    const iso = toIsoOrNull(valor);
+    if (!iso) continue;
+    try {
+      return liveConfig.hojeLocal(new Date(iso));
+    } catch (_) {
+      return null;
+    }
+  }
+  return null;
+}
+
+function motivoCoberturaNaoComprovadaDoDia(dia, imports, liveConfig) {
+  let cobrindo = 0;
+  for (const imp of imports) {
+    if (!imp) continue;
+    if (!importCobreDia(imp, dia)) continue;
+    cobrindo += 1;
+    const diaPub = diaPublicacaoDoImport(imp, liveConfig);
+    if (diaPub !== null && diaPub > dia) return null;
+  }
+  return cobrindo > 0 ? "publicado_antes_do_fim_do_dia" : "import_sem_cobertura";
+}
+
+function agruparCoberturaNaoComprovada(dias, diasPorFonte, hojeDia, trechosOficiais, liveConfig) {
+  const grupos = [];
+  let atual = null;
+  for (const dia of dias) {
+    if (diasPorFonte[dia] !== "central" || !(dia < hojeDia)) {
+      atual = null;
+      continue;
+    }
+    const imports = [];
+    for (const trecho of trechosOficiais) {
+      if (!trecho) continue;
+      if (dia < trecho.de || dia > trecho.ate) continue;
+      for (const imp of importsDoSnapshot(trecho.snapshot)) imports.push(imp);
+    }
+    const motivo = motivoCoberturaNaoComprovadaDoDia(dia, imports, liveConfig);
+    if (!motivo) {
+      atual = null;
+      continue;
+    }
+    if (atual && atual.motivo === motivo && proximoDia(atual.ate) === dia) {
+      atual.ate = dia;
+    } else {
+      atual = { de: dia, ate: dia, motivo };
+      grupos.push(atual);
+    }
+  }
+  return grupos;
+}
+
+// CORRECOES-2 (F-04) — completude do payload oficial quando não é "complete"
+// (só nomes de fontes; nenhum id interno).
+function normalizarCompletudeOficial(payload) {
+  const completude = payload && payload.completude;
+  if (!completude || typeof completude !== "object") return null;
+  const status = typeof completude.status === "string" && completude.status.trim()
+    ? completude.status.trim()
+    : null;
+  if (!status || status === "complete") return null;
+  const fontesIncompletas = Array.isArray(completude.fontesIncompletas)
+    ? [...new Set(completude.fontesIncompletas
+      .filter((nome) => typeof nome === "string" && nome.trim())
+      .map((nome) => nome.trim()))]
+    : [];
+  return { status, fontesIncompletas };
+}
+
 function resolverDeps(deps = {}) {
   const db = deps.db || pool;
   const readService = deps.centralReadService
@@ -355,6 +456,8 @@ async function carregarVendasHibrido({ cliente, conta, de, ate, hoje } = {}, dep
       incompletoLive: false,
       motivoIncompletoLive: null,
       live: normalizarResumoLive(null),
+      coberturaNaoComprovada: [],
+      completudeOficial: null,
       frescor: {
         consultadoEm: new Date().toISOString(),
         centralPublicadoEm: null,
@@ -651,6 +754,15 @@ async function carregarVendasHibrido({ cliente, conta, de, ate, hoje } = {}, dep
   const alteracoesOficiais = pedidos.filter((p) => p.fonte === "central" && p.alteracaoRecente).length;
   if (alteracoesOficiais > live.alteracoesRecentes) live.alteracoesRecentes = alteracoesOficiais;
 
+  const coberturaNaoComprovada = agruparCoberturaNaoComprovada(
+    dias,
+    diasPorFonte,
+    hojeDia,
+    trechosOficiais,
+    f.liveConfig
+  );
+  const completudeOficial = normalizarCompletudeOficial(payload);
+
   return {
     pedidos,
     produtosCatalogo,
@@ -667,6 +779,8 @@ async function carregarVendasHibrido({ cliente, conta, de, ate, hoje } = {}, dep
     diasComLive: diasComLiveLista,
     fallbackBloqueado,
     falhasOficiais,
+    coberturaNaoComprovada,
+    completudeOficial,
     frescor: {
       consultadoEm: agora.toISOString(),
       centralPublicadoEm,
