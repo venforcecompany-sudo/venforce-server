@@ -474,6 +474,18 @@ function validarPrecoAtacado(precoAtacado, precoNormal) {
 // -----------------------------------------------------------------------------
 function montarAtributo(attr) {
   if (!attr || !attr.id) return null;
+  const valores = [];
+  for (const v of Array.isArray(attr.values) ? attr.values : []) {
+    if (!v || typeof v !== "object") continue;
+    const item = {};
+    if (v.id != null && String(v.id).trim() !== "") item.id = String(v.id).trim();
+    if (v.name != null && String(v.name).trim() !== "") item.name = String(v.name).trim();
+    if (item.id == null && item.name == null) continue;
+    valores.push(item);
+  }
+  if (valores.length >= 2) {
+    return { id: String(attr.id), values: valores };
+  }
   const out = { id: String(attr.id) };
   if (attr.value_id != null && String(attr.value_id).trim() !== "") {
     out.value_id = String(attr.value_id);
@@ -1819,6 +1831,7 @@ module.exports = {
   validarDadosPublicacao,
   validarPrecoAtacado,
   normalizarFaixasPrecoAtacado,
+  montarAtributo,
   montarPayloadItem,
   completarLojaOficial,
   montarPayloadPrecoAtacado,

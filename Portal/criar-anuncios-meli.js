@@ -83,6 +83,7 @@
     pedidosSeller: null, // cache da lista de pedidos ao seller do cliente
     pedidoMsg: null, // { pedidoId, link, mensagem }
     pedidoErro: null, // { rascunhoId, motivo }
+    avisosFicha: null, // [{ rascunhoId, codigo, motivo }] do último POST /pedidos-seller
     revisaoSeller: null, // { pedido, revisao, aviso }
     revisaoOpener: null,
     modalAnteriorFoco: null,
@@ -375,6 +376,7 @@
     CAM.pedidosSeller = null;
     CAM.pedidoMsg = null;
     CAM.pedidoErro = null;
+    CAM.avisosFicha = null;
     CAM.revisaoSeller = null;
     CAM.revisaoOpener = null;
     atualizarUrl();
@@ -514,6 +516,7 @@
     el("cam-editor").hidden = true;
     el("cam-inicio").hidden = false;
     CAM.rascunho = null;
+    CAM.avisosFicha = null;
     invalidarSugestoes();
     atualizarUrl();
     carregarRascunhos();
@@ -545,6 +548,7 @@
     CAM.salvoEm = rascunho.atualizadoEm || null;
     CAM.pendencias = null;
     CAM.pedidoErro = null;
+    CAM.avisosFicha = null;
     CAM.margem = null;
     CAM.promocoes = null;
     atualizarSeloSellerNav();
@@ -730,10 +734,24 @@
     (Array.isArray(attributes) ? attributes : []).forEach(function (a) {
       if (!a || !a.id) return;
       var v = { value_id: a.value_id, value_name: a.value_name };
+      if (Array.isArray(a.values) && a.values.length) {
+        v.values = a.values.map(function (item) {
+          if (!item || typeof item !== "object") return item;
+          var copia = {};
+          if (item.id != null) copia.id = item.id;
+          if (item.name != null) copia.name = item.name;
+          return copia;
+        });
+      }
+      if (a.value_struct && typeof a.value_struct === "object") {
+        v.value_struct = { number: a.value_struct.number, unit: a.value_struct.unit };
+        if (a.value_struct.number != null) v.number = a.value_struct.number;
+        if (a.value_struct.unit != null) v.unit = a.value_struct.unit;
+      }
       var m = texto(a.value_name).match(/^(-?\d+(?:[.,]\d+)?)\s*(\S+)?$/);
       if (m) {
-        v.number = m[1].replace(",", ".");
-        if (m[2]) v.unit = m[2];
+        if (v.number == null) v.number = m[1].replace(",", ".");
+        if (!v.unit && m[2]) v.unit = m[2];
       }
       out[a.id] = v;
     });
@@ -2780,40 +2798,121 @@
     return Array.isArray(CAM.pedidosSeller) ? CAM.pedidosSeller : [];
   }
 
+  function temRespostaCampo(v) {
+    if (v === false || typeof v === "number") return true;
+    if (v == null) return false;
+    if (typeof v === "string") return v.trim() !== "";
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === "object") return Object.keys(v).length > 0;
+    return true;
+  }
+
+  function pedidoTemRespostaFicha(rascunhoId, pedido) {
+    if (!pedido || pedido.status !== "respondido") return false;
+    var resp = (pedido.respostas && pedido.respostas[String(rascunhoId)]) || {};
+    return (Array.isArray(pedido.campos) ? pedido.campos : []).some(function (c) {
+      return c && String(c.rascunhoId) === String(rascunhoId) && c.secao === "ficha" && temRespostaCampo(resp[c.id]);
+    });
+  }
+
+  function rascunhoTemRespostaFichaRespondida(id) {
+    return pedidosDoRascunho(id).some(function (p) { return pedidoTemRespostaFicha(id, p); });
+  }
+
   function atualizarSeloSellerNav() {
-    var link = document.querySelector('.cam-ed-nav a[data-secao="preco"]');
-    if (!link) return;
-    var selo = link.querySelector(".cam-nav-badge-seller");
-    var tem = !!(CAM.rascunho && rascunhoTemPedidoRespondido(CAM.rascunho.id));
-    if (!tem) {
-      if (selo) selo.remove();
-      return;
+    var links = document.querySelectorAll('.cam-ed-nav a[data-secao="preco"], .cam-ed-nav a[data-secao="ficha"]');
+    if (!links.length) return;
+    var id = CAM.rascunho && CAM.rascunho.id;
+    var temPreco = !!(id && rascunhoTemPedidoRespondido(id));
+    var temFicha = !!(id && rascunhoTemRespostaFichaRespondida(id));
+    links.forEach(function (link) {
+      var secao = link.getAttribute("data-secao");
+      var deve = secao === "ficha" ? temFicha : temPreco;
+      var selo = link.querySelector(".cam-nav-badge-seller");
+      if (!deve) {
+        if (selo) selo.remove();
+        return;
+      }
+      if (!selo) {
+        selo = document.createElement("span");
+        selo.className = "cam-nav-badge-seller";
+        selo.textContent = "Seller respondeu";
+        selo.setAttribute("aria-label", "Seller respondeu");
+        link.appendChild(selo);
+      }
+    });
+  }
+
+  function motivosAvisosFicha(rascunhoId) {
+    var lista = Array.isArray(CAM.avisosFicha) ? CAM.avisosFicha : [];
+    return lista.filter(function (a) {
+      return a && String(a.rascunhoId) === String(rascunhoId) && (texto(a.motivo) || texto(a.codigo));
+    }).map(function (a) {
+      var msg = texto(a.motivo);
+      if (msg) return msg;
+      if (a.codigo === "SEM_CATEGORIA") return "A ficha técnica não entrou: escolha a categoria do anúncio.";
+      if (a.codigo === "FICHA_INDISPONIVEL") return "A ficha técnica não entrou: não foi possível ler a categoria no Mercado Livre.";
+      return texto(a.codigo);
+    });
+  }
+
+  function htmlAvisosFicha(rascunhoId) {
+    var avisos = motivosAvisosFicha(rascunhoId);
+    if (!avisos.length) return "";
+    return '<div class="cam-pedido-avisos" role="status">' +
+      avisos.map(function (m) {
+        return '<p class="cam-pedido-aviso is-warning">' + escapeHtml(m) + "</p>";
+      }).join("") + "</div>";
+  }
+
+  function resumoFichaPedido(pedido, rascunhoId) {
+    if (!pedido || (pedido.status !== "aberto" && pedido.status !== "respondido")) return "";
+    var ficha = (Array.isArray(pedido.campos) ? pedido.campos : []).filter(function (c) {
+      return c && String(c.rascunhoId) === String(rascunhoId) && c.secao === "ficha";
+    });
+    if (!ficha.length) return "";
+    var obrigatorios = ficha.filter(function (c) { return !!c.obrigatorio; });
+    var opcionais = ficha.filter(function (c) { return !c.obrigatorio; });
+    if (pedido.status === "aberto") {
+      var total = obrigatorios.length + opcionais.length;
+      return "Ficha técnica: " + obrigatorios.length + (obrigatorios.length === 1 ? " obrigatório" : " obrigatórios") +
+        " e " + opcionais.length + (opcionais.length === 1 ? " opcional" : " opcionais") +
+        (total === 1 ? " pedido" : " pedidos");
     }
-    if (!selo) {
-      selo = document.createElement("span");
-      selo.className = "cam-nav-badge-seller";
-      selo.textContent = "Seller respondeu";
-      selo.setAttribute("aria-label", "Seller respondeu");
-      link.appendChild(selo);
+    var resp = (pedido.respostas && pedido.respostas[String(rascunhoId)]) || {};
+    function contarRespondidos(lista) {
+      return lista.filter(function (c) { return temRespostaCampo(resp[c.id]); }).length;
     }
+    var partes = [];
+    if (obrigatorios.length) {
+      partes.push(contarRespondidos(obrigatorios) + " de " + obrigatorios.length + (obrigatorios.length === 1 ? " obrigatório" : " obrigatórios"));
+    }
+    if (opcionais.length) {
+      partes.push(contarRespondidos(opcionais) + " de " + opcionais.length + (opcionais.length === 1 ? " opcional" : " opcionais"));
+    }
+    return "Ficha técnica: " + partes.join(" · ") + " respondidos";
   }
 
   function htmlBlocoPedidoSeller() {
     var id = CAM.rascunho && CAM.rascunho.id;
     if (!id) return "";
     var pedido = pedidoAtualDoRascunho(id);
+    var avisos = htmlAvisosFicha(id);
     var erro = CAM.pedidoErro && String(CAM.pedidoErro.rascunhoId) === String(id) ? CAM.pedidoErro.motivo : "";
     if (!pedido || (pedido.status !== "aberto" && pedido.status !== "respondido")) {
       return '<div class="cam-pend-pedido" id="cam-pend-pedido">' +
         '<button type="button" class="vf-btn vf-btn--secondary vf-btn--sm cam-pedido-pedir">Pedir ao seller</button>' +
+        avisos +
         (erro ? '<p class="cam-pedido-aviso is-danger" role="alert">' + escapeHtml(erro) + "</p>" : "") +
         "</div>";
     }
+    var resumo = resumoFichaPedido(pedido, id);
     if (pedido.status === "aberto") {
       var msg = CAM.pedidoMsg && String(CAM.pedidoMsg.pedidoId) === String(pedido.id) ? CAM.pedidoMsg : null;
       var ate = formatarDataBr(pedido.expiraEm);
       var html = '<div class="cam-pend-pedido" id="cam-pend-pedido" data-pedido="' + escapeHtml(pedido.id) + '">' +
-        '<p class="cam-pedido-status">Aguardando o seller' + (ate ? " · vale até " + escapeHtml(ate) : "") + "</p>";
+        '<p class="cam-pedido-status">Aguardando o seller' + (ate ? " · vale até " + escapeHtml(ate) : "") + "</p>" +
+        (resumo ? '<p class="cam-pedido-resumo">' + escapeHtml(resumo) + "</p>" : "");
       if (msg && msg.link) {
         html += '<label class="vf-field__label" for="cam-pedido-link">Link para o seller</label>' +
           '<input type="text" id="cam-pedido-link" class="vf-input cam-pedido-link" readonly value="' + escapeHtml(msg.link) + '">';
@@ -2825,13 +2924,16 @@
           : "") +
         '<button type="button" class="vf-btn vf-btn--ghost vf-btn--sm cam-pedido-cancelar" data-pedido="' + escapeHtml(pedido.id) + '">Cancelar pedido</button>' +
         "</div>" +
+        avisos +
         (erro ? '<p class="cam-pedido-aviso is-danger" role="alert">' + escapeHtml(erro) + "</p>" : "") +
         "</div>";
       return html;
     }
     return '<div class="cam-pend-pedido" id="cam-pend-pedido" data-pedido="' + escapeHtml(pedido.id) + '">' +
       '<p class="cam-pedido-status">O seller respondeu</p>' +
+      (resumo ? '<p class="cam-pedido-resumo">' + escapeHtml(resumo) + "</p>" : "") +
       '<button type="button" class="vf-btn vf-btn--primary vf-btn--sm cam-pedido-revisar" data-pedido="' + escapeHtml(pedido.id) + '">Revisar e aplicar</button>' +
+      avisos +
       "</div>";
   }
 
@@ -2848,11 +2950,13 @@
         body: { clienteSlug: CAM.clienteSlug, rascunhoIds: [id] },
       });
       var data = resp.data || {};
+      if (Array.isArray(data.avisosFicha)) CAM.avisosFicha = data.avisosFicha;
       if (!resp.ok || !data.ok) {
         CAM.pedidoErro = { rascunhoId: id, motivo: data.motivo || "Não foi possível pedir ao seller." };
         renderPendencias();
         return;
       }
+      if (!Array.isArray(data.avisosFicha)) CAM.avisosFicha = [];
       var ignorados = Array.isArray(data.ignorados) ? data.ignorados : [];
       var ignorado = ignorados.find(function (x) { return x && String(x.rascunhoId) === String(id); });
       if (ignorado) {
@@ -2942,9 +3046,31 @@
     if (data.pedido) atualizarPedidoNoCache(data.pedido);
     CAM.pedidoMsg = null;
     CAM.pedidoErro = null;
+    CAM.avisosFicha = null;
     toast("Pedido ao seller cancelado.");
     if (CAM.pendencias) renderPendencias();
     else atualizarSeloSellerNav();
+  }
+
+  function revisaoTextoValor(v) {
+    return v == null || v === "" ? "—" : String(v);
+  }
+
+  function revisaoSemResposta(v) {
+    return revisaoTextoValor(v).trim() === "—";
+  }
+
+  function htmlRevisaoItem(it) {
+    var de = revisaoTextoValor(it.de);
+    var para = revisaoTextoValor(it.para);
+    var marcas = "";
+    if (it.sobrescreve) marcas += '<span class="cam-revisao-marca">Substitui o valor atual</span>';
+    if (it.bloqueado) marcas += '<span class="cam-revisao-bloqueado">Não será aplicado: ' + escapeHtml(it.bloqueado) + "</span>";
+    return '<div class="cam-revisao-item">' +
+      '<dt class="cam-revisao-rotulo">' + escapeHtml(it.rotulo || it.id || "") + "</dt>" +
+      '<dd class="cam-revisao-valores"><span class="cam-revisao-de">' + escapeHtml(de) +
+      '</span><span class="cam-revisao-seta" aria-hidden="true"> → </span><span class="cam-revisao-para">' + escapeHtml(para) + "</span>" +
+      marcas + "</dd></div>";
   }
 
   function renderRevisaoSeller() {
@@ -2964,20 +3090,41 @@
     if (!grupos.length) html += '<p class="vf-field__hint">Nenhuma resposta para aplicar.</p>';
     html += grupos.map(function (g) {
       var atual = String(g && g.rascunhoId) === String(atualId);
-      var itens = Array.isArray(g && g.itens) ? g.itens : [];
+      var itens = Array.isArray(g && g.itens) ? g.itens.filter(function (it) { return it && typeof it === "object"; }) : [];
+      var dados = itens.filter(function (it) { return it.secao !== "ficha"; });
+      var ficha = itens.filter(function (it) { return it.secao === "ficha"; });
+      var conteudo = "";
+      if (dados.length) {
+        conteudo += '<dl class="cam-revisao-itens">' + dados.map(htmlRevisaoItem).join("") + "</dl>";
+      }
+      if (ficha.length) {
+        var obrigatorios = ficha.filter(function (it) { return !!it.obrigatorio; });
+        var opcionais = ficha.filter(function (it) { return !it.obrigatorio; });
+        var opcionaisRespondidos = opcionais.filter(function (it) { return !revisaoSemResposta(it.para); });
+        var semResposta = opcionais.length - opcionaisRespondidos.length;
+        var fichaHtml = '<div class="cam-revisao-ficha"><h4 class="cam-revisao-ficha-titulo">Ficha técnica</h4>';
+        if (obrigatorios.length) {
+          fichaHtml += '<h5 class="cam-revisao-subtitulo">Obrigatórios</h5>' +
+            '<dl class="cam-revisao-itens">' + obrigatorios.map(htmlRevisaoItem).join("") + "</dl>";
+        }
+        if (opcionais.length) {
+          fichaHtml += '<h5 class="cam-revisao-subtitulo">Opcionais</h5>';
+          if (opcionaisRespondidos.length) {
+            fichaHtml += '<dl class="cam-revisao-itens">' + opcionaisRespondidos.map(htmlRevisaoItem).join("") + "</dl>";
+          }
+          if (semResposta > 0) {
+            fichaHtml += '<p class="cam-revisao-opcionais-vazios">' + semResposta +
+              (semResposta === 1 ? " opcional sem resposta" : " opcionais sem resposta") + "</p>";
+          }
+        }
+        fichaHtml += "</div>";
+        conteudo += fichaHtml;
+      }
+      if (!itens.length) conteudo = '<p class="vf-field__hint">Nenhuma resposta.</p>';
       return '<section class="cam-revisao-grupo" data-rascunho-id="' + escapeHtml(g && g.rascunhoId) + '">' +
         '<div class="cam-revisao-titulo"><h3>' + escapeHtml((g && g.titulo) || "Sem título") + "</h3>" +
         (atual ? '<span class="vf-tag is-info">Este anúncio</span>' : "") + "</div>" +
-        (itens.length
-          ? '<dl class="cam-revisao-itens">' + itens.map(function (it) {
-              var de = it.de == null || it.de === "" ? "—" : String(it.de);
-              var para = it.para == null || it.para === "" ? "—" : String(it.para);
-              return '<div class="cam-revisao-item">' +
-                '<dt class="cam-revisao-rotulo">' + escapeHtml(it.rotulo || it.id || "") + "</dt>" +
-                '<dd class="cam-revisao-valores"><span class="cam-revisao-de">' + escapeHtml(de) +
-                '</span><span class="cam-revisao-seta" aria-hidden="true"> → </span><span class="cam-revisao-para">' + escapeHtml(para) + "</span></dd></div>";
-            }).join("") + "</dl>"
-          : '<p class="vf-field__hint">Nenhuma resposta.</p>') +
+        conteudo +
         "</section>";
     }).join("");
     box.innerHTML = html;
@@ -3104,7 +3251,16 @@
         CAM.sujo = false;
         clearTimeout(CAM.salvarTimer);
         CAM.salvarTimer = null;
-        toast("Respostas do seller aplicadas.");
+        var naoAplicados = 0;
+        (Array.isArray(data.aplicados) ? data.aplicados : []).forEach(function (a) {
+          if (a && Array.isArray(a.naoAplicados)) naoAplicados += a.naoAplicados.length;
+        });
+        if (naoAplicados > 0) {
+          toast("Respostas do seller aplicadas. " + naoAplicados +
+            (naoAplicados === 1 ? " campo não foi aplicado." : " campos não foram aplicados."), "warning");
+        } else {
+          toast("Respostas do seller aplicadas.");
+        }
         await recarregarRascunhoAposAplicar();
         return;
       }
@@ -3166,9 +3322,16 @@
             (i.detalhe ? '<span class="cam-pend-detalhe">' + escapeHtml(i.detalhe) + "</span>" : "") + "</span></li>";
         }).join("") + "</ul></div>";
     });
-    var temSeller = itens.some(function (i) { return i.quem === "seller"; });
-    if (temSeller && CAM.rascunho) html += htmlBlocoPedidoSeller();
+    var pedidoAtual = CAM.rascunho ? pedidoAtualDoRascunho(CAM.rascunho.id) : null;
+    var temPedidoSeller = !!(pedidoAtual && (pedidoAtual.status === "aberto" || pedidoAtual.status === "respondido"));
+    var temSeller = itens.some(function (i) { return i && i.quem === "seller"; });
+    var temItemFicha = itens.some(function (i) { return i && i.secao === "ficha"; });
+    var mostrarBlocoPedido = !!(CAM.rascunho && !somenteLeitura() && (
+      temSeller || temItemFicha || (p && Number(p.opcionaisVazios) > 0) || temPedidoSeller
+    ));
+    var blocoPedido = mostrarBlocoPedido ? htmlBlocoPedidoSeller() : "";
     if (!itens.length) html = '<p class="cam-pend-ok">Nada pendente. Valide no ML para conferir antes de publicar.</p>';
+    if (blocoPedido) html += blocoPedido;
     if (p && !p.fichaCarregada && CAM.categoryId) {
       html += '<p class="vf-field__hint">A ficha técnica da categoria não pôde ser conferida agora.</p>';
     }

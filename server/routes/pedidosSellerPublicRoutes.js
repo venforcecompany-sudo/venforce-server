@@ -1,20 +1,20 @@
 // server/routes/pedidosSellerPublicRoutes.js
 // -----------------------------------------------------------------------------
 // Link do seller (upagem ML) — rotas PÚBLICAS, sem login. O seller abre
-// /pedido-seller.html?token=... e responde custo, estoque, código de barras e
-// medidas da caixa. Mesmo padrão de /public/entregas/:token
+// /pedido-seller.html?token=... e responde custo, estoque, código de barras,
+// medidas da caixa e a ficha técnica. Mesmo padrão de /public/entregas/:token
 // (entregasClienteRoutes.js): o token de 64 hex é a única credencial.
 //
 //   GET  /public/pedidos-seller/:token
 //   POST /public/pedidos-seller/:token/responder
 //
 // Limitador em memória (por processo, como o da troca de senha em
-// meRoutes.js): por IP, 120 chamadas a cada 15 min nas duas rotas e 20
+// meRoutes.js): por IP, 600 chamadas a cada 15 min nas duas rotas e 20
 // respostas 404 (token errado) a cada 15 min. PREMISSA: o serviço roda em UM
 // processo (Render, 1 instância, WEB_CONCURRENCY=1); com mais instâncias as
 // contagens não se somam e o limite precisa de armazenamento compartilhado.
 //
-// Corpo: o index.js monta `parserCorpo` (express.json de 64 KB) em
+// Corpo: o index.js monta `parserCorpo` (express.json de 512 KB) em
 // /public/pedidos-seller ANTES do express.json global de 20 MB, então o
 // limite vale por bytes lidos, com ou sem Content-Length (chunked).
 // As respostas NÃO vão para os rascunhos aqui: a operação revisa e aplica.
@@ -25,12 +25,12 @@ const ctrl = require("../controllers/meliPedidosSellerController");
 const router = express.Router();
 
 const JANELA_MS = 15 * 60 * 1000;
-const MAX_CHAMADAS = 120;
+const MAX_CHAMADAS = 600; // cada campo salvo é uma chamada; a ficha técnica tem dezenas por produto
 const MAX_NAO_ENCONTRADOS = 20;
 const MAX_IPS = 10000;
-const MAX_CHAMADAS_SOCKET = 1200; // sem cabeçalho confiável: todos dividem o socket do proxy
+const MAX_CHAMADAS_SOCKET = 6000; // sem cabeçalho confiável: todos dividem o socket do proxy
 const MAX_NAO_ENCONTRADOS_SOCKET = 200;
-const MAX_CORPO_BYTES = 64 * 1024;
+const MAX_CORPO_BYTES = 512 * 1024;
 const IP_VALIDO = /^[0-9A-Fa-f:.]{2,45}$/;
 // Cabeçalhos que a borda (Cloudflare na frente do Render) SOBRESCREVE com o
 // IP de quem conectou — mesma convenção de shopeeJornadaController.ipDe.
@@ -106,9 +106,9 @@ function limitarPedidosSeller(req, res, next) {
   return next();
 }
 
-// Parser próprio do caminho público: lê no máximo 64 KB (conta os bytes
+// Parser próprio do caminho público: lê no máximo 512 KB (conta os bytes
 // recebidos, não só o Content-Length declarado) e responde JSON uniforme.
-const _json64 = express.json({ limit: MAX_CORPO_BYTES });
+const _jsonPublico = express.json({ limit: MAX_CORPO_BYTES });
 function erroDoParser(err, req, res, next) {
   if (err && (err.type === "entity.too.large" || err.status === 413)) {
     return res.status(413).json({ ok: false, codigo: "CORPO_GRANDE", motivo: "Respostas grandes demais." });
@@ -118,7 +118,7 @@ function erroDoParser(err, req, res, next) {
   }
   return next(err);
 }
-const parserCorpo = [_json64, erroDoParser];
+const parserCorpo = [_jsonPublico, erroDoParser];
 
 router.get("/public/pedidos-seller/:token", limitarPedidosSeller, ctrl.publicoLer);
 router.post("/public/pedidos-seller/:token/responder", limitarPedidosSeller, ctrl.publicoResponder);

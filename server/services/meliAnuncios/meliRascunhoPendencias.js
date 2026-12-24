@@ -36,6 +36,10 @@ const ATRIBUTOS_EMBALAGEM = new Set([
 // (o ML calcula, ou são só leitura).
 const TAGS_IGNORADAS = ["read_only", "hidden", "fixed", "others"];
 
+// Atributos que nunca viram campo da ficha (os de embalagem são campos atuais
+// do seller; os demais são internos do ML).
+const ATRIBUTOS_FORA_DA_FICHA = new Set(["EMPTY_GTIN_REASON", "SELLER_SKU"]);
+
 const FOTOS_RECOMENDADAS = 3;
 
 function texto(v) {
@@ -68,6 +72,55 @@ function temSaleTerm(dados, id) {
 function ignorarAtributo(attr) {
   const tags = (attr && attr.tags) || {};
   return TAGS_IGNORADAS.some((t) => tags[t]);
+}
+
+function idsEmCombinacoesDeVariacoes(dados) {
+  const ids = new Set();
+  const variacoes = Array.isArray(dados && dados.variations) ? dados.variations : [];
+  for (const v of variacoes) {
+    if (!v) continue;
+    const combos = Array.isArray(v.attribute_combinations) ? v.attribute_combinations : [];
+    for (const c of combos) if (c && c.id != null) ids.add(String(c.id));
+  }
+  return ids;
+}
+
+/**
+ * Atributos da categoria que entram como campo da ficha (contrato §1):
+ * vazios, fora do filtro `ignorarAtributo`, sem embalagem/EMPTY_GTIN_REASON/
+ * SELLER_SKU e que não sejam eixo de variação. O GTIN opcional elegível também
+ * sai daqui (vira o campo atual `atributo:GTIN` na montagem do pedido).
+ *
+ * @param {object} dados
+ * @param {Array} atributosCategoria
+ * @returns {Array}
+ */
+function atributosVaziosDaFicha(dados, atributosCategoria) {
+  const d = dados || {};
+  if (!Array.isArray(atributosCategoria)) return [];
+  const preenchidos = mapaDeAtributos(d.attributes);
+  const variacoes = (Array.isArray(d.variations) ? d.variations : []).filter(Boolean);
+  const eixos = idsEmCombinacoesDeVariacoes(d);
+  const out = [];
+  for (const attr of atributosCategoria) {
+    if (!attr || !attr.id) continue;
+    const id = String(attr.id);
+    if (ATRIBUTOS_EMBALAGEM.has(id) || ATRIBUTOS_FORA_DA_FICHA.has(id)) continue;
+    if (ignorarAtributo(attr)) continue;
+    if (preenchidos.has(id)) continue;
+    if (eixos.has(id)) continue;
+    if (id === "GTIN") {
+      // GTIN nunca é campo da ficha: o opcional (sem justificativa e sem
+      // variações) entra como o campo atual `atributo:GTIN`.
+      if (attr.required) continue;
+      if (variacoes.length) continue;
+      if (preenchidos.has("EMPTY_GTIN_REASON")) continue;
+      out.push(attr);
+      continue;
+    }
+    out.push(attr);
+  }
+  return out;
 }
 
 /**
@@ -218,6 +271,7 @@ function calcularPendencias(dados, contexto = {}) {
 
 module.exports = {
   calcularPendencias,
+  atributosVaziosDaFicha,
   ATRIBUTOS_DO_SELLER,
   FOTOS_RECOMENDADAS,
 };

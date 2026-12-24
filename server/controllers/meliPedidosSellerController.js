@@ -15,6 +15,15 @@ const MAX_RASCUNHOS_POR_PEDIDO = 50;
 const MOTIVO_RASCUNHO_NAO_ENCONTRADO = "Rascunho não encontrado.";
 const MOTIVO_RASCUNHO_NAO_EDITAVEL = "Rascunho não está em edição.";
 const MOTIVO_SEM_CAMPOS_DO_SELLER = "Nenhum campo do seller pendente.";
+const MOTIVO_SEM_CATEGORIA = "A ficha técnica não entrou: escolha a categoria do anúncio.";
+const MOTIVO_FICHA_INDISPONIVEL =
+  "A ficha técnica não entrou: não foi possível ler a categoria no Mercado Livre.";
+
+function motivoCamposFora(nomes) {
+  return `${nomes.length} campo(s) da ficha técnica não entraram no pedido: ${nomes
+    .slice(0, 5)
+    .join(", ")}.`;
+}
 
 function clienteSlugDe(req) {
   const q = req.query && String(req.query.clienteSlug ?? "").trim();
@@ -85,21 +94,33 @@ function normalizarRascunhoIds(bruto) {
 async function pendenciasDoRascunho(clienteId, rascunho) {
   const dados = rascunho.dados || {};
   const status = await criacaoService.obterStatusConta(clienteId, rascunho.clienteContaId);
+  const temCategoria = String(dados.category_id == null ? "" : dados.category_id).trim() !== "";
   let atributosCategoria = null;
-  if (status.ok && status.mlUserId && dados.category_id) {
+  let avisoCodigo = null;
+  if (!temCategoria) {
+    avisoCodigo = "SEM_CATEGORIA";
+  } else if (!status || !status.ok || !status.mlUserId) {
+    avisoCodigo = "FICHA_INDISPONIVEL";
+  } else {
     try {
       const r = await criacaoService.obterAtributosCategoria(clienteId, dados.category_id, status.mlUserId);
-      if (r && r.ok) atributosCategoria = r.atributos;
+      if (r && r.ok) {
+        atributosCategoria = Array.isArray(r.atributos) ? r.atributos : [];
+      } else {
+        avisoCodigo = "FICHA_INDISPONIVEL";
+      }
     } catch (_) {
       atributosCategoria = null;
+      avisoCodigo = "FICHA_INDISPONIVEL";
     }
   }
   const dadosConta = criacaoService.completarLojaOficial(dados, status);
-  return calcularPendencias(dadosConta, {
-    lojaOficialObrigatoria: !!status.contaMarca,
+  const pendencias = calcularPendencias(dadosConta, {
+    lojaOficialObrigatoria: !!(status && status.contaMarca),
     atributosCategoria,
-    modeloUserProducts: !!status.modeloUserProducts,
+    modeloUserProducts: !!(status && status.modeloUserProducts),
   });
+  return { pendencias, atributosCategoria, avisoCodigo };
 }
 
 async function lerRascunhosDoPedido(pedido, clienteId) {
@@ -118,6 +139,7 @@ async function lerRascunhosDoPedido(pedido, clienteId) {
 
 // POST /criacao/pedidos-seller { clienteSlug, rascunhoIds }
 async function criar(req, res) {
+  let avisosFicha = [];
   try {
     const cliente = await resolverClienteOu404(req, res);
     if (!cliente) return;
@@ -146,8 +168,33 @@ async function criar(req, res) {
         ignorados.push({ rascunhoId, motivo: MOTIVO_RASCUNHO_NAO_EDITAVEL });
         continue;
       }
-      const pendencias = await pendenciasDoRascunho(cliente.id, rascunho);
-      const campos = pedidosService.camposDasPendencias(rascunhoId, pendencias.itens || []);
+      const { pendencias, atributosCategoria, avisoCodigo } = await pendenciasDoRascunho(
+        cliente.id,
+        rascunho
+      );
+      const camposPendencia = pedidosService.camposDasPendencias(rascunhoId, pendencias.itens || []);
+      const camposFicha = [];
+      if (atributosCategoria) {
+        const ficha = pedidosService.camposDaFicha(
+          rascunhoId,
+          rascunho.dados || {},
+          atributosCategoria
+        );
+        for (const c of ficha.campos || []) camposFicha.push(c);
+        if (ficha.fora && ficha.fora.length) {
+          avisosFicha.push({
+            rascunhoId,
+            codigo: "CAMPOS_FORA",
+            motivo: motivoCamposFora(ficha.fora),
+          });
+        }
+      } else if (avisoCodigo === "SEM_CATEGORIA") {
+        avisosFicha.push({ rascunhoId, codigo: "SEM_CATEGORIA", motivo: MOTIVO_SEM_CATEGORIA });
+      } else if (avisoCodigo === "FICHA_INDISPONIVEL") {
+        avisosFicha.push({ rascunhoId, codigo: "FICHA_INDISPONIVEL", motivo: MOTIVO_FICHA_INDISPONIVEL });
+      }
+      const ids = new Set(camposPendencia.map((c) => c.id));
+      const campos = camposPendencia.concat(camposFicha.filter((c) => !ids.has(c.id)));
       if (!campos.length) {
         ignorados.push({ rascunhoId, motivo: MOTIVO_SEM_CAMPOS_DO_SELLER });
         continue;
@@ -159,6 +206,7 @@ async function criar(req, res) {
         ok: false,
         codigo: "SEM_CAMPOS_DO_SELLER",
         motivo: "Nenhum dos rascunhos tem campos para o seller.",
+        avisosFicha,
       });
     }
     const resultado = await pedidosService.criarOuAmpliarPedido({
@@ -173,8 +221,17 @@ async function criar(req, res) {
       pedido: resultado.pedido,
       incluidos: resultado.incluidos || [],
       ignorados,
+      avisosFicha,
     });
   } catch (err) {
+    if (err && err.statusCode === 400 && err.codigo === "SEM_CAMPOS_DO_SELLER") {
+      return res.status(400).json({
+        ok: false,
+        codigo: err.codigo,
+        motivo: err.message,
+        avisosFicha,
+      });
+    }
     return tratarErro(res, err, "pedidosSeller.criar");
   }
 }

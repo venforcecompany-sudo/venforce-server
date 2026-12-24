@@ -8,6 +8,7 @@
 const crypto = require("crypto");
 const rascunhosService = require("./meliRascunhosService");
 const anunciosService = require("./meliAnunciosService");
+const { atributosVaziosDaFicha } = require("./meliRascunhoPendencias");
 
 const _dbModule = require("../../config/database");
 const db =
@@ -26,7 +27,11 @@ const STATUS = Object.freeze({
 const TOKEN_RE = /^[0-9a-f]{64}$/;
 const LIMITE_LISTA = 50;
 const LIMITE_PRODUTOS = 200;
-const LIMITE_CAMPOS_POR_PRODUTO = 20;
+const LIMITE_CAMPOS_POR_PRODUTO = 200;
+const LIMITE_CAMPOS_FICHA = 150;
+const TETO_OPCOES_LIVRES = 50;
+const TETO_OPCOES_FECHADAS = 1000;
+const CHAVES_DA_FICHA = ["secao", "categoriaId", "livre", "opcoes", "unidades", "unidadePadrao", "max"];
 const MOTIVO_NAO_ENCONTRADO = "Link inválido ou expirado.";
 const MOTIVO_PEDIDO_FECHADO = "Este pedido já foi fechado.";
 const MOTIVO_RESPOSTAS_ENVIADAS = "Estas respostas já foram enviadas.";
@@ -157,9 +162,237 @@ function camposDasPendencias(rascunhoId, itensPendencia) {
   return out;
 }
 
+function normalizarNomeBooleano(nome) {
+  const s = String(nome == null ? "" : nome)
+    .trim()
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+  if (s === "sim" || s === "yes") return "sim";
+  if (s === "nao" || s === "no") return "nao";
+  return null;
+}
+
+function normalizarOpcoes(values) {
+  const out = [];
+  const vistos = new Set();
+  for (const v of Array.isArray(values) ? values : []) {
+    if (!v) continue;
+    const id = v.id == null ? "" : String(v.id).trim();
+    const nome = v.name == null ? "" : String(v.name).trim();
+    if (!id && !nome) continue;
+    const chave = `${id || nome}`;
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    out.push({ id: id || nome, nome: nome || id });
+  }
+  return out;
+}
+
+function normalizarUnidades(allowedUnits) {
+  const out = [];
+  const vistos = new Set();
+  for (const u of Array.isArray(allowedUnits) ? allowedUnits : []) {
+    if (u == null) continue;
+    let id = "";
+    let nome = "";
+    if (typeof u === "string") {
+      id = u.trim();
+      nome = id;
+    } else if (typeof u === "object") {
+      id = String(u.id != null ? u.id : u.name != null ? u.name : "").trim();
+      nome = String(u.name != null ? u.name : u.id != null ? u.id : "").trim();
+    }
+    if (!id && !nome) continue;
+    const chave = id || nome;
+    if (vistos.has(chave)) continue;
+    vistos.add(chave);
+    out.push({ id: id || nome, nome: nome || id });
+  }
+  return out;
+}
+
+function normalizarUnidadePadrao(defaultUnit, unidades) {
+  if (defaultUnit == null) return null;
+  let id = "";
+  if (typeof defaultUnit === "string") id = defaultUnit.trim();
+  else if (typeof defaultUnit === "object") {
+    id = String(defaultUnit.id != null ? defaultUnit.id : defaultUnit.name != null ? defaultUnit.name : "").trim();
+  }
+  if (!id) return null;
+  const achada = (Array.isArray(unidades) ? unidades : []).find((u) => u && String(u.id) === id);
+  return achada ? achada.id : null;
+}
+
+function eBooleanoSimNao(opcoes) {
+  if (!Array.isArray(opcoes) || opcoes.length !== 2) return false;
+  const vistos = new Set();
+  for (const o of opcoes) {
+    const n = normalizarNomeBooleano(o && o.nome);
+    if (!n) return false;
+    vistos.add(n);
+  }
+  return vistos.size === 2 && vistos.has("sim") && vistos.has("nao");
+}
+
+function maxDoAtributo(attr) {
+  const bruto = Number(attr && attr.value_max_length);
+  const base = Number.isFinite(bruto) && bruto > 0 ? bruto : 255;
+  return Math.min(base, 1000);
+}
+
+function montarCampoDaFicha(rascunhoId, dados, attr) {
+  const ridBruto = Number(rascunhoId);
+  const rid = Number.isInteger(ridBruto) ? ridBruto : rascunhoId;
+  const attrId = String(attr.id);
+  const categoriaId = texto(dados && dados.category_id);
+  const rotulo = texto(attr.name) || attrId;
+  if (attrId === "GTIN") {
+    if (attr.required) return { fora: rotulo };
+    const def = CAMPOS_DO_SELLER["atributo:GTIN"];
+    return {
+      campo: {
+        rascunhoId: rid,
+        id: "atributo:GTIN",
+        rotulo: def.rotulo,
+        tipo: def.tipo,
+        unidade: def.unidade,
+        obrigatorio: false,
+      },
+    };
+  }
+  const vt = attr.value_type;
+  const multivalued = !!(attr.tags && attr.tags.multivalued);
+  const opcoesBase = normalizarOpcoes(attr.values);
+  const temValues = opcoesBase.length > 0;
+  let tipo = null;
+  let livre = false;
+  let opcoes = [];
+  let unidades = [];
+  let unidadePadrao = null;
+  let max = null;
+
+  if (vt === "number") {
+    tipo = "numero";
+  } else if (vt === "number_unit") {
+    unidades = normalizarUnidades(attr.allowed_units);
+    if (!unidades.length) return { fora: rotulo };
+    tipo = "numero_unidade";
+    unidadePadrao = normalizarUnidadePadrao(attr.default_unit, unidades);
+  } else if (vt === "boolean") {
+    if (!temValues) return { fora: rotulo };
+    if (eBooleanoSimNao(opcoesBase)) {
+      tipo = "booleano";
+      opcoes = opcoesBase.slice();
+      livre = false;
+    } else {
+      tipo = "lista";
+      livre = false;
+      opcoes = opcoesBase.slice();
+      max = maxDoAtributo(attr);
+    }
+  } else if (vt === "list" || vt === "string") {
+    max = maxDoAtributo(attr);
+    if (multivalued) {
+      tipo = "multi";
+      livre = vt === "string" || !temValues;
+      opcoes = opcoesBase.slice();
+    } else if (temValues) {
+      tipo = "lista";
+      livre = vt === "string";
+      opcoes = opcoesBase.slice();
+    } else {
+      tipo = "texto";
+      livre = false;
+      opcoes = [];
+    }
+  } else {
+    return { fora: rotulo };
+  }
+
+  if (tipo === "lista" || tipo === "multi") {
+    if (livre) opcoes = opcoes.slice(0, TETO_OPCOES_LIVRES);
+    else if (opcoes.length > TETO_OPCOES_FECHADAS) return { fora: rotulo };
+  }
+
+  return {
+    campo: {
+      rascunhoId: rid,
+      id: `atributo:${attrId}`,
+      rotulo,
+      tipo,
+      unidade: null,
+      obrigatorio: !!attr.required,
+      secao: "ficha",
+      categoriaId,
+      livre,
+      opcoes,
+      unidades,
+      unidadePadrao,
+      max,
+    },
+  };
+}
+
+function camposDaFicha(rascunhoId, dados, atributosCategoria) {
+  const d = dados || {};
+  const candidatos = atributosVaziosDaFicha(d, atributosCategoria);
+  const decisoes = [];
+  let gtinAtual = null;
+  for (const attr of candidatos) {
+    const r = montarCampoDaFicha(rascunhoId, d, attr);
+    if (r.campo) {
+      if (r.campo.secao === "ficha") decisoes.push({ campo: r.campo });
+      else gtinAtual = r.campo;
+    } else {
+      decisoes.push({ fora: r.fora });
+    }
+  }
+  const ficha = decisoes.filter((x) => x.campo).map((x) => x.campo);
+  const obrigatorios = ficha.filter((c) => c.obrigatorio);
+  const opcionais = ficha.filter((c) => !c.obrigatorio);
+  const selecionados = obrigatorios.slice(0, LIMITE_CAMPOS_FICHA);
+  const sobra = LIMITE_CAMPOS_FICHA - selecionados.length;
+  if (sobra > 0) selecionados.push(...opcionais.slice(0, sobra));
+  const selecionadosSet = new Set(selecionados);
+  const fora = [];
+  for (const dec of decisoes) {
+    if (dec.fora) fora.push(dec.fora);
+    else if (dec.campo && !selecionadosSet.has(dec.campo)) fora.push(dec.campo.rotulo);
+  }
+  const campos = [];
+  if (gtinAtual) campos.push(gtinAtual);
+  campos.push(...selecionados);
+  return { campos, fora };
+}
+
 function normalizarRespostasJson(valor) {
   if (!valor || typeof valor !== "object" || Array.isArray(valor)) return {};
   return valor;
+}
+
+function campoDto(c) {
+  if (!c || typeof c !== "object") return c;
+  if (c.secao === "ficha") {
+    return {
+      rascunhoId: c.rascunhoId,
+      id: c.id,
+      rotulo: c.rotulo,
+      tipo: c.tipo,
+      unidade: c.unidade === undefined ? null : c.unidade,
+      obrigatorio: !!c.obrigatorio,
+      secao: "ficha",
+      categoriaId: c.categoriaId,
+    };
+  }
+  return {
+    rascunhoId: c.rascunhoId,
+    id: c.id,
+    rotulo: c.rotulo,
+    tipo: c.tipo,
+    unidade: c.unidade === undefined ? null : c.unidade,
+    obrigatorio: !!c.obrigatorio,
+  };
 }
 
 function paraPedido(row) {
@@ -167,7 +400,7 @@ function paraPedido(row) {
   const rascunhoIds = Array.isArray(row.rascunho_ids)
     ? row.rascunho_ids.map((n) => Number(n))
     : [];
-  const campos = Array.isArray(row.campos_json) ? row.campos_json : [];
+  const campos = (Array.isArray(row.campos_json) ? row.campos_json : []).map(campoDto);
   const respostas = normalizarRespostasJson(row.respostas_json);
   const token = row.token;
   return {
@@ -243,14 +476,16 @@ function normalizarEntradas(entradas) {
     for (const c of Array.isArray(e.campos) ? e.campos : []) {
       if (!c || !c.id || vistos.has(c.id)) continue;
       vistos.add(c.id);
-      arr.push({
+      const campo = {
         rascunhoId: rid,
         id: c.id,
         rotulo: c.rotulo,
         tipo: c.tipo,
         unidade: c.unidade === undefined ? null : c.unidade,
         obrigatorio: !!c.obrigatorio,
-      });
+      };
+      for (const k of CHAVES_DA_FICHA) if (temChave(c, k)) campo[k] = c[k];
+      arr.push(campo);
     }
   }
   const out = [];
@@ -288,7 +523,44 @@ async function ampliarPedido({ aberto, entradas }) {
         incluidos.push(e.rascunhoId);
       }
     }
-    const campos = Array.isArray(atual.campos_json) ? atual.campos_json.map((c) => ({ ...c })) : [];
+    let campos = Array.isArray(atual.campos_json) ? atual.campos_json.map((c) => ({ ...c })) : [];
+    const respostas = {};
+    const respostasBase = normalizarRespostasJson(atual.respostas_json);
+    for (const k of Object.keys(respostasBase)) {
+      const v = respostasBase[k];
+      if (v && typeof v === "object" && !Array.isArray(v)) respostas[k] = { ...v };
+      else respostas[k] = v;
+    }
+
+    // Ficha de outra categoria: remove a ficha antiga do rascunho e as
+    // respostas que eram só dela; a entrada nova entra em seguida.
+    for (const e of entradas) {
+      const novosFicha = (Array.isArray(e.campos) ? e.campos : []).filter(
+        (c) => c && c.secao === "ficha"
+      );
+      if (!novosFicha.length) continue;
+      const antigosFicha = campos.filter(
+        (c) => c && Number(c.rascunhoId) === Number(e.rascunhoId) && c.secao === "ficha"
+      );
+      if (!antigosFicha.length) continue;
+      const catNova = texto(novosFicha[0].categoriaId);
+      const catAntiga = texto(antigosFicha[0].categoriaId);
+      if (catAntiga === catNova) continue;
+      const idsAntigos = new Set(antigosFicha.map((c) => String(c.id)));
+      campos = campos.filter(
+        (c) => !(c && Number(c.rascunhoId) === Number(e.rascunhoId) && c.secao === "ficha")
+      );
+      const chaveResp = String(e.rascunhoId);
+      if (temChave(respostas, chaveResp) && respostas[chaveResp] && typeof respostas[chaveResp] === "object") {
+        const restantes = {};
+        for (const id of Object.keys(respostas[chaveResp])) {
+          if (!idsAntigos.has(String(id))) restantes[id] = respostas[chaveResp][id];
+        }
+        if (Object.keys(restantes).length) respostas[chaveResp] = restantes;
+        else delete respostas[chaveResp];
+      }
+    }
+
     const chaves = new Set(campos.map((c) => `${Number(c.rascunhoId)}:${c.id}`));
     for (const e of entradas) {
       for (const c of e.campos) {
@@ -298,14 +570,15 @@ async function ampliarPedido({ aberto, entradas }) {
         campos.push({ ...c, rascunhoId: e.rascunhoId });
       }
     }
+
     const { rows } = await db.query(
       `UPDATE meli_pedidos_seller
-          SET rascunho_ids = $1::integer[], campos_json = $2::jsonb,
+          SET rascunho_ids = $1::integer[], campos_json = $2::jsonb, respostas_json = $3::jsonb,
               expira_em = NOW() + INTERVAL '14 days',
               atualizado_em = GREATEST(date_trunc('milliseconds', clock_timestamp()), atualizado_em + INTERVAL '1 millisecond')
-        WHERE id = $3 AND status = 'aberto' AND atualizado_em = $4::timestamptz
+        WHERE id = $4 AND status = 'aberto' AND atualizado_em = $5::timestamptz
         RETURNING * -- PEDIDOS_SELLER_AMPLIAR`,
-      [rascunhoIds, JSON.stringify(campos), atual.id, atual.atualizado_em]
+      [rascunhoIds, JSON.stringify(campos), JSON.stringify(respostas), atual.id, atual.atualizado_em]
     );
     if (rows.length) return { criado: false, pedido: paraPedido(rows[0]), incluidos };
     if (tentativa === 3) break;
@@ -482,7 +755,103 @@ function validarGtin(v) {
   return { ok: false, motivo: "Informe o código de barras ou marque sem código." };
 }
 
-function validarValorCampo(tipo, v) {
+const CTL_RE = /[\u0000-\u001f\u007f]/;
+
+function temCaractereControle(s) {
+  return typeof s === "string" && CTL_RE.test(s);
+}
+
+function maxTextoDe(campo) {
+  const m = Number(campo && campo.max);
+  return Number.isFinite(m) && m > 0 ? m : 255;
+}
+
+function arredondar(n, casas) {
+  if (!Number.isFinite(n)) return n;
+  const sinal = n < 0 ? -1 : 1;
+  const abs = Math.abs(n);
+  const txt = String(abs);
+  let r;
+  if (txt.includes("e") || txt.includes("E")) {
+    const fator = Math.pow(10, casas);
+    r = Math.round((abs + Number.EPSILON) * fator) / fator;
+  } else {
+    const deslocado = Number(txt + "e" + casas);
+    r = Number(Math.round(deslocado) + "e-" + casas);
+  }
+  const valor = r * sinal;
+  return valor === 0 ? 0 : valor;
+}
+
+function parseNumero(v) {
+  let n;
+  if (typeof v === "number") {
+    if (!Number.isFinite(v)) return null;
+    n = v;
+  } else if (typeof v === "string") {
+    const s = v.trim();
+    if (!/^-?\d+(?:[.,]\d+)?$/.test(s)) return null;
+    n = Number(s.replace(",", "."));
+  } else {
+    return null;
+  }
+  if (!Number.isFinite(n)) return null;
+  const r = arredondar(n, 4);
+  if (!Number.isFinite(r) || Math.abs(r) > 999999999) return null;
+  return r;
+}
+
+function chaveExtra(valor, permitidas) {
+  for (const k of Object.keys(valor)) {
+    if (!permitidas.has(k)) return k;
+  }
+  return null;
+}
+
+function validarItemDeLista(campo, v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) {
+    return { ok: false, motivo: "Escolha uma opção da lista ou informe um texto." };
+  }
+  const extra = chaveExtra(v, new Set(["valorId", "nome"]));
+  if (extra != null) return { ok: false, motivo: "Envie apenas valorId ou nome." };
+
+  if (temChave(v, "valorId")) {
+    if (typeof v.valorId !== "string" || v.valorId.trim() === "") {
+      return { ok: false, motivo: "Informe o valorId da opção escolhida." };
+    }
+    const id = v.valorId.trim();
+    const opcoes = Array.isArray(campo && campo.opcoes) ? campo.opcoes : [];
+    const opt = opcoes.find((o) => o && String(o.id) === id);
+    if (!opt) return { ok: false, motivo: "Escolha uma opção da lista." };
+    return { ok: true, valor: { valorId: String(opt.id), nome: String(opt.nome) } };
+  }
+
+  if (temChave(v, "nome")) {
+    if (campo && campo.livre !== true) {
+      return { ok: false, motivo: "Escolha uma das opções da lista (este campo não aceita texto livre)." };
+    }
+    if (typeof v.nome !== "string") {
+      return { ok: false, motivo: "Informe o nome da opção como texto." };
+    }
+    if (temCaractereControle(v.nome)) {
+      return { ok: false, motivo: "Remova os caracteres de controle do texto." };
+    }
+    const s = v.nome.trim();
+    if (!s) return { ok: false, motivo: "Informe o nome da opção." };
+    const max = maxTextoDe(campo);
+    if (s.length > max) return { ok: false, motivo: `Use no máximo ${max} caracteres.` };
+    const opcoes = Array.isArray(campo && campo.opcoes) ? campo.opcoes : [];
+    const alvo = s.toLowerCase();
+    const opt = opcoes.find((o) => o && String(o.nome).trim().toLowerCase() === alvo);
+    if (opt) return { ok: true, valor: { valorId: String(opt.id), nome: String(opt.nome) } };
+    return { ok: true, valor: { nome: s } };
+  }
+
+  return { ok: false, motivo: "Escolha uma opção da lista ou informe um texto." };
+}
+
+function validarValorCampo(campo, v) {
+  const tipo = typeof campo === "string" ? campo : campo && campo.tipo;
   if (tipo === "moeda") {
     const n = parseDecimal(v, 2);
     if (n === null) return { ok: false, motivo: "Informe um valor em reais (ex.: 12,50)." };
@@ -511,7 +880,74 @@ function validarValorCampo(tipo, v) {
     return { ok: true, valor: n };
   }
   if (tipo === "gtin") return validarGtin(v);
+  if (tipo === "lista") return validarItemDeLista(campo, v);
+  if (tipo === "multi") {
+    if (!Array.isArray(v)) {
+      return { ok: false, motivo: "Informe uma lista de 1 a 10 itens." };
+    }
+    if (v.length < 1 || v.length > 10) {
+      return { ok: false, motivo: "Informe de 1 a 10 itens na lista." };
+    }
+    const out = [];
+    const vistos = new Set();
+    for (const item of v) {
+      const r = validarItemDeLista(campo, item);
+      if (!r.ok) return r;
+      const valor = r.valor;
+      const chave = valor.valorId != null ? "id:" + valor.valorId : "nome:" + String(valor.nome).toLowerCase();
+      if (vistos.has(chave)) continue;
+      vistos.add(chave);
+      out.push(valor);
+    }
+    if (!out.length) return { ok: false, motivo: "Informe pelo menos um item." };
+    return { ok: true, valor: out };
+  }
+  if (tipo === "texto") {
+    if (typeof v !== "string") return { ok: false, motivo: "Informe um texto." };
+    if (temCaractereControle(v)) return { ok: false, motivo: "Remova os caracteres de controle do texto." };
+    const s = v.trim();
+    if (!s) return { ok: false, motivo: "Informe um texto." };
+    const max = maxTextoDe(campo);
+    if (s.length > max) return { ok: false, motivo: `Use no máximo ${max} caracteres.` };
+    return { ok: true, valor: s };
+  }
+  if (tipo === "numero") {
+    const n = parseNumero(v);
+    if (n === null) return { ok: false, motivo: "Informe um número (ex.: 12,5 ou -3)." };
+    return { ok: true, valor: n };
+  }
+  if (tipo === "numero_unidade") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) {
+      return { ok: false, motivo: "Informe número e unidade (ex.: 12,5 cm)." };
+    }
+    const extra = chaveExtra(v, new Set(["numero", "unidade"]));
+    if (extra != null) return { ok: false, motivo: "Envie apenas numero e unidade." };
+    if (!temChave(v, "numero") || !temChave(v, "unidade")) {
+      return { ok: false, motivo: "Informe número e unidade (ex.: 12,5 cm)." };
+    }
+    const n = parseNumero(v.numero);
+    if (n === null) return { ok: false, motivo: "Informe um número (ex.: 12,5 ou -3)." };
+    if (typeof v.unidade !== "string" || v.unidade.trim() === "") {
+      return { ok: false, motivo: "Escolha uma das unidades disponíveis." };
+    }
+    const uid = v.unidade.trim();
+    const unidades = Array.isArray(campo && campo.unidades) ? campo.unidades : [];
+    const u = unidades.find((x) => x && String(x.id) === uid);
+    if (!u) return { ok: false, motivo: "Escolha uma das unidades disponíveis." };
+    return { ok: true, valor: { numero: n, unidade: String(u.id) } };
+  }
+  if (tipo === "booleano") {
+    if (typeof v !== "boolean") return { ok: false, motivo: "Responda Sim ou Não (true ou false)." };
+    return { ok: true, valor: v };
+  }
   return { ok: false, motivo: "Tipo de campo desconhecido." };
+}
+
+function valorVazio(v) {
+  if (v === null || v === undefined) return true;
+  if (typeof v === "string" && v.trim() === "") return true;
+  if (Array.isArray(v) && v.length === 0) return true;
+  return false;
 }
 
 function validarRespostas(campos, respostasPorRascunho) {
@@ -547,7 +983,7 @@ function validarRespostas(campos, respostasPorRascunho) {
       erros.push({ rascunhoId: String(rid), campo: null, motivo: "Produto desconhecido." });
       continue;
     }
-    const valores = obj[rid];
+    const valores = temChave(obj, rid) ? obj[rid] : undefined;
     if (!valores || typeof valores !== "object" || Array.isArray(valores)) {
       erros.push({ rascunhoId: String(rid), campo: null, motivo: "Respostas do produto inválidas." });
       continue;
@@ -564,12 +1000,12 @@ function validarRespostas(campos, respostasPorRascunho) {
         erros.push({ rascunhoId: String(rid), campo: campoId, motivo: "Campo desconhecido." });
         continue;
       }
-      const v = valores[campoId];
-      if (v === null || (typeof v === "string" && v.trim() === "")) {
+      const v = temChave(valores, campoId) ? valores[campoId] : undefined;
+      if (valorVazio(v)) {
         norm[campoId] = null;
         continue;
       }
-      const res = validarValorCampo(def.tipo, v);
+      const res = validarValorCampo(def, v);
       if (!res.ok) {
         erros.push({ rascunhoId: String(rid), campo: campoId, motivo: res.motivo });
         continue;
@@ -585,10 +1021,63 @@ function clonarJson(valor) {
   return JSON.parse(JSON.stringify(valor == null ? null : valor));
 }
 
+function unidadesPublicas(unidades) {
+  const out = [];
+  for (const u of Array.isArray(unidades) ? unidades : []) {
+    if (!u) continue;
+    if (typeof u === "string") out.push({ id: u, nome: u });
+    else out.push({ id: String(u.id == null ? u.nome : u.id), nome: String(u.nome == null ? u.id : u.nome) });
+  }
+  return out;
+}
+
+function campoPublico(c, listas) {
+  if (!c || typeof c !== "object") return c;
+  if (c.secao !== "ficha") {
+    return {
+      id: c.id,
+      rotulo: c.rotulo,
+      tipo: c.tipo,
+      unidade: c.unidade === undefined ? null : c.unidade,
+      obrigatorio: !!c.obrigatorio,
+    };
+  }
+  let lista = null;
+  if (c.tipo !== "booleano" && Array.isArray(c.opcoes) && c.opcoes.length > 0) {
+    const opcoes = c.opcoes.map((o) => ({
+      id: String(o && o.id != null ? o.id : ""),
+      nome: String(o && o.nome != null ? o.nome : o.id != null ? o.id : ""),
+    }));
+    const assinatura = JSON.stringify(opcoes.map((o) => [o.id, o.nome]));
+    lista = listas.porAssinatura.get(assinatura) || null;
+    if (!lista) {
+      listas.contador += 1;
+      lista = "l" + listas.contador;
+      listas.porAssinatura.set(assinatura, lista);
+      listas.valores[lista] = opcoes;
+    }
+  }
+  return {
+    id: c.id,
+    rotulo: c.rotulo,
+    tipo: c.tipo,
+    unidade: c.unidade === undefined ? null : c.unidade,
+    obrigatorio: !!c.obrigatorio,
+    secao: "ficha",
+    livre: !!c.livre,
+    lista,
+    unidades: unidadesPublicas(c.unidades),
+    unidadePadrao: c.unidadePadrao == null ? null : c.unidadePadrao,
+    max: c.max == null ? null : c.max,
+  };
+}
+
 async function montarPedidoPublico(row) {
   const rascunhoIds = Array.isArray(row.rascunho_ids) ? row.rascunho_ids.map(Number) : [];
   const campos = Array.isArray(row.campos_json) ? row.campos_json : [];
   const respostasJson = normalizarRespostasJson(row.respostas_json);
+  const listas = { contador: 0, porAssinatura: new Map(), valores: {} };
+  let temCampoFicha = false;
   let loja = "";
   try {
     const cliente = await anunciosService.resolverCliente(row.cliente_slug);
@@ -610,14 +1099,11 @@ async function montarPedidoPublico(row) {
     const capa = sumiu ? null : rascunho.capa || null;
     const camposProduto = campos
       .filter((c) => c && Number(c.rascunhoId) === rid)
-      .map((c) => ({
-        id: c.id,
-        rotulo: c.rotulo,
-        tipo: c.tipo,
-        unidade: c.unidade === undefined ? null : c.unidade,
-        obrigatorio: !!c.obrigatorio,
-      }));
-    const resp = respostasJson[String(rid)];
+      .map((c) => {
+        if (c.secao === "ficha") temCampoFicha = true;
+        return campoPublico(c, listas);
+      });
+    const resp = temChave(respostasJson, String(rid)) ? respostasJson[String(rid)] : undefined;
     produtos.push({
       chave: `p${i + 1}`,
       titulo,
@@ -626,13 +1112,15 @@ async function montarPedidoPublico(row) {
       respostas: resp && typeof resp === "object" && !Array.isArray(resp) ? clonarJson(resp) : {},
     });
   }
-  return {
+  const pedido = {
     loja,
     status: row.status,
     expiraEm: row.expira_em,
     respondidoEm: row.respondido_em || null,
     produtos,
   };
+  if (temCampoFicha) pedido.listas = listas.valores;
+  return pedido;
 }
 
 async function buscarPorToken(token) {
@@ -819,7 +1307,88 @@ function numeroLimpo(n, casas) {
   return String(Number(Number(n).toFixed(casas == null ? 3 : casas)));
 }
 
-function montarDadosAplicados(dadosOriginais, respostas, ordem) {
+function idAtributoDeCampo(campoId) {
+  return String(campoId == null ? "" : campoId).replace(/^atributo:/, "");
+}
+
+function atributoEhEixoDeVariacao(dados, attrId) {
+  const variacoes = Array.isArray(dados && dados.variations) ? dados.variations : [];
+  for (const v of variacoes) {
+    const combos = Array.isArray(v && v.attribute_combinations) ? v.attribute_combinations : [];
+    for (const c of combos) if (c && String(c.id) === String(attrId)) return true;
+  }
+  return false;
+}
+
+function motivoBloqueioDoCampo(campo, dados) {
+  if (!campo || campo.secao !== "ficha") return null;
+  const d = dados || {};
+  if (texto(d.category_id) !== texto(campo.categoriaId)) {
+    return "A categoria do anúncio mudou depois do pedido.";
+  }
+  if (atributoEhEixoDeVariacao(d, idAtributoDeCampo(campo.id))) {
+    return "Este atributo agora é definido nas variações.";
+  }
+  return null;
+}
+
+function atributoDeItemDeLista(attrId, item) {
+  if (!item || typeof item !== "object") return null;
+  if (item.valorId != null) {
+    return { id: attrId, value_id: String(item.valorId), value_name: String(item.nome) };
+  }
+  if (item.nome != null) return { id: attrId, value_name: String(item.nome) };
+  return null;
+}
+
+function atributoDeCampoDaFicha(campo, attrId, v) {
+  if (!campo || campo.secao !== "ficha") return null;
+  if (campo.tipo === "lista") {
+    const item = v && typeof v === "object" && !Array.isArray(v) ? v : null;
+    return item ? atributoDeItemDeLista(attrId, item) : null;
+  }
+  if (campo.tipo === "texto") {
+    return typeof v === "string" ? { id: attrId, value_name: v } : null;
+  }
+  if (campo.tipo === "numero") {
+    return typeof v === "number" && Number.isFinite(v) ? { id: attrId, value_name: String(v) } : null;
+  }
+  if (campo.tipo === "numero_unidade") {
+    if (!v || typeof v !== "object" || typeof v.numero !== "number") return null;
+    const unidade = v.unidade == null ? "" : String(v.unidade);
+    return {
+      id: attrId,
+      value_name: unidade ? `${String(v.numero)} ${unidade}` : String(v.numero),
+      value_struct: { number: v.numero, unit: unidade },
+    };
+  }
+  if (campo.tipo === "booleano") {
+    if (v !== true && v !== false) return null;
+    const alvo = v === true ? "sim" : "nao";
+    const opcoes = Array.isArray(campo.opcoes) ? campo.opcoes : [];
+    const op = opcoes.find((o) => o && normalizarNomeBooleano(o.nome) === alvo);
+    if (!op) return null;
+    return { id: attrId, value_id: String(op.id), value_name: String(op.nome) };
+  }
+  if (campo.tipo === "multi") {
+    if (!Array.isArray(v) || !v.length) return null;
+    if (v.length === 1) return atributoDeItemDeLista(attrId, v[0]);
+    const values = [];
+    const nomes = [];
+    for (const item of v) {
+      if (!item || typeof item !== "object") continue;
+      const nome = String(item.nome == null ? "" : item.nome);
+      nomes.push(nome);
+      if (item.valorId != null) values.push({ id: String(item.valorId), name: nome });
+      else values.push({ name: nome });
+    }
+    if (!values.length) return null;
+    return { id: attrId, value_name: nomes.join(", "), values };
+  }
+  return null;
+}
+
+function montarDadosAplicados(dadosOriginais, respostas, ordem, camposPorId, bloqueios) {
   const base =
     dadosOriginais && typeof dadosOriginais === "object" && !Array.isArray(dadosOriginais)
       ? dadosOriginais
@@ -832,6 +1401,7 @@ function montarDadosAplicados(dadosOriginais, respostas, ordem) {
   const idsAplicados = [];
 
   for (const campoId of ordem) {
+    if (bloqueios && bloqueios.has(campoId)) continue;
     const v = respostas[campoId];
     if (v == null) continue;
     if (campoId === "custo") {
@@ -870,6 +1440,14 @@ function montarDadosAplicados(dadosOriginais, respostas, ordem) {
           value_struct: { number: cm, unit: "cm" },
         });
       }
+      mudouAtributos = true;
+      idsAplicados.push(campoId);
+    } else {
+      const campo = camposPorId instanceof Map ? camposPorId.get(String(campoId)) : null;
+      if (!campo || campo.secao !== "ficha") continue;
+      const novo = atributoDeCampoDaFicha(campo, idAtributoDeCampo(campoId), v);
+      if (!novo) continue;
+      attributes = upsertAtributo(attributes, novo);
       mudouAtributos = true;
       idsAplicados.push(campoId);
     }
@@ -952,9 +1530,13 @@ async function aplicarPedidoTx(client, { pedidoId, clienteId, versoes, userId })
   const aplicados = [];
   for (const plano of planos) {
     const { rid, atual, resp } = plano;
+    const camposDoPedido = camposDoRascunho(row.campos_json, rid);
+    const mapaCampos = new Map();
     const ordem = [];
     const vistos = new Set();
-    for (const c of camposDoRascunho(row.campos_json, rid)) {
+    for (const c of camposDoPedido) {
+      if (!c || !c.id) continue;
+      mapaCampos.set(String(c.id), c);
       if (temChave(resp, c.id) && !vistos.has(c.id)) {
         ordem.push(c.id);
         vistos.add(c.id);
@@ -966,7 +1548,25 @@ async function aplicarPedidoTx(client, { pedidoId, clienteId, versoes, userId })
         vistos.add(k);
       }
     }
-    const { dados, idsAplicados } = montarDadosAplicados(atual.dados || {}, resp, ordem);
+    const bloqueios = new Map();
+    for (const id of ordem) {
+      if (!temChave(resp, id) || resp[id] == null) continue;
+      const campo = mapaCampos.get(String(id));
+      if (!campo) continue;
+      const motivo = motivoBloqueioDoCampo(campo, atual.dados || {});
+      if (motivo) bloqueios.set(id, motivo);
+    }
+    const { dados, idsAplicados } = montarDadosAplicados(
+      atual.dados || {},
+      resp,
+      ordem,
+      mapaCampos,
+      bloqueios
+    );
+    const naoAplicados = [];
+    for (const id of ordem) {
+      if (bloqueios.has(id)) naoAplicados.push({ id, motivo: bloqueios.get(id) });
+    }
     const atualizado = await rascunhosService.atualizarRascunho({
       id: rid,
       clienteId,
@@ -977,7 +1577,7 @@ async function aplicarPedidoTx(client, { pedidoId, clienteId, versoes, userId })
     });
     const versaoNova =
       atualizado && atualizado.versao != null ? atualizado.versao : Number(atual.versao) + 1;
-    aplicados.push({ rascunhoId: rid, versao: versaoNova, campos: idsAplicados });
+    aplicados.push({ rascunhoId: rid, versao: versaoNova, campos: idsAplicados, naoAplicados });
   }
 
   const { rows } = await client.query(
@@ -1138,6 +1738,33 @@ function textoDaResposta(tipo, valor) {
     if (valor && valor.codigo != null) return String(valor.codigo);
     return "—";
   }
+  if (tipo === "lista") {
+    if (valor && typeof valor === "object" && valor.nome != null) return String(valor.nome);
+    return "—";
+  }
+  if (tipo === "texto") return typeof valor === "string" ? valor : "—";
+  if (tipo === "numero") {
+    const n = Number(valor);
+    return Number.isFinite(n) ? fmtNumero(n, 4) : "—";
+  }
+  if (tipo === "numero_unidade") {
+    if (!valor || typeof valor !== "object" || valor.numero == null) return "—";
+    const n = Number(valor.numero);
+    if (!Number.isFinite(n)) return "—";
+    return valor.unidade ? `${fmtNumero(n, 4)} ${valor.unidade}` : fmtNumero(n, 4);
+  }
+  if (tipo === "booleano") {
+    if (valor === true) return "Sim";
+    if (valor === false) return "Não";
+    return "—";
+  }
+  if (tipo === "multi") {
+    if (!Array.isArray(valor)) return "—";
+    const nomes = valor
+      .filter((i) => i && typeof i === "object" && i.nome != null)
+      .map((i) => String(i.nome));
+    return nomes.length ? nomes.join(", ") : "—";
+  }
   return "—";
 }
 
@@ -1145,6 +1772,16 @@ function tituloDoProduto(rascunho, posicao) {
   const sumiu = !rascunho || rascunho.status === "arquivado";
   if (sumiu || !texto(rascunho.titulo)) return `Produto ${posicao + 1}`;
   return texto(rascunho.titulo);
+}
+
+function textoAtualDoCampoRevisao(dados, c) {
+  if (c && c.secao === "ficha") {
+    const attr = buscarAtributo(dados, idAtributoDeCampo(c.id));
+    if (!attr) return "—";
+    const v = texto(attr.value_name) || texto(attr.value_id);
+    return v || "—";
+  }
+  return textoAtualDoCampo(dados, c && c.id);
 }
 
 function montarRevisao(pedido, rascunhos) {
@@ -1157,13 +1794,31 @@ function montarRevisao(pedido, rascunhos) {
   for (let i = 0; i < rids.length; i++) {
     const rid = rids[i];
     const atual = mapa.get(String(rid)) || null;
-    const resp = respostas[String(rid)] && typeof respostas[String(rid)] === "object" ? respostas[String(rid)] : {};
-    const itens = camposDoRascunho(campos, rid).map((c) => ({
-      id: c.id,
-      rotulo: c.rotulo,
-      de: textoAtualDoCampo(atual && atual.dados, c.id),
-      para: temChave(resp, c.id) ? textoDaResposta(c.tipo, resp[c.id]) : "—",
-    }));
+    const resp =
+      temChave(respostas, String(rid)) && respostas[String(rid)] && typeof respostas[String(rid)] === "object"
+        ? respostas[String(rid)]
+        : {};
+    const itens = camposDoRascunho(campos, rid).map((c) => {
+      const secao = c.secao === "ficha" ? "ficha" : "dados";
+      const de = textoAtualDoCampoRevisao(atual && atual.dados, c);
+      const temResp = temChave(resp, c.id);
+      const para = temResp ? textoDaResposta(c.tipo, resp[c.id]) : "—";
+      const sobrescreve = de !== "—" && para !== "—" && de !== para;
+      let bloqueado = null;
+      if (secao === "ficha" && temResp && resp[c.id] != null) {
+        bloqueado = motivoBloqueioDoCampo(c, atual && atual.dados) || null;
+      }
+      return {
+        id: c.id,
+        rotulo: c.rotulo,
+        de,
+        para,
+        secao,
+        obrigatorio: !!c.obrigatorio,
+        sobrescreve,
+        bloqueado,
+      };
+    });
     revisao.push({
       rascunhoId: rid,
       titulo: tituloDoProduto(atual, i),
@@ -1235,12 +1890,18 @@ function montarMensagem({ pedido, rascunhos, base }) {
     const titulo = tituloDoProduto(rascunho, i);
     const rotulos = [];
     const vistos = new Set();
+    let temFicha = false;
     for (const c of camposDoRascunho(campos, rid)) {
+      if (c && c.secao === "ficha") {
+        temFicha = true;
+        continue;
+      }
       const item = rotuloCurtoDoCampo(c.id);
       if (!item || vistos.has(item.chave)) continue;
       vistos.add(item.chave);
       rotulos.push(item.rotulo);
     }
+    if (temFicha) rotulos.push("ficha técnica");
     linhasProdutos.push(`• ${titulo}: ${rotulos.join(", ")}`);
   }
   const token = p.token;
@@ -1263,6 +1924,7 @@ module.exports = {
   gerarToken,
   tokenValido,
   camposDasPendencias,
+  camposDaFicha,
   criarOuAmpliarPedido,
   listarPedidos,
   lerPedido,
