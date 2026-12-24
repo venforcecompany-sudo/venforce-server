@@ -194,7 +194,7 @@ app.use(cors({
   exposedHeaders: ["X-Request-Id"],
 }));
 app.options(/.*/, cors());
-// Link do seller: corpo limitado a 64 KB por bytes lidos (inclusive chunked),
+// Link do seller: corpo limitado a 512 KB por bytes lidos (inclusive chunked),
 // ANTES do parser global de 20 MB (ver pedidosSellerPublicRoutes.js).
 app.use("/public/pedidos-seller", pedidosSellerPublicRoutes.parserCorpo);
 app.use(express.json({ limit: "20mb" }));

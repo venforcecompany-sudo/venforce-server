@@ -27,7 +27,7 @@ Module._load = function (request, parent, isMain) {
 const router = require("../routes/pedidosSellerPublicRoutes");
 Module._load = originalLoad;
 
-// Mesma ordem do index.js: parser próprio (64 KB) do caminho público ANTES
+// Mesma ordem do index.js: parser próprio (512 KB) do caminho público ANTES
 // do express.json global de 20 MB.
 const app = express();
 app.use("/public/pedidos-seller", router.parserCorpo);
@@ -143,7 +143,7 @@ function ok(rotulo) { n += 1; console.log("ok — " + rotulo); }
       ok("20 respostas 404 por IP → 429");
     }
 
-    // 5) Corpo acima de 64 KB → 413 sem chegar ao controller.
+    // 5) Corpo acima de 512 KB → 413 sem chegar ao controller.
     {
       lim.limpar();
       const antes = chamadasCtrl.length;
@@ -152,7 +152,7 @@ function ok(rotulo) { n += 1; console.log("ok — " + rotulo); }
       assert.strictEqual(r.status, 413);
       assert.strictEqual(r.corpo.codigo, "CORPO_GRANDE");
       assert.strictEqual(chamadasCtrl.length, antes);
-      ok("corpo acima de 64 KB → 413");
+      ok("corpo acima de 512 KB → 413");
     }
 
     // 5b) Mesmo sem Content-Length (chunked): 413 JSON uniforme, sem chegar ao controller.
@@ -166,7 +166,7 @@ function ok(rotulo) { n += 1; console.log("ok — " + rotulo); }
       assert.strictEqual(chamadasCtrl.length, antes);
       const pequeno = await pedir(porta, "POST", "/public/pedidos-seller/abc/responder", { ip: "7.7.7.8", corpo: { respostas: {}, enviar: false }, chunked: true });
       assert.strictEqual(pequeno.status, 200, "chunked pequeno passa");
-      ok("chunked acima de 64 KB → 413 JSON; pequeno passa");
+      ok("chunked acima de 512 KB → 413 JSON; pequeno passa");
     }
 
     // 5c) JSON malformado → 400 JSON (não a página de erro do Express).
@@ -187,7 +187,7 @@ function ok(rotulo) { n += 1; console.log("ok — " + rotulo); }
       assert.ok(/app\.use\("\/", pedidosSellerPublicRoutes\)/.test(idx), "app.use no index.js");
       const iParser = idx.indexOf('app.use("/public/pedidos-seller", pedidosSellerPublicRoutes.parserCorpo)');
       const iGlobal = idx.indexOf('app.use(express.json({ limit: "20mb" }))');
-      assert.ok(iParser > 0 && iGlobal > 0 && iParser < iGlobal, "parser de 64 KB montado antes do express.json global");
+      assert.ok(iParser > 0 && iGlobal > 0 && iParser < iGlobal, "parser de 512 KB montado antes do express.json global");
       ok("router público montado no index.js");
     }
   } finally {

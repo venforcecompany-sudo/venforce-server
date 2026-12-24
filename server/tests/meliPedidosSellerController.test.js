@@ -143,6 +143,7 @@ const stubServico = {
     eventos.push(["camposDasPendencias", a[0]]);
     return realSvc.camposDasPendencias(...a);
   },
+  camposDaFicha: realSvc.camposDaFicha,
   montarRevisao: realSvc.montarRevisao,
   montarMensagem: (...a) => {
     eventos.push(["montarMensagem"]);
@@ -623,6 +624,163 @@ async function casoPublicoController() {
   console.log("ok — controller publico (ler, responder, erros exatos)");
 }
 
+async function casoFichaAvisos() {
+  // SEM_CATEGORIA: campos atuais seguem e aviso vai no 201.
+  limparCenario();
+  registrarRascunho(41, {
+    dados: baseDados({ category_id: null }),
+  });
+  let recebido = null;
+  callbacks.criarOuAmpliarPedidoImpl = async (a) => {
+    recebido = a;
+    return {
+      criado: true,
+      pedido: { id: 9, status: "aberto", token: "t".repeat(64), rascunhoIds: [41], campos: [], respostas: {} },
+      incluidos: [41],
+    };
+  };
+  let res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [41] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 201);
+  assert.deepStrictEqual(res.corpo.avisosFicha, [
+    {
+      rascunhoId: 41,
+      codigo: "SEM_CATEGORIA",
+      motivo: "A ficha técnica não entrou: escolha a categoria do anúncio.",
+    },
+  ]);
+  assert.deepStrictEqual(recebido.entradas[0].campos.map((c) => c.id), ["custo", "estoque"]);
+  console.log("ok — ficha: SEM_CATEGORIA vai no 201 sem derrubar o pedido");
+
+  // 400 SEM_CAMPOS_DO_SELLER também leva avisosFicha.
+  limparCenario();
+  registrarRascunho(42, {
+    dados: baseDados({ category_id: null, custo: 30, available_quantity: 5 }),
+  });
+  res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [42] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 400);
+  assert.strictEqual(res.corpo.codigo, "SEM_CAMPOS_DO_SELLER");
+  assert.deepStrictEqual(res.corpo.avisosFicha, [
+    {
+      rascunhoId: 42,
+      codigo: "SEM_CATEGORIA",
+      motivo: "A ficha técnica não entrou: escolha a categoria do anúncio.",
+    },
+  ]);
+  console.log("ok — ficha: 400 SEM_CAMPOS_DO_SELLER traz avisosFicha");
+
+  // FICHA_INDISPONIVEL: status sem token não chama obterAtributosCategoria.
+  limparCenario();
+  registrarRascunho(43, { dados: baseDados({}) });
+  statusContaImpl = () => ({ ok: true, mlUserId: null, contaMarca: false, modeloUserProducts: false });
+  callbacks.criarOuAmpliarPedidoImpl = async (a) => {
+    recebido = a;
+    return {
+      criado: false,
+      pedido: { id: 9, status: "aberto", token: "t".repeat(64), rascunhoIds: [43], campos: [], respostas: {} },
+      incluidos: [],
+    };
+  };
+  res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [43] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.corpo.avisosFicha, [
+    {
+      rascunhoId: 43,
+      codigo: "FICHA_INDISPONIVEL",
+      motivo: "A ficha técnica não entrou: não foi possível ler a categoria no Mercado Livre.",
+    },
+  ]);
+  assert.ok(!eventos.some((e) => e[0] === "atributosCategoria" && e[2] === "MLB1"), "sem token não chama o ML");
+  assert.deepStrictEqual(recebido.entradas[0].campos.map((c) => c.id), ["custo", "estoque"]);
+  console.log("ok — ficha: conta sem token é FICHA_INDISPONIVEL sem chamada ao ML");
+
+  // FICHA_INDISPONIVEL quando obterAtributosCategoria devolve erro (ok:false).
+  limparCenario();
+  registrarRascunho(44, { dados: baseDados({}) });
+  atributosImpl = async () => ({ ok: false, motivo: "erro ML" });
+  callbacks.criarOuAmpliarPedidoImpl = async (a) => {
+    recebido = a;
+    return {
+      criado: false,
+      pedido: { id: 9, status: "aberto", token: "t".repeat(64), rascunhoIds: [44], campos: [], respostas: {} },
+      incluidos: [],
+    };
+  };
+  res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [44] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.corpo.avisosFicha[0].codigo, "FICHA_INDISPONIVEL");
+  console.log("ok — ficha: retorno ok:false é FICHA_INDISPONIVEL");
+
+  // CAMPOS_FORA: aviso com nomes até 5.
+  limparCenario();
+  registrarRascunho(45, { dados: baseDados({}) });
+  atributosImpl = async () => ({
+    ok: true,
+    atributos: [
+      { id: "GRID", name: "Grade", value_type: "grid_id", required: false, tags: {} },
+      { id: "GRID2", name: "Outro", value_type: "grid_id", required: false, tags: {} },
+    ],
+  });
+  callbacks.criarOuAmpliarPedidoImpl = async (a) => {
+    recebido = a;
+    return {
+      criado: true,
+      pedido: { id: 9, status: "aberto", token: "t".repeat(64), rascunhoIds: [45], campos: [], respostas: {} },
+      incluidos: [45],
+    };
+  };
+  res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [45] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 201);
+  assert.deepStrictEqual(res.corpo.avisosFicha, [
+    {
+      rascunhoId: 45,
+      codigo: "CAMPOS_FORA",
+      motivo: "2 campo(s) da ficha técnica não entraram no pedido: Grade, Outro.",
+    },
+  ]);
+  console.log("ok — ficha: CAMPOS_FORA conta os que caíram por tipo/teto");
+
+  // Rascunho com SÓ campos de ficha entra no pedido.
+  limparCenario();
+  registrarRascunho(46, {
+    dados: baseDados({ custo: 30, available_quantity: 5, attributes: [{ id: "GTIN", value_name: "7891234567895" }] }),
+  });
+  statusContaImpl = () => ({ ok: true, mlUserId: "99", contaMarca: false, modeloUserProducts: false });
+  atributosImpl = async () => ({
+    ok: true,
+    atributos: [
+      {
+        id: "BRAND",
+        name: "Marca",
+        value_type: "list",
+        values: [{ id: "9344", name: "Nike" }],
+        required: false,
+        tags: {},
+      },
+    ],
+  });
+  callbacks.criarOuAmpliarPedidoImpl = async (a) => {
+    recebido = a;
+    return {
+      criado: true,
+      pedido: { id: 9, status: "aberto", token: "t".repeat(64), rascunhoIds: [46], campos: [], respostas: {} },
+      incluidos: [46],
+    };
+  };
+  res = resFake();
+  await ctrl.criar({ query: {}, body: { clienteSlug: "loja-a", rascunhoIds: [46] }, user: { id: 3 } }, res);
+  assert.strictEqual(res.statusCode, 201);
+  assert.deepStrictEqual(res.corpo.avisosFicha, []);
+  assert.deepStrictEqual(recebido.entradas[0].campos.map((c) => c.id), ["atributo:BRAND"]);
+  assert.strictEqual(recebido.entradas[0].campos[0].secao, "ficha");
+  assert.deepStrictEqual(recebido.entradas[0].campos[0].opcoes, [{ id: "9344", nome: "Nike" }]);
+  console.log("ok — ficha: rascunho só com ficha entra no pedido");
+}
+
 (async () => {
   await caso4CriarFiltros();
   await caso4dAmpliadoEFallbackAtributos();
@@ -630,6 +788,7 @@ async function casoPublicoController() {
   await casoAcoesInternas();
   await casoMensagemController();
   await casoPublicoController();
+  await casoFichaAvisos();
   assert.strictEqual(chamadasMl, 0, "nenhum teste tocou mlFetch");
   console.log("TODOS OS TESTES DO CONTROLLER OK");
 })().catch((err) => {

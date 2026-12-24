@@ -30,6 +30,56 @@
     return String(v == null ? "" : v).trim().toLowerCase();
   }
 
+  function copiarValores(values) {
+    return (Array.isArray(values) ? values : []).map(function (v) {
+      if (!v || typeof v !== "object") return v;
+      var o = {};
+      if (v.id != null) o.id = v.id;
+      if (v.name != null) o.name = v.name;
+      return o;
+    });
+  }
+
+  function temValorInicial(v) {
+    if (!v) return false;
+    if (Array.isArray(v.values) && v.values.length) return true;
+    if (v.value_id != null && String(v.value_id).trim() !== "") return true;
+    if (v.value_name != null && String(v.value_name).trim() !== "") return true;
+    if (v.number != null && String(v.number).trim() !== "") return true;
+    return false;
+  }
+
+  function ehMultivalor(valor) {
+    return !!(valor && Array.isArray(valor.values) && valor.values.length);
+  }
+
+  function idExisteNaCategoria(id, values) {
+    return (Array.isArray(values) ? values : []).some(function (v) {
+      return v && v.id != null && String(v.id) === String(id);
+    });
+  }
+
+  function multivalorValido(multiValues, valuesCategoria) {
+    return (Array.isArray(multiValues) ? multiValues : []).every(function (v) {
+      if (!v || typeof v !== "object") return true;
+      if (v.id == null || String(v.id).trim() === "") return true;
+      return idExisteNaCategoria(v.id, valuesCategoria);
+    });
+  }
+
+  function valoresMultivalorParaCategoria(multiValues, valuesCategoria) {
+    const lista = copiarValores(multiValues);
+    if (!Array.isArray(valuesCategoria) || !valuesCategoria.length) return lista;
+    return lista.map(function (v) {
+      if (!v || typeof v !== "object") return v;
+      if (v.id == null || String(v.id).trim() === "") return v;
+      if (idExisteNaCategoria(v.id, valuesCategoria)) return v;
+      var soNome = {};
+      if (v.name != null) soNome.name = v.name;
+      return soNome;
+    });
+  }
+
   // Valor sugerido pelo ML com o mesmo id ou, na falta dele, o mesmo nome.
   function acharValor(values, current) {
     const vid = String((current && current.value_id) || "");
@@ -51,19 +101,33 @@
 
     let control = "";
     const current = valor || {};
+    const multi = ehMultivalor(current);
 
     // Select fechado só para "list" e "boolean". Nos demais tipos (ex.: Marca,
     // value_type "string") os valores do ML são só sugestões e o seller pode
     // ter outro: vira texto livre com as sugestões num datalist.
     if (values.length > 0 && (attr.value_type === "list" || attr.value_type === "boolean")) {
-      const escolhido = acharValor(values, current);
-      // Valor salvo que não está entre as opções (ex.: veio de um clone): fica
-      // como opção extra para não sumir no primeiro salvamento automático.
-      const extra =
-        !escolhido && current.value_id
-          ? ['<option value="' + escapeHtml(current.value_id) + '" selected>' +
-              escapeHtml(current.value_name || current.value_id) + "</option>"]
-          : [];
+      const escolhido = multi ? null : acharValor(values, current);
+      const multiOk = multi && multivalorValido(current.values, values);
+      // Valor salvo que não está entre as opções (ex.: veio de um clone ou
+      // multivalor vindo da ficha do seller): fica como opção extra para não
+      // sumir no primeiro salvamento automático. Multivalor só se todos os
+      // ids existirem na categoria atual; senão o campo volta a "Selecione...".
+      const extra = [];
+      if (multiOk) {
+        const rotuloMulti = current.value_name != null && String(current.value_name).trim() !== ""
+          ? String(current.value_name)
+          : copiarValores(current.values).map(function (v) { return v && v.name != null ? v.name : ""; }).filter(Boolean).join(", ");
+        extra.push(
+          '<option value="' + escapeHtml(rotuloMulti) + '" data-multi="1" selected>' +
+          escapeHtml(rotuloMulti) + "</option>"
+        );
+      } else if (!multi && !escolhido && current.value_id) {
+        extra.push(
+          '<option value="' + escapeHtml(current.value_id) + '" selected>' +
+          escapeHtml(current.value_name || current.value_id) + "</option>"
+        );
+      }
       const opts = ['<option value="">Selecione...</option>']
         .concat(extra)
         .concat(
@@ -93,7 +157,14 @@
         "</select>";
     } else if (attr.value_type === "number_unit" && Array.isArray(attr.allowed_units) && attr.allowed_units.length) {
       const unit = current.unit || attr.default_unit || (attr.allowed_units[0] && attr.allowed_units[0].id) || "";
-      const unitOpts = attr.allowed_units
+      const unidades = attr.allowed_units.map(function (u) {
+        return { id: u.id || u, nome: u.name || u.id || u };
+      });
+      let unitOpts = "";
+      if (unit && !unidades.some(function (u) { return String(u.id) === String(unit); })) {
+        unitOpts += '<option value="' + escapeHtml(unit) + '" selected>' + escapeHtml(unit) + "</option>";
+      }
+      unitOpts += attr.allowed_units
         .map(function (u) {
           const uid = u.id || u;
           const uname = u.name || u.id || u;
@@ -170,6 +241,7 @@
   function collect(container) {
     if (!container) return [];
     const attrsMeta = container._camAtributos || [];
+    const iniciais = container._camIniciais || {};
     const byId = {};
     attrsMeta.forEach(function (a) {
       byId[a.id] = a;
@@ -181,12 +253,21 @@
       const attrId = input.getAttribute("data-attr-id");
       const mode = input.getAttribute("data-mode");
       const meta = byId[attrId] || { id: attrId, name: attrId };
+      const inicial = iniciais[attrId];
       if (!attrId) return;
 
       if (mode === "list") {
         const valueId = String(input.value || "").trim();
         if (!valueId) return;
         const opt = input.options[input.selectedIndex];
+        if (opt && opt.getAttribute("data-multi") === "1" && ehMultivalor(inicial)) {
+          result.push({
+            id: attrId,
+            value_name: inicial.value_name != null ? inicial.value_name : (opt.textContent || valueId),
+            values: valoresMultivalorParaCategoria(inicial.values, meta.values),
+          });
+          return;
+        }
         result.push({
           id: attrId,
           value_id: valueId,
@@ -202,15 +283,39 @@
           '.cam-attr-unit[data-attr-id="' + attrId + '"]'
         );
         const unit = unitSel ? unitSel.value : meta.default_unit || "";
-        result.push({
-          id: attrId,
-          value_name: unit ? num + " " + unit : num,
-        });
+        if (
+          inicial &&
+          String(inicial.number != null ? inicial.number : "").trim() === num &&
+          String(inicial.unit || "") === unit
+        ) {
+          const out = { id: attrId };
+          out.value_name = inicial.value_name != null ? inicial.value_name : (unit ? num + " " + unit : num);
+          if (inicial.value_struct) {
+            out.value_struct = { number: inicial.value_struct.number, unit: inicial.value_struct.unit };
+          }
+          result.push(out);
+          return;
+        }
+        const numero = Number(num.replace(",", "."));
+        const out = { id: attrId, value_name: unit ? num + " " + unit : num };
+        if (unit) out.value_struct = { number: Number.isFinite(numero) ? numero : num, unit: unit };
+        result.push(out);
         return;
       }
 
       const name = String(input.value || "").trim();
       if (!name) return;
+      if (ehMultivalor(inicial)) {
+        const textoInicial = String(inicial.value_name == null ? "" : inicial.value_name).trim();
+        if (name === textoInicial) {
+          result.push({
+            id: attrId,
+            value_name: inicial.value_name,
+            values: valoresMultivalorParaCategoria(inicial.values, meta.values),
+          });
+          return;
+        }
+      }
       // Texto igual a uma sugestão do ML vai com o value_id dela.
       const sugerido = Array.isArray(meta.values) ? acharValor(meta.values, { value_name: name }) : null;
       result.push(sugerido ? { id: attrId, value_id: String(sugerido.id), value_name: sugerido.name } : { id: attrId, value_name: name });
@@ -245,6 +350,7 @@
     const somenteModo = somenteIds.length > 0;
     const iniciais = opts.valoresIniciais || {};
     container._camAtributos = atributos;
+    container._camIniciais = iniciais;
 
     if (!atributos.length) {
       container.innerHTML =
@@ -277,7 +383,11 @@
           '<details class="cam-attr-optional"><summary>Atributos opcionais (' +
           optional.length +
           ')</summary><div class="cam-attr-grid">';
-        optional.slice(0, 40).forEach(function (a) {
+        var primeiros = optional.slice(0, 40);
+        var restantes = optional.slice(40).filter(function (a) {
+          return temValorInicial(iniciais[a.id]);
+        });
+        primeiros.concat(restantes).forEach(function (a) {
           html += renderField(a, iniciais[a.id]);
         });
         html += "</div></details>";
@@ -305,6 +415,7 @@
       destroy: function () {
         container.innerHTML = "";
         container._camAtributos = [];
+        container._camIniciais = {};
       },
     };
   }

@@ -22,7 +22,9 @@
     ordemNos: [],
     lendo: false,
     enviando: false,
-    retryAviso: null
+    retryAviso: null,
+    datalists: null,
+    datalistBox: null
   };
 
   function el(tag, attrs, children) {
@@ -115,6 +117,160 @@
     return { codigo: raw };
   }
 
+  var TIPOS_FICHA = { lista: true, texto: true, numero: true, numero_unidade: true, booleano: true, multi: true };
+  var RE_CONTROLE = /[\u0000-\u001F\u007F-\u009F]/;
+  var MSG_CONTROLE = "Use apenas texto normal, sem caracteres de controle.";
+  var LIMITE_NUMERO = 999999999;
+
+  function maxDoCampo(campo) {
+    var m = campo && campo.max !== null && campo.max !== undefined ? Number(campo.max) : NaN;
+    if (isFinite(m) && m > 0) return Math.floor(m);
+    return 255;
+  }
+
+  function opcoesDaLista(campo, listas) {
+    var out = [];
+    if (!campo || campo.lista === null || campo.lista === undefined) return out;
+    var bruto = listas && typeof listas === "object" ? listas[String(campo.lista)] : null;
+    if (!Array.isArray(bruto)) return out;
+    bruto.forEach(function (o) {
+      if (!o || typeof o !== "object" || o.id === null || o.id === undefined) return;
+      out.push({ id: String(o.id), nome: o.nome === null || o.nome === undefined ? String(o.id) : String(o.nome) });
+    });
+    return out;
+  }
+
+  function unidadesDoCampo(campo) {
+    var out = [];
+    var bruto = campo && Array.isArray(campo.unidades) ? campo.unidades : [];
+    bruto.forEach(function (u) {
+      if (!u || typeof u !== "object" || u.id === null || u.id === undefined) return;
+      out.push({ id: String(u.id), nome: u.nome === null || u.nome === undefined ? String(u.id) : String(u.nome) });
+    });
+    return out;
+  }
+
+  function acharUnidade(unidades, id) {
+    for (var i = 0; i < unidades.length; i++) if (String(unidades[i].id) === String(id)) return unidades[i];
+    return null;
+  }
+
+  function unidadePadraoDe(campo, unidades) {
+    if (campo && campo.unidadePadrao !== null && campo.unidadePadrao !== undefined) {
+      var u = acharUnidade(unidades, campo.unidadePadrao);
+      if (u) return u.id;
+    }
+    return unidades.length ? unidades[0].id : "";
+  }
+
+  function formatarNumeroFicha(n) {
+    return String(Number(n)).replace(".", ",");
+  }
+
+  function numeroDeResposta(resposta) {
+    var n;
+    if (typeof resposta === "number") {
+      n = resposta;
+    } else if (typeof resposta === "string") {
+      var s = resposta.trim();
+      if (!s || !/^-?\d+(?:[.,]\d+)?$/.test(s)) return null;
+      n = Number(s.replace(",", "."));
+    } else {
+      return null;
+    }
+    if (!isFinite(n) || Math.abs(n) > LIMITE_NUMERO) return null;
+    var arred = Math.round(n * 10000) / 10000;
+    return arred === 0 ? 0 : arred;
+  }
+
+  function lerNumeroTexto(raw) {
+    var s = String(raw === null || raw === undefined ? "" : raw).trim();
+    if (!s) return { vazio: true };
+    if (!/^-?\d+(?:[.,]\d+)?$/.test(s)) return { erro: "Digite um número válido, com vírgula ou ponto. Ex.: 12,5 ou -3." };
+    var n = Number(s.replace(",", "."));
+    if (!isFinite(n)) return { erro: "Digite um número válido, com vírgula ou ponto. Ex.: 12,5 ou -3." };
+    if (Math.abs(n) > LIMITE_NUMERO) return { erro: "O número deve estar entre -999.999.999 e 999.999.999." };
+    var arred = Math.round(n * 10000) / 10000;
+    return { valor: arred === 0 ? 0 : arred };
+  }
+
+  function acharOpcaoPorId(opcoes, id) {
+    for (var i = 0; i < opcoes.length; i++) if (String(opcoes[i].id) === String(id)) return opcoes[i];
+    return null;
+  }
+
+  function acharOpcaoPorNome(opcoes, nome) {
+    var alvo = String(nome).trim().toLowerCase();
+    for (var i = 0; i < opcoes.length; i++) {
+      if (String(opcoes[i].nome).trim().toLowerCase() === alvo) return opcoes[i];
+    }
+    return null;
+  }
+
+  function normalizarItemLista(item, opcoes, livre) {
+    if (item === null || item === undefined) return null;
+    if (typeof item === "string") {
+      var s = item.trim();
+      if (!s) return null;
+      var opS = acharOpcaoPorNome(opcoes, s);
+      if (opS) return { valorId: opS.id, nome: opS.nome };
+      return livre ? { nome: s } : null;
+    }
+    if (typeof item !== "object" || Array.isArray(item)) return null;
+    var temId = item.valorId !== null && item.valorId !== undefined && String(item.valorId) !== "";
+    if (temId) {
+      var op = acharOpcaoPorId(opcoes, item.valorId);
+      if (!op) return null;
+      return { valorId: op.id, nome: op.nome };
+    }
+    if (item.nome !== null && item.nome !== undefined) {
+      var nome = String(item.nome).trim();
+      if (!nome) return null;
+      var opN = acharOpcaoPorNome(opcoes, nome);
+      if (opN) return { valorId: opN.id, nome: opN.nome };
+      return livre ? { nome: nome } : null;
+    }
+    return null;
+  }
+
+  function mesmoItemLista(a, b) {
+    if (a.valorId !== undefined && b.valorId !== undefined) return String(a.valorId) === String(b.valorId);
+    if (a.valorId !== undefined || b.valorId !== undefined) return false;
+    return String(a.nome).trim().toLowerCase() === String(b.nome).trim().toLowerCase();
+  }
+
+  function adicionarItemUnico(lista, item) {
+    for (var i = 0; i < lista.length; i++) if (mesmoItemLista(lista[i], item)) return false;
+    lista.push(item);
+    return true;
+  }
+
+  function objetoOrdenado(v) {
+    if (Array.isArray(v)) return v.map(objetoOrdenado);
+    if (v && typeof v === "object") {
+      var out = {};
+      Object.keys(v).sort().forEach(function (k) { out[k] = objetoOrdenado(v[k]); });
+      return out;
+    }
+    return v;
+  }
+
+  function canonicoDoValor(valor) {
+    if (valor === undefined || valor === null) return "";
+    if (Array.isArray(valor)) {
+      var itens = valor.map(function (v) { return JSON.stringify(objetoOrdenado(v)); });
+      itens.sort();
+      return "[" + itens.join(",") + "]";
+    }
+    return JSON.stringify(objetoOrdenado(valor));
+  }
+
+  function validarTextoCurto(s, max, msgMax) {
+    if (RE_CONTROLE.test(s)) return { erro: MSG_CONTROLE };
+    if (max && s.length > max) return { erro: msgMax || ("Use no máximo " + max + " caracteres.") };
+    return null;
+  }
+
   function lerCampo(node) {
     var tipo = node.tipo;
     if (tipo === "gtin") {
@@ -125,39 +281,123 @@
       if (g.vazio) return { vazio: true };
       return { valor: { codigo: g.codigo } };
     }
-    var s = String(node.input.value == null ? "" : node.input.value).trim();
-    if (!s) return { vazio: true };
     if (tipo === "inteiro") {
-      if (!/^\d+$/.test(s)) return { erro: "Digite um número inteiro, sem vírgula. Ex.: 10." };
-      var n = Number(s);
-      if (!isFinite(n) || n < 0 || n > 99999) return { erro: "O estoque deve estar entre 0 e 99.999." };
-      return { valor: n };
+      var si = String(node.input.value == null ? "" : node.input.value).trim();
+      if (!si) return { vazio: true };
+      if (!/^\d+$/.test(si)) return { erro: "Digite um número inteiro, sem vírgula. Ex.: 10." };
+      var ni = Number(si);
+      if (!isFinite(ni) || ni < 0 || ni > 99999) return { erro: "O estoque deve estar entre 0 e 99.999." };
+      return { valor: ni };
     }
     if (tipo === "moeda" || tipo === "cm" || tipo === "kg") {
-      if (!/^\d+(?:[.,]\d+)?$/.test(s)) return { erro: "Digite só números. Ex.: " + (tipo === "kg" ? "0,35" : tipo === "cm" ? "20" : "12,50") + "." };
-      var v = Number(s.replace(",", "."));
-      if (!isFinite(v) || !(v > 0)) return { erro: "Informe um valor maior que zero." };
+      var sm = String(node.input.value == null ? "" : node.input.value).trim();
+      if (!sm) return { vazio: true };
+      if (!/^\d+(?:[.,]\d+)?$/.test(sm)) return { erro: "Digite só números. Ex.: " + (tipo === "kg" ? "0,35" : tipo === "cm" ? "20" : "12,50") + "." };
+      var vm = Number(sm.replace(",", "."));
+      if (!isFinite(vm) || !(vm > 0)) return { erro: "Informe um valor maior que zero." };
       if (tipo === "moeda") {
-        if (v > 1000000) return { erro: "O valor máximo é R$ 1.000.000,00." };
-        return { valor: Math.round(v * 100) / 100 };
+        if (vm > 1000000) return { erro: "O valor máximo é R$ 1.000.000,00." };
+        return { valor: Math.round(vm * 100) / 100 };
       }
       if (tipo === "cm") {
-        if (v > 300) return { erro: "A medida máxima é 300 cm." };
-        return { valor: Math.round(v * 100) / 100 };
+        if (vm > 300) return { erro: "A medida máxima é 300 cm." };
+        return { valor: Math.round(vm * 100) / 100 };
       }
-      if (v > 150) return { erro: "O peso máximo é 150 kg." };
-      return { valor: Math.round(v * 1000) / 1000 };
+      if (vm > 150) return { erro: "O peso máximo é 150 kg." };
+      return { valor: Math.round(vm * 1000) / 1000 };
+    }
+    if (tipo === "texto") {
+      var st = String(node.input.value == null ? "" : node.input.value).trim();
+      if (!st) return { vazio: true };
+      var vt = validarTextoCurto(st, node.max, "Use no máximo " + node.max + " caracteres.");
+      if (vt) return vt;
+      return { valor: st };
+    }
+    if (tipo === "lista") {
+      if (node.livre) {
+        var sl = String(node.input.value == null ? "" : node.input.value).trim();
+        if (!sl) return { vazio: true };
+        var vl = validarTextoCurto(sl, node.max, "Use no máximo " + node.max + " caracteres.");
+        if (vl) return vl;
+        var opL = acharOpcaoPorNome(node.opcoes || [], sl);
+        if (opL) return { valor: { valorId: opL.id, nome: opL.nome } };
+        return { valor: { nome: sl } };
+      }
+      var idSel = String(node.input.value == null ? "" : node.input.value);
+      if (!idSel) return { vazio: true };
+      var opSel = acharOpcaoPorId(node.opcoes || [], idSel);
+      if (!opSel) return { erro: "Escolha uma opção da lista." };
+      return { valor: { valorId: opSel.id, nome: opSel.nome } };
+    }
+    if (tipo === "numero") {
+      var rn = lerNumeroTexto(node.input.value);
+      if (rn.erro) return { erro: rn.erro };
+      if (rn.vazio) return { vazio: true };
+      return { valor: rn.valor };
+    }
+    if (tipo === "numero_unidade") {
+      var rnu = lerNumeroTexto(node.input.value);
+      if (rnu.erro) return { erro: rnu.erro };
+      if (rnu.vazio) return { vazio: true };
+      var un = "";
+      if (node.unitSelect) un = String(node.unitSelect.value || "");
+      else if (node.unidades && node.unidades.length) un = String(node.unidades[0].id);
+      if (!un) return { erro: "Escolha uma unidade." };
+      if (node.unidades && node.unidades.length && !acharUnidade(node.unidades, un)) return { erro: "Escolha uma unidade da lista." };
+      return { valor: { numero: rnu.valor, unidade: un } };
+    }
+    if (tipo === "booleano") {
+      var vb = String(node.input.value == null ? "" : node.input.value);
+      if (!vb) return { vazio: true };
+      if (vb === "true") return { valor: true };
+      if (vb === "false") return { valor: false };
+      return { erro: "Escolha Sim ou Não." };
+    }
+    if (tipo === "multi") {
+      if (node.livre) {
+        var rawMulti = String(node.input.value == null ? "" : node.input.value);
+        if (node.valorCarregadoMulti && rawMulti === node.textoCarregadoMulti) {
+          return { valor: node.valorCarregadoMulti };
+        }
+        var smu = rawMulti.trim();
+        if (!smu) return { vazio: true };
+        var opInteira = acharOpcaoPorNome(node.opcoes || [], smu);
+        if (opInteira) return { valor: [{ valorId: opInteira.id, nome: opInteira.nome }] };
+        var brutos = smu.split(",").map(function (p) { return p.trim(); }).filter(function (p) { return !!p; });
+        if (!brutos.length) return { vazio: true };
+        if (brutos.length > 10) return { erro: "Informe no máximo 10 itens." };
+        var outM = [];
+        for (var im = 0; im < brutos.length; im++) {
+          var vtm = validarTextoCurto(brutos[im], node.max, "Cada item pode ter no máximo " + node.max + " caracteres.");
+          if (vtm) return vtm;
+          var normM = normalizarItemLista({ nome: brutos[im] }, node.opcoes || [], true);
+          if (normM) adicionarItemUnico(outM, normM);
+        }
+        if (!outM.length) return { vazio: true };
+        return { valor: outM };
+      }
+      var checks = node.checks || [];
+      var outC = [];
+      for (var ic = 0; ic < checks.length; ic++) {
+        if (!checks[ic].checked) continue;
+        var opC = checks[ic]._opcao;
+        if (opC) outC.push({ valorId: opC.id, nome: opC.nome });
+      }
+      if (!outC.length) return { vazio: true };
+      if (outC.length > 10) return { erro: "Escolha no máximo 10 opções." };
+      return { valor: outC };
     }
     return { erro: "Tipo de campo não suportado." };
   }
 
   function canonicoDeLeitura(leitura) {
     if (leitura.vazio) return "";
-    return JSON.stringify(leitura.valor);
+    return canonicoDoValor(leitura.valor);
   }
 
-  function valorParaEnvio(leitura) {
-    return leitura.vazio ? "" : leitura.valor;
+  function valorParaEnvio(node, leitura) {
+    if (leitura.vazio) return node && node.secao === "ficha" ? null : "";
+    return leitura.valor;
   }
 
   function arredondarPorTipo(tipo, n) {
@@ -174,31 +414,90 @@
     return String(Number(Number(n).toFixed(dec))).replace(".", ",");
   }
 
-  function valorDeResposta(tipo, resposta) {
-    var vazio = { valor: undefined, inputValue: "", semCodigo: false, canonico: "" };
+  function vazioResposta() {
+    return { valor: undefined, inputValue: "", semCodigo: false, canonico: "", unidadeValue: "", selecionados: [] };
+  }
+
+  function valorDeResposta(campo, resposta, listas) {
+    var tipo = typeof campo.tipo === "string" ? campo.tipo : "";
+    var vazio = vazioResposta();
     if (resposta === null || resposta === undefined || resposta === "") return vazio;
     if (tipo === "gtin") {
       if (typeof resposta === "object") {
         if (resposta.semCodigo === true) {
-          return { valor: { semCodigo: true }, inputValue: "", semCodigo: true, canonico: JSON.stringify({ semCodigo: true }) };
+          return { valor: { semCodigo: true }, inputValue: "", semCodigo: true, canonico: canonicoDoValor({ semCodigo: true }), unidadeValue: "", selecionados: [] };
         }
         if (resposta.codigo !== null && resposta.codigo !== undefined && String(resposta.codigo) !== "") {
           var cod = String(resposta.codigo);
-          return { valor: { codigo: cod }, inputValue: cod, semCodigo: false, canonico: JSON.stringify({ codigo: cod }) };
+          return { valor: { codigo: cod }, inputValue: cod, semCodigo: false, canonico: canonicoDoValor({ codigo: cod }), unidadeValue: "", selecionados: [] };
         }
         return vazio;
       }
       if (typeof resposta === "string") {
         var c2 = resposta.trim();
         if (!c2) return vazio;
-        return { valor: { codigo: c2 }, inputValue: c2, semCodigo: false, canonico: JSON.stringify({ codigo: c2 }) };
+        return { valor: { codigo: c2 }, inputValue: c2, semCodigo: false, canonico: canonicoDoValor({ codigo: c2 }), unidadeValue: "", selecionados: [] };
       }
       return vazio;
+    }
+    if (tipo === "texto") {
+      if (typeof resposta !== "string") return vazio;
+      var txt = resposta.trim();
+      if (!txt) return vazio;
+      return { valor: txt, inputValue: txt, semCodigo: false, canonico: canonicoDoValor(txt), unidadeValue: "", selecionados: [] };
+    }
+    if (tipo === "lista") {
+      var opcoesL = opcoesDaLista(campo, listas);
+      var itemL = normalizarItemLista(resposta, opcoesL, !!campo.livre);
+      if (!itemL) return vazio;
+      var inputL = campo.livre ? itemL.nome : (itemL.valorId || "");
+      return { valor: itemL, inputValue: inputL, semCodigo: false, canonico: canonicoDoValor(itemL), unidadeValue: "", selecionados: [] };
+    }
+    if (tipo === "numero") {
+      var num = numeroDeResposta(resposta);
+      if (num === null) return vazio;
+      return { valor: num, inputValue: formatarNumeroFicha(num), semCodigo: false, canonico: canonicoDoValor(num), unidadeValue: "", selecionados: [] };
+    }
+    if (tipo === "numero_unidade") {
+      if (typeof resposta !== "object" || Array.isArray(resposta)) return vazio;
+      var numU = numeroDeResposta(resposta.numero);
+      if (numU === null) return vazio;
+      var unidades = unidadesDoCampo(campo);
+      var unid = resposta.unidade !== null && resposta.unidade !== undefined ? String(resposta.unidade) : "";
+      if (!unid) unid = unidadePadraoDe(campo, unidades);
+      if (!unid) return vazio;
+      if (unidades.length && !acharUnidade(unidades, unid)) return vazio;
+      var valU = { numero: numU, unidade: unid };
+      return { valor: valU, inputValue: formatarNumeroFicha(numU), semCodigo: false, canonico: canonicoDoValor(valU), unidadeValue: unid, selecionados: [] };
+    }
+    if (tipo === "booleano") {
+      if (typeof resposta !== "boolean") return vazio;
+      return { valor: resposta, inputValue: resposta ? "true" : "false", semCodigo: false, canonico: canonicoDoValor(resposta), unidadeValue: "", selecionados: [] };
+    }
+    if (tipo === "multi") {
+      if (!Array.isArray(resposta) || !resposta.length) return vazio;
+      var opcoesM = opcoesDaLista(campo, listas);
+      var outM = [];
+      resposta.forEach(function (it) {
+        var norm = normalizarItemLista(it, opcoesM, !!campo.livre);
+        if (norm) adicionarItemUnico(outM, norm);
+      });
+      if (!outM.length) return vazio;
+      var sel = [];
+      outM.forEach(function (it) { if (it.valorId !== undefined) sel.push(it.valorId); });
+      var textoM = outM.map(function (it) { return it.nome; }).join(", ");
+      return { valor: outM, inputValue: campo.livre ? textoM : "", semCodigo: false, canonico: canonicoDoValor(outM), unidadeValue: "", selecionados: sel };
     }
     var n = typeof resposta === "number" ? resposta : Number(String(resposta).replace(",", "."));
     if (!isFinite(n)) return vazio;
     var arred = arredondarPorTipo(tipo, n);
-    return { valor: arred, inputValue: formatarParaInput(tipo, arred), semCodigo: false, canonico: JSON.stringify(arred) };
+    return { valor: arred, inputValue: formatarParaInput(tipo, arred), semCodigo: false, canonico: canonicoDoValor(arred), unidadeValue: "", selecionados: [] };
+  }
+
+  function elementosAria(node) {
+    if (!node) return [];
+    if (node.ariaEls && node.ariaEls.length) return node.ariaEls;
+    return node.input ? [node.input] : [];
   }
 
   function atualizarAria(node) {
@@ -206,17 +505,29 @@
     var ids = [];
     if (node.dicaId) ids.push(node.dicaId);
     if (temErro && node.erroEl.id) ids.push(node.erroEl.id);
-    if (temErro) node.input.setAttribute("aria-invalid", "true");
-    else node.input.removeAttribute("aria-invalid");
-    if (ids.length) node.input.setAttribute("aria-describedby", ids.join(" "));
-    else node.input.removeAttribute("aria-describedby");
+    elementosAria(node).forEach(function (elA) {
+      if (!elA) return;
+      if (temErro) elA.setAttribute("aria-invalid", "true");
+      else elA.removeAttribute("aria-invalid");
+      if (ids.length) elA.setAttribute("aria-describedby", ids.join(" "));
+      else elA.removeAttribute("aria-describedby");
+    });
+  }
+
+  function abrirDetalhesDoNode(node) {
+    if (!node || !node.wrap) return;
+    var atual = node.wrap;
+    while (atual && atual !== document) {
+      if (atual.tagName === "DETAILS") { try { atual.open = true; } catch (_) { atual.setAttribute("open", ""); } }
+      atual = atual.parentNode;
+    }
   }
 
   function mostrarErroCampo(node, msg) {
     if (!node) return;
+    abrirDetalhesDoNode(node);
     node.erroEl.textContent = typeof msg === "string" && msg ? msg : "Valor inválido.";
     if (node.statusEl) node.statusEl.textContent = "";
-    node.input.setAttribute("aria-invalid", "true");
     atualizarAria(node);
   }
 
@@ -227,9 +538,12 @@
   }
 
   function focarNode(node) {
-    if (!node || !node.input) return;
-    try { node.input.scrollIntoView({ block: "center", behavior: "auto" }); } catch (_) { /* ignora */ }
-    try { node.input.focus({ preventScroll: true }); } catch (_) { node.input.focus(); }
+    if (!node) return;
+    var alvo = node.focoEl || node.input || (node.checks && node.checks[0]);
+    if (!alvo) return;
+    abrirDetalhesDoNode(node);
+    try { alvo.scrollIntoView({ block: "center", behavior: "auto" }); } catch (_) { /* ignora */ }
+    try { alvo.focus({ preventScroll: true }); } catch (_) { alvo.focus(); }
   }
 
   function podeEditar() {
@@ -369,46 +683,169 @@
     return img;
   }
 
-  function criarCampo(produto, campo, respostas, somenteLeitura) {
+  function adicionarSelo(container, obrigatorio) {
+    container.appendChild(document.createTextNode(" "));
+    container.appendChild(el("span", { className: obrigatorio ? "ps-req" : "ps-opc", text: obrigatorio ? "obrigatório" : "opcional" }));
+  }
+
+  function obterDatalist(campo, listas) {
+    if (!campo || campo.lista === null || campo.lista === undefined) return "";
+    var chaveLista = String(campo.lista);
+    if (!state.datalists) state.datalists = {};
+    if (state.datalists[chaveLista]) return state.datalists[chaveLista].id;
+    var dlId = "ps-dl-" + slugId(chaveLista);
+    var dl = el("datalist", { id: dlId });
+    opcoesDaLista(campo, listas).forEach(function (op) {
+      dl.appendChild(el("option", { value: op.nome, text: op.nome }));
+    });
+    if (state.datalistBox) state.datalistBox.appendChild(dl);
+    state.datalists[chaveLista] = { id: dlId, el: dl };
+    return dlId;
+  }
+
+  function criarCampo(produto, campo, respostas, somenteLeitura, listas) {
     var chave = String(produto.chave === null || produto.chave === undefined ? "" : produto.chave);
     var campoId = String(campo.id === null || campo.id === undefined ? "" : campo.id);
     var tipo = typeof campo.tipo === "string" ? campo.tipo : "";
+    var ehFicha = campo.secao === "ficha";
+    var ehMultiFechado = ehFicha && tipo === "multi" && !campo.livre;
     var sufixo = slugId(chave) + "-" + slugId(campoId);
     var inputId = "ps-f-" + sufixo;
     var erroId = "ps-e-" + sufixo;
     var statusId = "ps-s-" + sufixo;
-    var dicaId = tipo === "gtin" ? "ps-d-" + sufixo : "";
-    var wrap = el("div", { className: "ps-campo", "data-chave": chave, "data-campo": campoId, "data-tipo": tipo });
+    var dicaTexto = "";
+    if (tipo === "gtin" && !ehFicha) dicaTexto = "Digite os números embaixo das barras.";
+    else if (ehFicha && tipo === "lista" && campo.livre) dicaTexto = "Escolha uma sugestão ou escreva";
+    else if (ehFicha && tipo === "multi" && campo.livre) dicaTexto = "Separe por vírgula";
+    var dicaId = dicaTexto ? "ps-d-" + sufixo : "";
+    var wrap = el("div", { className: "ps-campo", "data-chave": chave, "data-campo": campoId, "data-tipo": tipo, "data-secao": ehFicha ? "ficha" : "dados" });
     var rotulo = typeof campo.rotulo === "string" && campo.rotulo ? campo.rotulo : campoId;
-    var label = el("label", { className: "ps-label", for: inputId }, rotulo);
-    if (campo.obrigatorio) {
-      label.appendChild(document.createTextNode(" "));
-      label.appendChild(el("span", { className: "ps-req", text: "obrigatório" }));
+    var fieldsetMulti = null;
+    if (ehMultiFechado) {
+      fieldsetMulti = el("fieldset", { className: "ps-fieldset-multi" });
+      var legendMulti = el("legend", { className: "ps-label ps-legend-multi" }, rotulo);
+      adicionarSelo(legendMulti, !!campo.obrigatorio);
+      fieldsetMulti.appendChild(legendMulti);
+      wrap.appendChild(fieldsetMulti);
+    } else {
+      var label = el("label", { className: "ps-label", for: inputId }, rotulo);
+      adicionarSelo(label, !!campo.obrigatorio);
+      wrap.appendChild(label);
     }
-    wrap.appendChild(label);
-    if (dicaId) wrap.appendChild(el("p", { className: "ps-dica", id: dicaId, text: "Digite os números embaixo das barras." }));
+    if (dicaId) wrap.appendChild(el("p", { className: "ps-dica", id: dicaId, text: dicaTexto }));
 
-    var input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
-    input.setAttribute("inputmode", (tipo === "inteiro" || tipo === "gtin") ? "numeric" : "decimal");
-    var placeholder = tipo === "moeda" ? "0,00" : tipo === "inteiro" ? "10" : tipo === "cm" ? "20" : tipo === "kg" ? "0,35" : tipo === "gtin" ? "7891234567895" : "";
-    if (placeholder) input.setAttribute("placeholder", placeholder);
-    if (tipo === "gtin") input.setAttribute("maxlength", "14");
-
-    var unidade = typeof campo.unidade === "string" ? campo.unidade : "";
-    var prefixo = tipo === "moeda" && !!unidade;
-    if (unidade) input.classList.add(prefixo ? "ps-input--com-prefixo" : "ps-input--com-sufixo");
-    var inputWrap = el("div", { className: "ps-input-wrap" });
-    if (unidade && prefixo) inputWrap.appendChild(el("span", { className: "ps-unidade ps-unidade--prefixo", "aria-hidden": "true", text: unidade }));
-    inputWrap.appendChild(input);
-    if (unidade && !prefixo) inputWrap.appendChild(el("span", { className: "ps-unidade ps-unidade--sufixo", "aria-hidden": "true", text: unidade }));
-    wrap.appendChild(inputWrap);
-
+    var input = null;
+    var inputWrap = null;
     var checkbox = null;
-    if (tipo === "gtin") {
-      var cbId = "ps-c-" + sufixo;
-      checkbox = el("input", { id: cbId, type: "checkbox" });
-      var cbLabel = el("label", { className: "ps-sem-codigo", for: cbId }, [checkbox, "Este produto não tem código de barras"]);
-      wrap.appendChild(cbLabel);
+    var checks = null;
+    var unitSelect = null;
+    var unidadeFixa = "";
+    var ariaEls = [];
+    var focoEl = null;
+    var opcoes = [];
+    var unidades = [];
+    var unidadePadrao = "";
+    var max = maxDoCampo(campo);
+
+    if (ehFicha && TIPOS_FICHA[tipo]) {
+      if (tipo === "lista" && !campo.livre) {
+        opcoes = opcoesDaLista(campo, listas);
+        input = el("select", { id: inputId, className: "ps-input ps-select" });
+        input.appendChild(el("option", { value: "", text: "Selecione…" }));
+        opcoes.forEach(function (op) { input.appendChild(el("option", { value: op.id, text: op.nome })); });
+        wrap.appendChild(input);
+      } else if (tipo === "lista" && campo.livre) {
+        opcoes = opcoesDaLista(campo, listas);
+        input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+        if (max) input.setAttribute("maxlength", String(max));
+        var dlL = obterDatalist(campo, listas);
+        if (dlL) input.setAttribute("list", dlL);
+        inputWrap = el("div", { className: "ps-input-wrap" }, [input]);
+        wrap.appendChild(inputWrap);
+      } else if (tipo === "texto") {
+        input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+        if (max) input.setAttribute("maxlength", String(max));
+        inputWrap = el("div", { className: "ps-input-wrap" }, [input]);
+        wrap.appendChild(inputWrap);
+      } else if (tipo === "numero") {
+        input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+        input.setAttribute("inputmode", "decimal");
+        inputWrap = el("div", { className: "ps-input-wrap" }, [input]);
+        wrap.appendChild(inputWrap);
+      } else if (tipo === "numero_unidade") {
+        unidades = unidadesDoCampo(campo);
+        unidadePadrao = unidadePadraoDe(campo, unidades);
+        input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+        input.setAttribute("inputmode", "decimal");
+        if (unidades.length > 1) {
+          unitSelect = el("select", { id: "ps-u-" + sufixo, className: "ps-input ps-select ps-select-unidade", "aria-label": "Unidade de " + rotulo });
+          unidades.forEach(function (u) { unitSelect.appendChild(el("option", { value: u.id, text: u.nome })); });
+          unitSelect.value = unidadePadrao;
+          inputWrap = el("div", { className: "ps-input-wrap ps-input-wrap--unidade" }, [input, unitSelect]);
+          ariaEls = [input, unitSelect];
+        } else if (unidades.length === 1) {
+          unidadeFixa = unidades[0].id;
+          input.classList.add("ps-input--com-sufixo");
+          inputWrap = el("div", { className: "ps-input-wrap" }, [input, el("span", { className: "ps-unidade ps-unidade--sufixo", text: unidades[0].nome })]);
+          ariaEls = [input];
+        } else {
+          inputWrap = el("div", { className: "ps-input-wrap" }, [input]);
+          ariaEls = [input];
+        }
+        wrap.appendChild(inputWrap);
+      } else if (tipo === "booleano") {
+        input = el("select", { id: inputId, className: "ps-input ps-select" });
+        input.appendChild(el("option", { value: "", text: "Selecione…" }));
+        input.appendChild(el("option", { value: "true", text: "Sim" }));
+        input.appendChild(el("option", { value: "false", text: "Não" }));
+        wrap.appendChild(input);
+      } else if (tipo === "multi" && campo.livre) {
+        opcoes = opcoesDaLista(campo, listas);
+        input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+        var dlM = obterDatalist(campo, listas);
+        if (dlM) input.setAttribute("list", dlM);
+        inputWrap = el("div", { className: "ps-input-wrap" }, [input]);
+        wrap.appendChild(inputWrap);
+      } else if (tipo === "multi" && !campo.livre) {
+        opcoes = opcoesDaLista(campo, listas);
+        checks = [];
+        var listaBox = el("div", { className: "ps-multi-lista" });
+        opcoes.forEach(function (op, idx) {
+          var cbId = inputId + "-" + idx;
+          var cb = el("input", { id: cbId, type: "checkbox" });
+          cb.value = op.id;
+          cb._opcao = op;
+          var labOp = el("label", { className: "ps-check", for: cbId }, [cb, el("span", { className: "ps-check-nome", text: op.nome })]);
+          listaBox.appendChild(labOp);
+          checks.push(cb);
+        });
+        if (fieldsetMulti) fieldsetMulti.appendChild(listaBox);
+        input = checks[0] || null;
+        ariaEls = checks.slice();
+        focoEl = input;
+      }
+    } else {
+      input = el("input", { id: inputId, className: "ps-input", type: "text", autocomplete: "off", spellcheck: "false" });
+      input.setAttribute("inputmode", (tipo === "inteiro" || tipo === "gtin") ? "numeric" : "decimal");
+      var placeholder = tipo === "moeda" ? "0,00" : tipo === "inteiro" ? "10" : tipo === "cm" ? "20" : tipo === "kg" ? "0,35" : tipo === "gtin" ? "7891234567895" : "";
+      if (placeholder) input.setAttribute("placeholder", placeholder);
+      if (tipo === "gtin") input.setAttribute("maxlength", "14");
+
+      var unidade = typeof campo.unidade === "string" ? campo.unidade : "";
+      var prefixo = tipo === "moeda" && !!unidade;
+      if (unidade) input.classList.add(prefixo ? "ps-input--com-prefixo" : "ps-input--com-sufixo");
+      inputWrap = el("div", { className: "ps-input-wrap" });
+      if (unidade && prefixo) inputWrap.appendChild(el("span", { className: "ps-unidade ps-unidade--prefixo", "aria-hidden": "true", text: unidade }));
+      inputWrap.appendChild(input);
+      if (unidade && !prefixo) inputWrap.appendChild(el("span", { className: "ps-unidade ps-unidade--sufixo", "aria-hidden": "true", text: unidade }));
+      wrap.appendChild(inputWrap);
+
+      if (tipo === "gtin") {
+        var cbIdG = "ps-c-" + sufixo;
+        checkbox = el("input", { id: cbIdG, type: "checkbox" });
+        var cbLabel = el("label", { className: "ps-sem-codigo", for: cbIdG }, [checkbox, "Este produto não tem código de barras"]);
+        wrap.appendChild(cbLabel);
+      }
     }
 
     var erroEl = el("p", { className: "ps-erro", id: erroId, role: "alert" });
@@ -421,8 +858,21 @@
     wrap.appendChild(avisoCampoEl);
 
     var resposta = respostas && Object.prototype.hasOwnProperty.call(respostas, campoId) ? respostas[campoId] : undefined;
-    var inicial = valorDeResposta(tipo, resposta);
-    if (tipo === "gtin" && inicial.semCodigo) {
+    var inicial = valorDeResposta(campo, resposta, listas);
+    var textoCarregadoMulti = "";
+    var valorCarregadoMulti = null;
+    if (ehFicha && tipo === "multi" && campo.livre && inicial.canonico !== "") {
+      textoCarregadoMulti = inicial.inputValue || "";
+      valorCarregadoMulti = inicial.valor || null;
+    }
+    if (ehFicha) {
+      if (tipo === "multi" && !campo.livre && checks) {
+        checks.forEach(function (cb) { cb.checked = inicial.selecionados.indexOf(String(cb.value)) >= 0; });
+      } else if (input) {
+        input.value = inicial.inputValue || "";
+      }
+      if (unitSelect && inicial.unidadeValue) unitSelect.value = inicial.unidadeValue;
+    } else if (tipo === "gtin" && inicial.semCodigo) {
       if (checkbox) checkbox.checked = true;
       input.value = "";
       input.disabled = true;
@@ -434,14 +884,28 @@
       chave: chave,
       campoId: campoId,
       tipo: tipo,
+      secao: ehFicha ? "ficha" : "dados",
       obrigatorio: !!campo.obrigatorio,
       input: input,
+      focoEl: focoEl || input,
+      ariaEls: ariaEls.length ? ariaEls : (input ? [input] : []),
       checkbox: checkbox,
+      checks: checks,
+      unitSelect: unitSelect,
+      unidades: unidades,
+      unidadePadrao: unidadePadrao,
+      unidadeFixa: unidadeFixa,
+      livre: !!campo.livre,
+      max: max,
+      opcoes: opcoes,
+      textoCarregadoMulti: textoCarregadoMulti,
+      valorCarregadoMulti: valorCarregadoMulti,
       erroEl: erroEl,
       statusEl: statusEl,
       wrap: wrap,
       dicaId: dicaId,
       salvo: inicial.canonico,
+      jaRespondeu: inicial.canonico !== "",
       enviandoDraft: false,
       pendenteDraft: false,
       avisoCampoEl: avisoCampoEl,
@@ -457,23 +921,53 @@
       if (typeof fn === "function") fn();
     });
 
+    function aoEditar() {
+      limparErroCampo(node);
+      limparAvisoCampo(node);
+      node.statusEl.textContent = "";
+    }
+    function aoAlterar() {
+      aoEditar();
+      salvarCampo(node);
+    }
+
     if (somenteLeitura) {
-      input.disabled = true;
-      input.readOnly = true;
+      if (checks && checks.length) {
+        checks.forEach(function (cb) { cb.disabled = true; });
+      } else if (input) {
+        input.disabled = true;
+        if (input.tagName === "INPUT" && input.type !== "checkbox") input.readOnly = true;
+      }
+      if (unitSelect) unitSelect.disabled = true;
       if (checkbox) checkbox.disabled = true;
+    } else if (ehFicha) {
+      if (input) {
+        if (input.tagName === "SELECT") {
+          input.addEventListener("change", aoAlterar);
+          input.addEventListener("blur", function () { salvarCampo(node); });
+        } else {
+          input.addEventListener("input", aoEditar);
+          input.addEventListener("change", function () { salvarCampo(node); });
+          input.addEventListener("blur", function () { salvarCampo(node); });
+        }
+      }
+      if (unitSelect) {
+        unitSelect.addEventListener("change", aoAlterar);
+        unitSelect.addEventListener("blur", function () { salvarCampo(node); });
+      }
+      if (checks) {
+        checks.forEach(function (cb) {
+          cb.addEventListener("change", aoAlterar);
+          cb.addEventListener("blur", function () { salvarCampo(node); });
+        });
+      }
     } else {
-      input.addEventListener("input", function () {
-        limparErroCampo(node);
-        limparAvisoCampo(node);
-        node.statusEl.textContent = "";
-      });
+      input.addEventListener("input", aoEditar);
       input.addEventListener("change", function () { salvarCampo(node); });
       input.addEventListener("blur", function () { salvarCampo(node); });
       if (checkbox) {
         checkbox.addEventListener("change", function () {
-          limparErroCampo(node);
-          limparAvisoCampo(node);
-          node.statusEl.textContent = "";
+          aoEditar();
           if (checkbox.checked) {
             input.value = "";
             input.disabled = true;
@@ -487,7 +981,58 @@
     return wrap;
   }
 
-  function criarCardProduto(produto, somenteLeitura) {
+  function campoFichaSuportado(campo) {
+    if (!campo || !TIPOS_FICHA[campo.tipo]) return false;
+    if (campo.tipo === "numero_unidade" && !unidadesDoCampo(campo).length) return false;
+    return true;
+  }
+
+  function respostaDaFichaTemValor(campo, resposta, listas) {
+    return valorDeResposta(campo, resposta, listas).canonico !== "";
+  }
+
+  function criarSecaoFicha(produto, camposFicha, respostas, somenteLeitura, listas) {
+    var suportados = camposFicha.filter(campoFichaSuportado);
+    if (!suportados.length) return null;
+    var obrigatorios = [];
+    var opcionais = [];
+    suportados.forEach(function (campo) {
+      if (campo.obrigatorio) obrigatorios.push(campo);
+      else opcionais.push(campo);
+    });
+    var chave = String(produto.chave === null || produto.chave === undefined ? "" : produto.chave);
+    var secao = el("section", { className: "ps-ficha", "data-chave": chave, "aria-label": "Ficha técnica" });
+    secao.appendChild(el("h3", { className: "ps-ficha-titulo", text: "Ficha técnica" }));
+    if (obrigatorios.length) {
+      var blocoObr = el("section", { className: "ps-ficha-bloco ps-ficha-obrigatorios" });
+      blocoObr.appendChild(el("h4", { className: "ps-ficha-bloco-titulo", text: "Obrigatórios (" + obrigatorios.length + ")" }));
+      var camposObr = el("div", { className: "ps-ficha-campos" });
+      obrigatorios.forEach(function (campo) {
+        camposObr.appendChild(criarCampo(produto, campo, respostas, somenteLeitura, listas));
+      });
+      blocoObr.appendChild(camposObr);
+      secao.appendChild(blocoObr);
+    }
+    if (opcionais.length) {
+      var algumRespondido = opcionais.some(function (campo) {
+        var rid = String(campo.id);
+        var resp = respostas && Object.prototype.hasOwnProperty.call(respostas, rid) ? respostas[rid] : undefined;
+        return respostaDaFichaTemValor(campo, resp, listas);
+      });
+      var aberto = !(opcionais.length > 6 && !algumRespondido);
+      var blocoOpc = el("details", { className: "ps-ficha-bloco ps-ficha-opcionais", open: aberto ? true : null });
+      blocoOpc.appendChild(el("summary", { className: "ps-ficha-summary", text: "Opcionais — pode deixar em branco (" + opcionais.length + ")" }));
+      var camposOpc = el("div", { className: "ps-ficha-campos" });
+      opcionais.forEach(function (campo) {
+        camposOpc.appendChild(criarCampo(produto, campo, respostas, somenteLeitura, listas));
+      });
+      blocoOpc.appendChild(camposOpc);
+      secao.appendChild(blocoOpc);
+    }
+    return secao;
+  }
+
+  function criarCardProduto(produto, somenteLeitura, listas) {
     var p = produto && typeof produto === "object" ? produto : {};
     var chave = String(p.chave === null || p.chave === undefined ? "" : p.chave);
     var titulo = typeof p.titulo === "string" ? p.titulo : (p.titulo === null || p.titulo === undefined ? "" : String(p.titulo));
@@ -504,22 +1049,28 @@
     var respostas = (p.respostas && typeof p.respostas === "object" && !Array.isArray(p.respostas)) ? p.respostas : {};
     var comuns = [];
     var embalagem = [];
+    var ficha = [];
     campos.forEach(function (campo) {
       if (!campo || typeof campo !== "object" || campo.id === null || campo.id === undefined) return;
-      if (GRUPO_EMBALAGEM[String(campo.id)]) embalagem.push(campo);
+      if (campo.secao === "ficha") ficha.push(campo);
+      else if (GRUPO_EMBALAGEM[String(campo.id)]) embalagem.push(campo);
       else comuns.push(campo);
     });
     comuns.forEach(function (campo) {
-      corpo.appendChild(criarCampo(produto, campo, respostas, somenteLeitura));
+      corpo.appendChild(criarCampo(produto, campo, respostas, somenteLeitura, listas));
     });
     if (embalagem.length) {
       var fs = el("fieldset", { className: "ps-grupo-embalagem" }, [
         el("legend", { className: "ps-legend", text: MSG_EMBALAGEM })
       ]);
       embalagem.forEach(function (campo) {
-        fs.appendChild(criarCampo(produto, campo, respostas, somenteLeitura));
+        fs.appendChild(criarCampo(produto, campo, respostas, somenteLeitura, listas));
       });
       corpo.appendChild(fs);
+    }
+    if (ficha.length) {
+      var secaoFicha = criarSecaoFicha(p, ficha, respostas, somenteLeitura, listas);
+      if (secaoFicha) corpo.appendChild(secaoFicha);
     }
     card.appendChild(corpo);
     return card;
@@ -529,15 +1080,20 @@
     state.nos = {};
     state.ordemNos = [];
     state.retryAviso = null;
+    state.datalists = {};
+    state.datalistBox = null;
     var pedido = state.pedido && typeof state.pedido === "object" ? state.pedido : {};
     var status = typeof pedido.status === "string" ? pedido.status : "aberto";
     var somenteLeitura = status !== "aberto";
+    var listas = (pedido.listas && typeof pedido.listas === "object" && !Array.isArray(pedido.listas)) ? pedido.listas : {};
 
     var sub = document.getElementById("ps-subtitulo");
     var loja = typeof pedido.loja === "string" ? pedido.loja : (pedido.loja === null || pedido.loja === undefined ? "" : String(pedido.loja));
     if (sub) sub.textContent = loja ? "Informações para anunciar seus produtos — " + loja : "Informações para anunciar seus produtos";
 
     var conteudo = el("div", { className: "ps-conteudo" });
+    state.datalistBox = el("div", { className: "ps-datalists" });
+    conteudo.appendChild(state.datalistBox);
     conteudo.appendChild(criarAviso());
     if (somenteLeitura) {
       conteudo.appendChild(el("div", { className: "ps-confirmacao", role: "status" }, [
@@ -553,7 +1109,7 @@
       var form = el("form", { className: "ps-form", novalidate: true });
       var produtos = Array.isArray(pedido.produtos) ? pedido.produtos : [];
       produtos.forEach(function (produto) {
-        form.appendChild(criarCardProduto(produto, false));
+        form.appendChild(criarCardProduto(produto, false, listas));
       });
       var botao = el("button", { id: "ps-enviar", type: "submit", className: "ps-btn ps-btn-enviar", text: "Enviar respostas" });
       form.appendChild(el("div", { className: "ps-acoes" }, [botao]));
@@ -566,7 +1122,7 @@
       var produtosRo = Array.isArray(pedido.produtos) ? pedido.produtos : [];
       var listaRo = el("div", { className: "ps-form" });
       produtosRo.forEach(function (produto) {
-        listaRo.appendChild(criarCardProduto(produto, true));
+        listaRo.appendChild(criarCardProduto(produto, true, listas));
       });
       conteudo.appendChild(listaRo);
     }
@@ -696,9 +1252,10 @@
     node.enviandoDraft = true;
     node.pendenteDraft = false;
     var enviado = canon;
+    if (node.secao === "ficha" && enviado !== "") node.jaRespondeu = true;
     var payload = {};
     payload[node.chave] = {};
-    payload[node.chave][node.campoId] = valorParaEnvio(leitura);
+    payload[node.chave][node.campoId] = valorParaEnvio(node, leitura);
     var sucesso = false;
     return (async function () {
       try {
@@ -708,9 +1265,11 @@
           node.salvo = enviado;
           if (podeEditar()) node.statusEl.textContent = "Salvo";
         } else {
+          node.salvo = null;
           await tratarFalhaPost(res, { focar: false, node: node, retry: function () { return salvarCampo(node); } });
         }
       } catch (errRede) {
+        node.salvo = null;
         mostrarAviso("Não foi possível salvar. Verifique sua internet e tente de novo.", function () { return salvarCampo(node); });
       } finally {
         node.enviandoDraft = false;
@@ -762,7 +1321,13 @@
         var node = acharNo(chave, campo.id);
         if (!node) return;
         var leitura = lerCampo(node);
-        obj[String(campo.id)] = valorParaEnvio(leitura);
+        if (node.secao === "ficha" && leitura.vazio) {
+          if (!node.jaRespondeu) return;
+          obj[String(campo.id)] = null;
+        } else {
+          if (node.secao === "ficha") node.jaRespondeu = true;
+          obj[String(campo.id)] = valorParaEnvio(node, leitura);
+        }
       });
       respostas[chave] = obj;
     });

@@ -1,7 +1,7 @@
 // server/tests/meliRascunhoPendencias.test.js
 // "O que falta e quem resolve" de um rascunho — função pura.
 const assert = require("assert");
-const { calcularPendencias } = require("../services/meliAnuncios/meliRascunhoPendencias");
+const { calcularPendencias, atributosVaziosDaFicha } = require("../services/meliAnuncios/meliRascunhoPendencias");
 
 const ATRIBUTOS = [
   { id: "BRAND", name: "Marca", required: true, tags: { required: true } },
@@ -177,6 +177,51 @@ function completo(over) {
   );
   assert.ok(!com.itens.some((i) => /SELLER_PACKAGE/.test(i.id)));
   console.log("ok — medidas da embalagem cobradas mesmo hidden");
+}
+
+// 8) Atributos vazios que entram na ficha: filtro do contrato §1.
+{
+  const categoria = [
+    { id: "BRAND", name: "Marca", value_type: "list", values: [{ id: "1", name: "Nike" }] },
+    { id: "MODEL", name: "Modelo", value_type: "string" },
+    { id: "COLOR", name: "Cor", value_type: "list", values: [{ id: "1", name: "Preto" }] },
+    { id: "READ_ONLY_X", name: "Leitura", value_type: "string", tags: { read_only: true } },
+    { id: "HIDDEN_X", name: "Oculto", value_type: "string", tags: { hidden: true } },
+    { id: "FIXED_X", name: "Fixo", value_type: "string", tags: { fixed: true } },
+    { id: "OTHERS_X", name: "Outros", value_type: "string", tags: { others: true } },
+    { id: "SELLER_PACKAGE_LENGTH", name: "Comprimento", value_type: "number_unit", allowed_units: [{ id: "cm", name: "cm" }] },
+    { id: "SELLER_PACKAGE_WIDTH", name: "Largura", value_type: "number_unit" },
+    { id: "SELLER_PACKAGE_HEIGHT", name: "Altura", value_type: "number_unit" },
+    { id: "SELLER_PACKAGE_WEIGHT", name: "Peso", value_type: "number_unit" },
+    { id: "EMPTY_GTIN_REASON", name: "Sem GTIN", value_type: "list", values: [] },
+    { id: "SELLER_SKU", name: "SKU", value_type: "string" },
+    { id: "GTIN", name: "GTIN", value_type: "string", required: false },
+    { id: "PREENCHIDO", name: "Já tem", value_type: "string" },
+  ];
+  const dados = {
+    category_id: "MLB1234",
+    attributes: [{ id: "PREENCHIDO", value_name: "valor" }],
+    variations: [{ attribute_combinations: [{ id: "COLOR", value_id: "1", value_name: "Preto" }] }],
+  };
+  const ids = atributosVaziosDaFicha(dados, categoria).map((a) => a.id);
+  assert.deepStrictEqual(ids, ["BRAND", "MODEL"]);
+  assert.ok(!ids.includes("COLOR"), "eixo de variação sai mesmo se só uma variação tem");
+  assert.ok(!ids.includes("GTIN"), "com variações o GTIN opcional não entra");
+  const semVariacoes = atributosVaziosDaFicha({ attributes: [] }, categoria).map((a) => a.id);
+  assert.ok(semVariacoes.includes("COLOR"));
+  assert.ok(semVariacoes.includes("GTIN"), "sem variações o GTIN opcional entra");
+  // Justificativa EMPTY_GTIN_REASON preenchida tira o GTIN opcional.
+  const comJustificativa = atributosVaziosDaFicha(
+    { attributes: [{ id: "EMPTY_GTIN_REASON", value_id: "1" }] },
+    categoria
+  ).map((a) => a.id);
+  assert.ok(!comJustificativa.includes("GTIN"));
+  // GTIN obrigatório não entra na ficha (vira pendência normal do seller).
+  const catGtinReq = categoria.map((a) => (a.id === "GTIN" ? { ...a, required: true } : a));
+  assert.ok(!atributosVaziosDaFicha({ attributes: [] }, catGtinReq).some((a) => a.id === "GTIN"));
+  // Sem categoria (lista null) devolve vazio.
+  assert.deepStrictEqual(atributosVaziosDaFicha(dados, null), []);
+  console.log("ok — atributosVaziosDaFicha filtra por contrato");
 }
 
 console.log("\nTodos os testes de meliRascunhoPendencias passaram.");

@@ -22,7 +22,8 @@ const FAKE = `<script>
 (function () {
   localStorage.setItem("vf-token", "tk");
   var F = window.F = { chamadas: [], up: sessionStorage.getItem("up") === "1", lojas: JSON.parse(sessionStorage.getItem("lojas") || "null"), conflito: false, validarErros: null, seq: 3, db: {}, uploadSeq: 0, atrasoFotos: 0, pedidos: [], pedidoSeq: 2, ultimaMensagem: null, ignorarRascunho: false,
-    sugestoesPorCat: {}, sugestoesErro: false, sugestoesAtraso: 0, sugestoesAtrasoPorCat: {} };
+    sugestoesPorCat: {}, sugestoesErro: false, sugestoesAtraso: 0, sugestoesAtrasoPorCat: {}, semCamposPedido: false, avisosFicha: null, camposSellerExtra: null,
+    atributosExtra: (function () { try { return JSON.parse(sessionStorage.getItem("fatribs") || "null"); } catch (e) { return null; } })() };
   if (sessionStorage.getItem("fdb") === "1") {
     try { var dbSalvo = JSON.parse(sessionStorage.getItem("fdb-dados") || "{}"); if (dbSalvo && typeof dbSalvo === "object") F.db = dbSalvo; } catch (e) { /* ignora */ }
   }
@@ -34,7 +35,7 @@ const FAKE = `<script>
   F.db[2] = { id: 2, clienteSlug: "loja", clienteContaId: 7, origem: "zero", origemRef: null, titulo: "Produto completo",
     status: "rascunho", versao: 1, atualizadoEm: new Date(Date.now() - 7200e3).toISOString(),
     dados: { title: "Produto completo", category_id: "MLB1", category_name: "Garrafas", condition: "new", listing_type_id: "gold_special",
-      price: 80, available_quantity: 5, custo: 10, pictures: [{ source: "https://img.test/c.jpg" }],
+      price: 80, available_quantity: 5, custo: 10, opcionaisVazios: 0, pictures: [{ source: "https://img.test/c.jpg" }],
       attributes: [{ id: "BRAND", value_name: "Marca X" }, { id: "MODEL", value_name: "M1" }] } };
   F.pedidos = [{
     id: 1, status: "respondido", token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
@@ -44,6 +45,9 @@ const FAKE = `<script>
     respostas: { "1": { custo: 25 } },
     criadoEm: "2026-12-01T12:00:00.000Z", expiraEm: "2026-12-15T12:00:00.000Z", respondidoEm: "2026-12-02T12:00:00.000Z", aplicadoEm: null, criadoPor: 3
   }];
+  if (sessionStorage.getItem("fpedidos") === "1") {
+    try { var pedsSalvos = JSON.parse(sessionStorage.getItem("fpedidos-dados") || "null"); if (Array.isArray(pedsSalvos)) F.pedidos = pedsSalvos; } catch (e) { /* ignora */ }
+  }
   var ATRIBUTOS = [
     { id: "BRAND", name: "Marca", required: true, value_type: "string" },
     { id: "MODEL", name: "Modelo", required: true, value_type: "string" },
@@ -68,7 +72,7 @@ const FAKE = `<script>
     if (!(d.available_quantity > 0)) itens.push({ id: "estoque", secao: "preco", campo: "available_quantity", rotulo: "Estoque disponível", quem: "seller", bloqueia: true });
     if (!(d.custo > 0)) itens.push({ id: "custo", secao: "preco", campo: "custo", rotulo: "Custo do produto", quem: "seller", detalhe: "Sem custo não há margem." });
     var bloq = itens.filter(function (i) { return i.bloqueia; }).length;
-    return { ok: true, itens: itens, total: itens.length, bloqueantes: bloq, porQuem: {}, opcionaisVazios: 1, fichaCarregada: true, progresso: Math.round(100 * (6 - bloq) / 6) };
+    return { ok: true, itens: itens, total: itens.length, bloqueantes: bloq, porQuem: {}, opcionaisVazios: d.opcionaisVazios != null ? Number(d.opcionaisVazios) : 1, fichaCarregada: true, progresso: Math.round(100 * (6 - bloq) / 6) };
   }
   function mapaCamposSeller() {
     return {
@@ -85,10 +89,12 @@ const FAKE = `<script>
     var r = F.db[id];
     if (!r || r.status !== "rascunho") return [];
     var mapa = mapaCamposSeller();
-    return pendencias(r.dados || {}).itens.filter(function (i) { return i.quem === "seller" && mapa[i.id]; }).map(function (i) {
+    var base = pendencias(r.dados || {}).itens.filter(function (i) { return i.quem === "seller" && mapa[i.id]; }).map(function (i) {
       var m = mapa[i.id];
       return { rascunhoId: Number(id), id: i.id, rotulo: m.rotulo, tipo: m.tipo, unidade: m.unidade, obrigatorio: !!i.bloqueia };
     });
+    var extras = (F.camposSellerExtra && F.camposSellerExtra[id]) || [];
+    return base.concat(extras.map(function (c) { return Object.assign({ rascunhoId: Number(id) }, c); }));
   }
   function pedidoPorId(id) {
     return F.pedidos.find(function (p) { return String(p.id) === String(id); }) || null;
@@ -100,7 +106,40 @@ const FAKE = `<script>
     if (tipo === "cm") return String(Number(v)).replace(".", ",") + " cm";
     if (tipo === "kg") return String(Number(v)).replace(".", ",") + " kg";
     if (tipo === "gtin") { if (v && v.semCodigo) return "Sem código de barras"; return String((v && v.codigo) || v); }
+    if (tipo === "lista") return String((v && (v.nome || v.valorId)) || v);
+    if (tipo === "texto") return String(v);
+    if (tipo === "numero") return String(v).replace(".", ",");
+    if (tipo === "numero_unidade") return String(v.numero).replace(".", ",") + " " + String(v.unidade || "");
+    if (tipo === "booleano") return v === true ? "Sim" : "Não";
+    if (tipo === "multi") return Array.isArray(v) ? v.map(function (x) { return x && x.nome; }).join(", ") : String(v);
     return String(v);
+  }
+  function normalizarAtributoFichaFake(campo, v) {
+    var aid = String(campo.id).replace(/^atributo:/, "");
+    if (v == null || v === "" || (Array.isArray(v) && !v.length)) return null;
+    if (campo.tipo === "lista") {
+      if (v.valorId != null) return { id: aid, value_id: String(v.valorId), value_name: String(v.nome || v.valorId) };
+      return { id: aid, value_name: String(v.nome != null ? v.nome : v) };
+    }
+    if (campo.tipo === "texto") return { id: aid, value_name: String(v) };
+    if (campo.tipo === "numero") return { id: aid, value_name: String(v) };
+    if (campo.tipo === "numero_unidade") return { id: aid, value_name: String(v.numero) + " " + String(v.unidade), value_struct: { number: Number(v.numero), unit: String(v.unidade) } };
+    if (campo.tipo === "booleano") {
+      var sim = campo.sim || { value_id: "242084", value_name: "Sim" };
+      var nao = campo.nao || { value_id: "242085", value_name: "Não" };
+      var op = v === true ? sim : nao;
+      return { id: aid, value_id: String(op.value_id), value_name: String(op.value_name) };
+    }
+    if (campo.tipo === "multi") {
+      var itens = Array.isArray(v) ? v : [];
+      if (itens.length === 1) {
+        var it = itens[0];
+        return it.valorId != null ? { id: aid, value_id: String(it.valorId), value_name: String(it.nome || it.valorId) } : { id: aid, value_name: String(it.nome || "") };
+      }
+      var nomes = itens.map(function (x) { return String(x.nome || ""); });
+      return { id: aid, value_name: nomes.join(", "), values: itens.map(function (x) { return x.valorId != null ? { id: String(x.valorId), name: String(x.nome) } : { name: String(x.nome) }; }) };
+    }
+    return { id: aid, value_name: String(v) };
   }
   function valorAtualFake(r, campoId) {
     var d = (r && r.dados) || {};
@@ -121,7 +160,17 @@ const FAKE = `<script>
         versao: r ? r.versao : 1,
         statusRascunho: r ? r.status : "arquivado",
         itens: campos.map(function (c) {
-          return { id: c.id, rotulo: c.rotulo, de: valorAtualFake(r, c.id), para: formatarValorFake(c.tipo, resp[c.id]) };
+          var de = c.de !== undefined ? c.de : valorAtualFake(r, c.id);
+          var para = c.para !== undefined ? c.para : formatarValorFake(c.tipo, resp[c.id]);
+          var item = {
+            id: c.id, rotulo: c.rotulo, de: de, para: para,
+            sobrescreve: c.sobrescreve !== undefined ? !!c.sobrescreve : (de !== "—" && para !== "—" && de !== para),
+            bloqueado: c.bloqueado !== undefined ? c.bloqueado : null,
+          };
+          if (c.secao === null) return item;
+          item.secao = c.secao || "dados";
+          item.obrigatorio = !!c.obrigatorio;
+          return item;
         }),
       };
     });
@@ -217,7 +266,11 @@ const FAKE = `<script>
       var respSug = (F.sugestoesPorCat && F.sugestoesPorCat[catSug]) || { ok: true, categoria: catSug, base: 0, campos: {} };
       return [200, respSug];
     }
-    if (/\\/atributos$/.test(p)) return [200, { ok: true, atributos: ATRIBUTOS }];
+    if (/\\/atributos$/.test(p)) {
+      var attrsResp = ATRIBUTOS.slice();
+      if (Array.isArray(F.atributosExtra)) attrsResp = attrsResp.concat(F.atributosExtra);
+      return [200, { ok: true, atributos: attrsResp }];
+    }
     if (/\\/sale-terms$/.test(p)) return [200, { ok: true, saleTerms: [
       { id: "WARRANTY_TYPE", name: "Tipo de garantia", values: [{ id: "2230280", name: "Garantia do vendedor" }, { id: "2230279", name: "Garantia de fábrica" }, { id: "2230281", name: "Sem garantia" }] },
       { id: "WARRANTY_TIME", name: "Tempo de garantia" },
@@ -293,6 +346,7 @@ const FAKE = `<script>
       if (!corpo || !corpo.clienteSlug) return [400, { ok: false, codigo: "SEM_CLIENTE", motivo: "clienteSlug obrigatório" }];
       var ids = (corpo.rascunhoIds || []).map(Number).filter(function (n) { return n > 0; });
       if (!ids.length || ids.length > 50) return [400, { ok: false, codigo: "RASCUNHOS_OBRIGATORIOS", motivo: "Informe os rascunhos." }];
+      if (F.semCamposPedido) return [400, { ok: false, codigo: "SEM_CAMPOS_DO_SELLER", motivo: "Nenhum campo do seller.", avisosFicha: Array.isArray(F.avisosFicha) ? F.avisosFicha : [] }];
       var incluidos = [], ignorados = [], novosCampos = [];
       ids.forEach(function (id) {
         if (F.ignorarRascunho) { ignorados.push({ rascunhoId: id, motivo: "Rascunho não encontrado." }); return; }
@@ -302,8 +356,8 @@ const FAKE = `<script>
         novosCampos = novosCampos.concat(cam);
       });
       if (!incluidos.length) {
-        if (ignorados.length) return [200, { ok: true, criado: false, pedido: F.pedidos[0] || null, incluidos: [], ignorados: ignorados }];
-        return [400, { ok: false, codigo: "SEM_CAMPOS_DO_SELLER", motivo: "Nenhum campo do seller." }];
+        if (ignorados.length) return [200, { ok: true, criado: false, pedido: F.pedidos[0] || null, incluidos: [], ignorados: ignorados, avisosFicha: Array.isArray(F.avisosFicha) ? F.avisosFicha : [] }];
+        return [400, { ok: false, codigo: "SEM_CAMPOS_DO_SELLER", motivo: "Nenhum campo do seller.", avisosFicha: Array.isArray(F.avisosFicha) ? F.avisosFicha : [] }];
       }
       var aberto = F.pedidos.find(function (x) { return x.status === "aberto"; });
       if (aberto) {
@@ -312,7 +366,7 @@ const FAKE = `<script>
           if (!aberto.campos.some(function (x) { return String(x.rascunhoId) === String(c.rascunhoId) && x.id === c.id; })) aberto.campos.push(c);
         });
         aberto.expiraEm = "2027-01-05T15:00:00.000Z";
-        return [200, { ok: true, criado: false, pedido: aberto, incluidos: incluidos, ignorados: ignorados }];
+        return [200, { ok: true, criado: false, pedido: aberto, incluidos: incluidos, ignorados: ignorados, avisosFicha: Array.isArray(F.avisosFicha) ? F.avisosFicha : [] }];
       }
       var tokenNovo = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
       var novoPedido = {
@@ -321,7 +375,7 @@ const FAKE = `<script>
         criadoEm: new Date().toISOString(), expiraEm: "2027-01-05T15:00:00.000Z", respondidoEm: null, aplicadoEm: null, criadoPor: 3,
       };
       F.pedidos.unshift(novoPedido);
-      return [201, { ok: true, criado: true, pedido: novoPedido, incluidos: incluidos, ignorados: ignorados }];
+      return [201, { ok: true, criado: true, pedido: novoPedido, incluidos: incluidos, ignorados: ignorados, avisosFicha: Array.isArray(F.avisosFicha) ? F.avisosFicha : [] }];
     }
     var mped = p.match(/^\\/anuncios-meli\\/criacao\\/pedidos-seller\\/(\\d+)(?:\\/(mensagem|cancelar|aplicar))?$/);
     if (mped) {
@@ -364,6 +418,7 @@ const FAKE = `<script>
           if (!rr) return;
           var resp = ped.respostas[rid] || {};
           var aplicadosCampos = [];
+          var naoAplicados = ((ped.naoAplicados && ped.naoAplicados[String(rid)]) || []).slice();
           Object.keys(resp).forEach(function (cid) {
             var v = resp[cid];
             if (cid === "custo") { rr.dados.custo = Number(v); aplicadosCampos.push(cid); }
@@ -384,12 +439,21 @@ const FAKE = `<script>
               rr.dados.attributes = (rr.dados.attributes || []).filter(function (a) { return a.id !== aidPkg; });
               rr.dados.attributes.push(valorPkg);
               aplicadosCampos.push(cid);
+            } else if (cid.indexOf("atributo:") === 0) {
+              var campoF = (ped.campos || []).find(function (c) { return c.id === cid && String(c.rascunhoId) === String(rid); });
+              if (!campoF || campoF.secao !== "ficha") return;
+              if (campoF.bloqueado) { naoAplicados.push({ id: cid, motivo: campoF.bloqueado }); return; }
+              var aidF = cid.slice("atributo:".length);
+              var normF = normalizarAtributoFichaFake(campoF, v);
+              rr.dados.attributes = (rr.dados.attributes || []).filter(function (a) { return a.id !== aidF; });
+              if (normF) rr.dados.attributes.push(normF);
+              aplicadosCampos.push(cid);
             }
           });
           rr.versao += 1;
           rr.titulo = rr.dados.family_name || rr.dados.title || rr.titulo || null;
           rr.atualizadoEm = new Date().toISOString();
-          aplicados.push({ rascunhoId: Number(rid), versao: rr.versao, campos: aplicadosCampos });
+          aplicados.push({ rascunhoId: Number(rid), versao: rr.versao, campos: aplicadosCampos, naoAplicados: naoAplicados });
         });
         ped.status = "aplicado"; ped.aplicadoEm = new Date().toISOString();
         return [200, { ok: true, pedido: ped, aplicados: aplicados, ignorados: [] }];
@@ -693,6 +757,25 @@ async function esperarPutDepois(cdp, antes) {
   await sleep(80);
   return cdp.evaluate(`${puts}.pop().corpo.dados`);
 }
+async function limparPersistenciaTeste(cdp) {
+  await cdp.evaluate(`["fdb","fdb-dados","fpedidos","fpedidos-dados","fatribs"].forEach(function (k) { sessionStorage.removeItem(k); });`);
+}
+async function abrirComEstado(cdp, porta, rascunhos, pedidos, extras, rascunhoAbrir) {
+  await cdp.evaluate(`(function () {
+    var novos = ${JSON.stringify(rascunhos || {})};
+    Object.keys(novos).forEach(function (k) { F.db[k] = novos[k]; });
+    if (${JSON.stringify(pedidos || null)} !== null) F.pedidos = ${JSON.stringify(pedidos || null)};
+    sessionStorage.setItem("fdb", "1");
+    sessionStorage.setItem("fdb-dados", JSON.stringify(F.db));
+    if (${JSON.stringify(pedidos || null)} !== null) {
+      sessionStorage.setItem("fpedidos", "1");
+      sessionStorage.setItem("fpedidos-dados", JSON.stringify(F.pedidos));
+    }
+    if (${JSON.stringify(extras || null)} !== null) sessionStorage.setItem("fatribs", ${JSON.stringify(JSON.stringify(extras || null))});
+    else sessionStorage.removeItem("fatribs");
+  })()`);
+  await abrir(cdp, porta, "?cliente=loja&rascunho=" + rascunhoAbrir);
+}
 
 function rascunhoVariacoes(id, variations, dadosExtra) {
   return {
@@ -707,6 +790,28 @@ function rascunhoVariacoes(id, variations, dadosExtra) {
       variations: variations,
     }, dadosExtra || {}),
   };
+}
+function draftTeste(id, titulo, dadosExtra) {
+  return {
+    id, clienteSlug: "loja", clienteContaId: 7, origem: "zero", origemRef: null,
+    titulo, status: "rascunho", versao: 1, atualizadoEm: new Date().toISOString(),
+    dados: Object.assign({
+      title: titulo, category_id: "MLB1", category_name: "Garrafas", condition: "new",
+      listing_type_id: "gold_special", price: 50, available_quantity: 5, custo: 10,
+      pictures: [{ source: "https://img.test/t" + id + ".jpg" }],
+      attributes: [{ id: "BRAND", value_name: "Marca" }, { id: "MODEL", value_name: "M" }],
+    }, dadosExtra || {}),
+  };
+}
+function pedidoTeste(id, status, rascunhoIds, campos, respostas, extra) {
+  const token = ("0000000000000000000000000000000000000000000000000000000000000000" + id).slice(-64);
+  return Object.assign({
+    id, status, token, caminho: "/pedido-seller.html?token=" + token,
+    clienteSlug: "loja", rascunhoIds, campos, respostas: respostas || {},
+    criadoEm: "2026-12-10T12:00:00.000Z", expiraEm: "2026-12-24T12:00:00.000Z",
+    respondidoEm: status === "aberto" ? null : "2026-12-11T12:00:00.000Z",
+    aplicadoEm: null, criadoPor: 3,
+  }, extra || {});
 }
 function varCom(rotulo, pictures, extra) {
   const out = {
@@ -1546,6 +1651,588 @@ async function run() {
       assert.strictEqual(await cdp.evaluate(`F.db[107].dados.title`), "Título editado antes de revisar");
     });
 
+    await check("FS1 — Revisão: dados, Ficha técnica (Obrigatórios/Opcionais), contagem de opcionais sem resposta, sobrescreve/bloqueado e legado sem secao", async () => {
+      const r201 = draftTeste(201, "Produto revisão ficha", { available_quantity: 0, attributes: [{ id: "BRAND", value_name: "Marca Antiga" }, { id: "MODEL", value_name: "M" }] });
+      const r202 = draftTeste(202, "Outro produto revisão", { available_quantity: 0 });
+      const ped31 = pedidoTeste(31, "respondido", [201, 202], [
+        { rascunhoId: 201, id: "atributo:SELLER_PACKAGE_WIDTH", rotulo: "Largura legada", tipo: "cm", unidade: "cm", obrigatorio: true, secao: null, de: "20 cm", para: "25 cm" },
+        { rascunhoId: 201, id: "atributo:BRAND", rotulo: "Marca", tipo: "lista", unidade: null, obrigatorio: true, secao: "ficha", de: "Marca Antiga", para: "Nike", sobrescreve: true },
+        { rascunhoId: 201, id: "atributo:TYPE", rotulo: "Tipo", tipo: "texto", unidade: null, obrigatorio: true, secao: "ficha", de: "—", para: "—" },
+        { rascunhoId: 201, id: "atributo:WARRANTY", rotulo: "Garantia", tipo: "texto", unidade: null, obrigatorio: true, secao: "ficha", de: "Sim", para: "Não", sobrescreve: true, bloqueado: "A categoria do anúncio mudou depois do pedido." },
+        { rascunhoId: 201, id: "atributo:COLOR", rotulo: "Cor", tipo: "lista", unidade: null, obrigatorio: false, secao: "ficha", de: "—", para: "Azul", sobrescreve: false },
+        { rascunhoId: 201, id: "atributo:MATERIAL", rotulo: "Material", tipo: "lista", unidade: null, obrigatorio: false, secao: "ficha", de: "—", para: "—", sobrescreve: false },
+        { rascunhoId: 201, id: "atributo:SIZE", rotulo: "Tamanho", tipo: "texto", unidade: null, obrigatorio: false, secao: "ficha", de: "—", para: "—", sobrescreve: false },
+        { rascunhoId: 202, id: "atributo:BRAND", rotulo: "Marca", tipo: "lista", unidade: null, obrigatorio: false, secao: "ficha", de: "—", para: "—", sobrescreve: false }
+      ], { "201": { "atributo:BRAND": { valorId: "9344", nome: "Nike" } }, "202": {} });
+      try {
+        await abrirComEstado(cdp, porta, { 201: r201, 202: r202 }, [ped31], null, 201);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('.cam-pedido-revisar[data-pedido="31"]')}`, "revisar não apareceu para 201");
+        await clicar(cdp, ".cam-pedido-revisar");
+        await waitFor(cdp, `!${q("#cam-pedido-modal")}.hidden && ${q("#cam-pedido-revisao")}.textContent.indexOf("Ficha técnica") >= 0`, "revisão não abriu");
+        const info = await cdp.evaluate(`(function () {
+          var g = document.querySelector('.cam-revisao-grupo[data-rascunho-id="201"]');
+          var g2 = document.querySelector('.cam-revisao-grupo[data-rascunho-id="202"]');
+          if (!g || !g2) return { ok: false };
+          var dadosDl = null;
+          for (var i = 0; i < g.children.length; i++) {
+            if (g.children[i].tagName === "DL" && g.children[i].classList.contains("cam-revisao-itens")) dadosDl = g.children[i];
+          }
+          var ficha = g.querySelector(".cam-revisao-ficha");
+          function dlDepois(escopo, titulo) {
+            var hs = escopo ? escopo.querySelectorAll(".cam-revisao-subtitulo") : [];
+            for (var j = 0; j < hs.length; j++) {
+              if ((hs[j].textContent || "").trim() === titulo) {
+                var n = hs[j].nextElementSibling;
+                return n && n.matches && n.matches("dl.cam-revisao-itens") ? n : null;
+              }
+            }
+            return null;
+          }
+          var obrig = dlDepois(ficha, "Obrigatórios");
+          var opc = dlDepois(ficha, "Opcionais");
+          var vazios201 = ficha ? ficha.querySelector(".cam-revisao-opcionais-vazios") : null;
+          var ficha2 = g2.querySelector(".cam-revisao-ficha");
+          var vazios202 = ficha2 ? ficha2.querySelector(".cam-revisao-opcionais-vazios") : null;
+          function itens(dl) {
+            return dl ? Array.prototype.slice.call(dl.querySelectorAll(".cam-revisao-item")).map(function (it) {
+              var marca = it.querySelector(".cam-revisao-marca");
+              var bloq = it.querySelector(".cam-revisao-bloqueado");
+              return {
+                rotulo: ((it.querySelector(".cam-revisao-rotulo") || {}).textContent || "").trim(),
+                texto: (it.textContent || "").replace(/\\s+/g, " ").trim(),
+                marca: marca ? marca.textContent.trim() : "",
+                bloqueado: bloq ? bloq.textContent.trim() : ""
+              };
+            }) : [];
+          }
+          return {
+            ok: true,
+            dados: dadosDl ? (dadosDl.textContent || "").replace(/\\s+/g, " ").trim() : "",
+            fichaTexto: ficha ? (ficha.textContent || "").replace(/\\s+/g, " ").trim() : "",
+            obrig: itens(obrig),
+            opc: itens(opc),
+            vazios201: vazios201 ? (vazios201.textContent || "").trim() : "",
+            ficha2Texto: ficha2 ? (ficha2.textContent || "").replace(/\\s+/g, " ").trim() : "",
+            vazios202: vazios202 ? (vazios202.textContent || "").trim() : "",
+            itens202: ficha2 ? ficha2.querySelectorAll(".cam-revisao-item").length : 0
+          };
+        })()`);
+        assert.strictEqual(info.ok, true, "grupos 201/202 não apareceram");
+        assert.match(info.dados, /Largura legada/, "item sem secao (legado) deveria ficar em dados");
+        assert.doesNotMatch(info.fichaTexto, /Largura legada/, "item sem secao entrou na Ficha técnica");
+        assert.match(info.fichaTexto, /Ficha técnica/);
+        assert.match(info.fichaTexto, /Obrigatórios/);
+        assert.match(info.fichaTexto, /Opcionais/);
+        assert.strictEqual(info.obrig.length, 3, "obrigatórios deveriam listar os 3 (inclusive o sem resposta)");
+        const marca = info.obrig.find((x) => x.rotulo === "Marca");
+        const tipo = info.obrig.find((x) => x.rotulo === "Tipo");
+        const garantia = info.obrig.find((x) => x.rotulo === "Garantia");
+        assert.ok(marca && tipo && garantia, "faltou item obrigatório: " + JSON.stringify(info.obrig));
+        assert.match(marca.texto, /Marca Antiga\s*→\s*Nike/);
+        assert.strictEqual(marca.marca, "Substitui o valor atual");
+        assert.match(tipo.texto, /—\s*→\s*—/, "obrigatório sem resposta deveria mostrar — → —");
+        assert.strictEqual(tipo.marca, "");
+        assert.strictEqual(tipo.bloqueado, "");
+        assert.strictEqual(garantia.marca, "Substitui o valor atual");
+        assert.strictEqual(garantia.bloqueado, "Não será aplicado: A categoria do anúncio mudou depois do pedido.");
+        assert.strictEqual(info.opc.length, 1, "só o opcional respondido deveria ser listado");
+        assert.match(info.opc[0].texto, /Cor.*—\s*→\s*Azul/);
+        assert.doesNotMatch(info.fichaTexto, /Material|Tamanho/, "opcionais sem resposta não deveriam ser listados");
+        assert.strictEqual(info.vazios201, "2 opcionais sem resposta");
+        assert.match(info.ficha2Texto, /Ficha técnica/);
+        assert.match(info.ficha2Texto, /Opcionais/);
+        assert.strictEqual(info.vazios202, "1 opcional sem resposta", "singular errado para 1 opcional sem resposta");
+        assert.strictEqual(info.itens202, 0, "grupo 202 não tem resposta para listar");
+        await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+        await waitFor(cdp, `${q("#cam-pedido-modal")}.hidden`, "Esc não fechou a revisão");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS2 — Revisão escapa HTML em título, rótulo, valores e motivo de bloqueio", async () => {
+      const r211 = draftTeste(211, "Produto <i>XSS</i>", { available_quantity: 0 });
+      const ped32 = pedidoTeste(32, "respondido", [211], [
+        { rascunhoId: 211, id: "atributo:BRAND", tipo: "texto", obrigatorio: true, secao: "ficha",
+          rotulo: '<img src=x onerror="window.__revXss=1">Marca', de: "<b>Antigo</b>",
+          para: '<script>window.__revXss=2</script>Novo', sobrescreve: true, bloqueado: '<svg onload="window.__revXss=3">' }
+      ], { "211": {} }, { titulo: "Produto <i>XSS</i>" });
+      try {
+        await abrirComEstado(cdp, porta, { 211: r211 }, [ped32], null, 211);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('.cam-pedido-revisar[data-pedido="32"]')}`, "revisar não apareceu para 211");
+        await clicar(cdp, ".cam-pedido-revisar");
+        await waitFor(cdp, `!${q("#cam-pedido-modal")}.hidden && ${q("#cam-pedido-revisao")}.querySelector(".cam-revisao-bloqueado")`, "revisão 211 não abriu");
+        const res = await cdp.evaluate(`(function () {
+          var box = document.querySelector("#cam-pedido-revisao");
+          return {
+            xss: typeof window.__revXss,
+            elementos: box.querySelectorAll("img, script, svg, b, i").length,
+            texto: (box.textContent || "").replace(/\\s+/g, " ").trim()
+          };
+        })()`);
+        assert.strictEqual(res.xss, "undefined", "HTML executou script");
+        assert.strictEqual(res.elementos, 0, "HTML foi interpretado dentro da revisão");
+        assert.ok(res.texto.indexOf('<img src=x onerror="window.__revXss=1">Marca') >= 0, "rótulo não apareceu literal");
+        assert.ok(res.texto.indexOf("Produto <i>XSS</i>") >= 0, "título não apareceu literal");
+        assert.ok(res.texto.indexOf("<b>Antigo</b>") >= 0, "de não apareceu literal");
+        assert.ok(res.texto.indexOf("<script>window.__revXss=2</script>Novo") >= 0, "para não apareceu literal");
+        assert.ok(res.texto.indexOf("Não será aplicado: <svg onload=\"window.__revXss=3\">") >= 0, "motivo do bloqueio não apareceu literal");
+        await cdp.evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))`);
+        await waitFor(cdp, `${q("#cam-pedido-modal")}.hidden`, "Esc não fechou a revisão");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS3 — avisosFicha no sucesso: avisos (não erro) sem esconder link/mensagem; some ao cancelar", async () => {
+      const r212 = draftTeste(212, "Produto avisos ficha", { available_quantity: 0 });
+      const avisos = [
+        { rascunhoId: 212, codigo: "SEM_CATEGORIA", motivo: "A ficha técnica não entrou: escolha a categoria do anúncio." },
+        { rascunhoId: 212, codigo: "CAMPOS_FORA", motivo: "2 campos da ficha técnica não entraram no pedido: A, B." },
+        { rascunhoId: 999, codigo: "CAMPOS_FORA", motivo: "Aviso de outro rascunho." }
+      ];
+      try {
+        await abrirComEstado(cdp, porta, { 212: r212 }, null, null, 212);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q(".cam-pedido-pedir")}`, "Pedir ao seller não apareceu");
+        await cdp.evaluate(`(function () {
+          F.avisosFicha = ${JSON.stringify(avisos)};
+          VF.confirm = function () { return Promise.resolve(true); };
+          navigator.clipboard.writeText = function (t) { window.__copiado = t; return Promise.resolve(); };
+          window.__copiado = null;
+        })()`);
+        await clicar(cdp, ".cam-pedido-pedir");
+        await waitFor(cdp, `${q(".cam-pedido-link")} && ${q(".cam-pedido-avisos")}`, "link ou avisosFicha não apareceram");
+        const bloco = await cdp.evaluate(`(function () {
+          var b = document.querySelector("#cam-pend-pedido");
+          var link = b.querySelector(".cam-pedido-link");
+          var abrir = b.querySelector(".cam-pedido-abrir");
+          return {
+            avisos: Array.prototype.slice.call(b.querySelectorAll(".cam-pedido-avisos .cam-pedido-aviso")).map(function (a) { return { texto: a.textContent.trim(), classe: a.className }; }),
+            linkValor: link ? link.value : "",
+            linkReadonly: link ? link.readOnly : false,
+            abrirHref: abrir ? abrir.getAttribute("href") : null,
+            temCopiar: !!b.querySelector(".cam-pedido-copiar"),
+            status: ((b.querySelector(".cam-pedido-status") || {}).textContent || "").trim()
+          };
+        })()`);
+        assert.strictEqual(bloco.avisos.length, 2, "deveria mostrar só os avisos deste rascunho: " + JSON.stringify(bloco.avisos));
+        assert.match(bloco.avisos[0].texto, /escolha a categoria do anúncio/);
+        assert.match(bloco.avisos[1].texto, /2 campos da ficha técnica não entraram/);
+        bloco.avisos.forEach((a) => {
+          assert.match(a.classe, /is-warning/, "avisoFicha deveria ser aviso, não erro: " + a.classe);
+          assert.doesNotMatch(a.classe, /is-danger/);
+        });
+        assert.ok(!bloco.avisos.some((a) => /outro rascunho/.test(a.texto)), "aviso de outro rascunho vazou");
+        assert.match(bloco.linkValor, /\/pedido-seller\.html\?token=/);
+        assert.strictEqual(bloco.linkReadonly, true);
+        assert.strictEqual(bloco.abrirHref, bloco.linkValor);
+        assert.strictEqual(bloco.temCopiar, true);
+        assert.match(bloco.status, /Aguardando o seller/);
+        await clicar(cdp, ".cam-pedido-copiar");
+        await waitFor(cdp, `window.__copiado === F.ultimaMensagem && /pedido-seller\\.html\\?token=/.test(window.__copiado || "")`, "mensagem não foi copiada com o link");
+        await clicar(cdp, ".cam-pedido-cancelar");
+        await waitFor(cdp, `${q(".cam-pedido-pedir")} && !document.querySelector(".cam-pedido-avisos")`, "aviso não sumiu ao cancelar o pedido");
+        assert.strictEqual(await cdp.evaluate(`F.pedidos.filter(function (p) { return p.rascunhoIds.indexOf(212) >= 0; }).pop().status`), "cancelado");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS4 — avisosFicha no 400: avisos (não erro) junto do erro e do botão; somem ao trocar de rascunho", async () => {
+      const r212 = draftTeste(212, "Produto avisos 400", { available_quantity: 0 });
+      const r213 = draftTeste(213, "Outro produto seller", { available_quantity: 0 });
+      const avisos = [
+        { rascunhoId: 212, codigo: "FICHA_INDISPONIVEL", motivo: "A ficha técnica não entrou: não foi possível ler a categoria no Mercado Livre." },
+        { rascunhoId: 212, codigo: "CAMPOS_FORA", motivo: "1 campo da ficha técnica não entrou no pedido: Marca." }
+      ];
+      try {
+        await abrirComEstado(cdp, porta, { 212: r212, 213: r213 }, null, null, 212);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q(".cam-pedido-pedir")}`, "Pedir ao seller não apareceu (400)");
+        await cdp.evaluate(`F.semCamposPedido = true; F.avisosFicha = ${JSON.stringify(avisos)};`);
+        await clicar(cdp, ".cam-pedido-pedir");
+        await waitFor(cdp, `${q(".cam-pedido-avisos")} && ${q(".cam-pedido-aviso.is-danger")}`, "avisos ou erro do 400 não apareceram");
+        const bloco = await cdp.evaluate(`(function () {
+          var b = document.querySelector("#cam-pend-pedido");
+          function textos(sel) { return Array.prototype.slice.call(b.querySelectorAll(sel)).map(function (a) { return a.textContent.trim(); }); }
+          return {
+            avisos: textos(".cam-pedido-avisos .cam-pedido-aviso.is-warning"),
+            erros: textos(".cam-pedido-aviso.is-danger"),
+            temBotao: !!b.querySelector(".cam-pedido-pedir"),
+            temLink: !!b.querySelector(".cam-pedido-link")
+          };
+        })()`);
+        assert.deepStrictEqual(bloco.avisos, avisos.map((a) => a.motivo));
+        assert.match(bloco.erros.join(" "), /Nenhum campo do seller\./);
+        assert.strictEqual(bloco.temBotao, true, "botão Pedir ao seller sumiu no 400");
+        assert.strictEqual(bloco.temLink, false, "não deveria haver link no 400");
+        await clicar(cdp, "#cam-ed-back");
+        await waitFor(cdp, `!${q("#cam-inicio")}.hidden && ${q('.cam-rasc-abrir[data-id="213"]')}`, "não voltou ao início com o rascunho 213");
+        await clicar(cdp, '.cam-rasc-abrir[data-id="213"]');
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && /rascunho=213/.test(location.search) && ${q(".cam-pedido-pedir")} && !document.querySelector(".cam-pedido-avisos")`, "rascunho 213 não abriu ou aviso ficou ao trocar de rascunho");
+        assert.strictEqual(await cdp.evaluate(`!!document.querySelector(".cam-pedido-avisos")`), false, "aviso ficou ao trocar de rascunho");
+        assert.doesNotMatch(await cdp.evaluate(texto("#cam-pend-pedido")), /ficha técnica não entrou|Nenhum campo do seller/);
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS5 — Aplicar: toast diz quantos campos não foram aplicados", async () => {
+      const r214 = draftTeste(214, "Produto não aplicados", { available_quantity: 0, attributes: [{ id: "BRAND", value_name: "Marca Antiga" }, { id: "MODEL", value_name: "M" }] });
+      const ped33 = pedidoTeste(33, "respondido", [214], [
+        { rascunhoId: 214, id: "estoque", rotulo: "Estoque", tipo: "inteiro", unidade: "un", obrigatorio: true },
+        { rascunhoId: 214, id: "atributo:BRAND", rotulo: "Marca", tipo: "lista", unidade: null, obrigatorio: true, secao: "ficha", bloqueado: "A categoria do anúncio mudou depois do pedido." },
+        { rascunhoId: 214, id: "atributo:COLOR", rotulo: "Cor", tipo: "lista", unidade: null, obrigatorio: false, secao: "ficha", bloqueado: "Este atributo agora é definido nas variações." }
+      ], { "214": { estoque: 5, "atributo:BRAND": { valorId: "9344", nome: "Nike" }, "atributo:COLOR": { valorId: "52028", nome: "Azul" } } });
+      try {
+        await abrirComEstado(cdp, porta, { 214: r214 }, [ped33], null, 214);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('.cam-pedido-revisar[data-pedido="33"]')}`, "revisar não apareceu para 214");
+        await clicar(cdp, ".cam-pedido-revisar");
+        await waitFor(cdp, `!${q("#cam-pedido-modal")}.hidden && ${q(".cam-revisao-aplicar")}`, "revisão 214 não abriu");
+        await clicar(cdp, ".cam-revisao-aplicar");
+        await waitFor(cdp, `Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title, .vf-toast")).some(function (t) { return /2 campos não foram aplicados/.test(t.textContent || ""); })`, "toast de não aplicados não apareceu");
+        const toastTxt = await cdp.evaluate(`Array.prototype.slice.call(document.querySelectorAll(".vf-toast__title, .vf-toast")).map(function (t) { return t.textContent || ""; }).join(" | ")`);
+        assert.match(toastTxt, /Respostas do seller aplicadas/);
+        assert.match(toastTxt, /2 campos não foram aplicados/);
+        await waitFor(cdp, `${q("#cam-pedido-modal")}.hidden && ${q("#cam-qty")}.value === "5"`, "rascunho não recarregou com o estoque aplicado");
+        const estado = await cdp.evaluate(`(function () {
+          var a = (F.db[214].dados.attributes || []);
+          var br = a.find(function (x) { return x.id === "BRAND"; });
+          var co = a.find(function (x) { return x.id === "COLOR"; });
+          return { qty: F.db[214].dados.available_quantity, brand: br ? br.value_name : null, color: co ? co.value_name : null };
+        })()`);
+        assert.strictEqual(estado.qty, 5);
+        assert.strictEqual(estado.brand, "Marca Antiga", "campo bloqueado não deveria ter sido aplicado");
+        assert.strictEqual(estado.color, null, "campo bloqueado não deveria ter sido gravado");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS6 — Indicador do pedido aberto: contagem da ficha só deste rascunho; sem ficha não mostra nada", async () => {
+      const r215 = draftTeste(215, "Produto indicador aberto", { available_quantity: 0 });
+      const r216 = draftTeste(216, "Outro do pedido aberto", { available_quantity: 0 });
+      const r217 = draftTeste(217, "Produto sem ficha no pedido", { available_quantity: 0 });
+      const fichaCampo = (rid, id, rotulo, obrigatorio) => ({ rascunhoId: rid, id: "atributo:" + id, rotulo, tipo: "texto", unidade: null, obrigatorio, secao: "ficha" });
+      const ped34 = pedidoTeste(34, "aberto", [215, 216], [
+        { rascunhoId: 215, id: "estoque", rotulo: "Estoque", tipo: "inteiro", unidade: "un", obrigatorio: false },
+        fichaCampo(215, "BRAND", "Marca", true),
+        fichaCampo(215, "MODEL", "Modelo", true),
+        fichaCampo(215, "COLOR", "Cor", false),
+        fichaCampo(215, "SIZE", "Tamanho", false),
+        fichaCampo(215, "MATERIAL", "Material", false),
+        fichaCampo(216, "BRAND", "Marca", true),
+        fichaCampo(216, "MODEL", "Modelo", true),
+        fichaCampo(216, "COLOR", "Cor", false)
+      ], {});
+      const ped35 = pedidoTeste(35, "aberto", [217], [
+        { rascunhoId: 217, id: "estoque", rotulo: "Estoque", tipo: "inteiro", unidade: "un", obrigatorio: false }
+      ], {});
+      try {
+        await abrirComEstado(cdp, porta, { 215: r215, 216: r216, 217: r217 }, [ped35, ped34], null, 215);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('#cam-pend-pedido[data-pedido="34"]')} && /Aguardando o seller/.test(${texto("#cam-pend-pedido")})`, "pedido aberto 34 não apareceu");
+        const txt215 = await cdp.evaluate(texto("#cam-pend-pedido"));
+        assert.match(txt215, /Ficha técnica: 2 obrigatórios e 3 opcionais pedidos/);
+        assert.strictEqual((txt215.match(/Ficha técnica:/g) || []).length, 1, "resumo da ficha deveria aparecer uma vez");
+        await abrir(cdp, porta, "?cliente=loja&rascunho=217");
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('#cam-pend-pedido[data-pedido="35"]')}`, "pedido aberto 35 não apareceu");
+        const txt217 = await cdp.evaluate(texto("#cam-pend-pedido"));
+        assert.doesNotMatch(txt217, /Ficha técnica/);
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS7 — Pedido respondido: contagem de respondidos (false conta) e selo Seller respondeu também na seção ficha", async () => {
+      const r218 = draftTeste(218, "Produto respondido ficha", { available_quantity: 0 });
+      const fichaCampo = (id, rotulo, obrigatorio) => ({ rascunhoId: 218, id: "atributo:" + id, rotulo, tipo: "texto", unidade: null, obrigatorio, secao: "ficha" });
+      const ped36 = pedidoTeste(36, "respondido", [218], [
+        fichaCampo("BRAND", "Marca", true),
+        fichaCampo("MODEL", "Modelo", true),
+        fichaCampo("IS_ORIGINAL", "Original", false),
+        fichaCampo("COLOR", "Cor", false)
+      ], { "218": { "atributo:BRAND": { valorId: "9344", nome: "Nike" }, "atributo:IS_ORIGINAL": false } });
+      try {
+        await abrirComEstado(cdp, porta, { 218: r218 }, [ped36], null, 218);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('#cam-pend-pedido[data-pedido="36"]')} && /Ficha técnica: 1 de 2 obrigatórios/.test(${texto("#cam-pend-pedido")}) && ${q('.cam-ed-nav a[data-secao="ficha"] .cam-nav-badge-seller')}`, "resumo/selo do respondido não apareceram");
+        const txt = await cdp.evaluate(texto("#cam-pend-pedido"));
+        assert.match(txt, /O seller respondeu/);
+        assert.match(txt, /Ficha técnica: 1 de 2 obrigatórios · 1 de 2 opcionais respondidos/);
+        assert.strictEqual((txt.match(/Ficha técnica:/g) || []).length, 1);
+        const selos = await cdp.evaluate(`(function () {
+          function selo(sec) {
+            var a = document.querySelector('.cam-ed-nav a[data-secao="' + sec + '"]');
+            var s = a && a.querySelector(".cam-nav-badge-seller");
+            return s ? s.textContent.trim() : null;
+          }
+          return { total: document.querySelectorAll(".cam-nav-badge-seller").length, preco: selo("preco"), ficha: selo("ficha"), produto: selo("produto"), fotos: selo("fotos") };
+        })()`);
+        assert.strictEqual(selos.total, 2, "selo deveria estar em preco e ficha");
+        assert.strictEqual(selos.preco, "Seller respondeu");
+        assert.strictEqual(selos.ficha, "Seller respondeu");
+        assert.strictEqual(selos.produto, null);
+        assert.strictEqual(selos.fotos, null);
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("FS8 — collect preserva opcional 41+, multivalor (lista e texto), decimal com unidade e booleano; edição volta ao comportamento atual", async () => {
+      const extras = [];
+      for (let i = 1; i <= 40; i++) extras.push({ id: "OPT_FILL_" + i, name: "Opcional preenchimento " + i, value_type: "string" });
+      extras.push({ id: "OPT_41", name: "Opcional 41", value_type: "string" });
+      extras.push({ id: "MULTI_LIST", name: "Tags lista", value_type: "list", values: [{ id: "1", name: "A" }, { id: "2", name: "B" }, { id: "3", name: "C" }] });
+      extras.push({ id: "MULTI_TEXT", name: "Tags texto", value_type: "string", values: [{ id: "11", name: "X" }, { id: "12", name: "Y" }] });
+      extras.push({ id: "DECIMAL_ATTR", name: "Altura", value_type: "number_unit", allowed_units: [{ id: "cm", name: "cm" }, { id: "m", name: "m" }] });
+      extras.push({ id: "BOOL_ATTR", name: "É portátil", value_type: "boolean", values: [{ id: "242084", name: "Sim" }, { id: "242085", name: "Não" }] });
+      const r220 = draftTeste(220, "Produto preserva ficha", {
+        category_id: "MLB2", category_name: "Fones", available_quantity: 3,
+        attributes: [
+          { id: "BRAND", value_name: "Marca X" },
+          { id: "MODEL", value_name: "M1" },
+          { id: "OPT_41", value_name: "Valor 41" },
+          { id: "MULTI_LIST", value_name: "A, B", values: [{ id: "1", name: "A" }, { name: "B" }] },
+          { id: "MULTI_TEXT", value_name: "X, Y", values: [{ name: "X" }, { name: "Y" }] },
+          { id: "DECIMAL_ATTR", value_name: "12.5 cm", value_struct: { number: 12.5, unit: "cm" } },
+          { id: "BOOL_ATTR", value_id: "242084", value_name: "Sim" }
+        ]
+      });
+      try {
+        await abrirComEstado(cdp, porta, { 220: r220 }, null, extras, 220);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q("#cam-attr-OPT_41")} && ${q("#cam-attr-MULTI_LIST")} && ${q("#cam-attr-DECIMAL_ATTR")}`, "formulário não desenhou a ficha preservada");
+        const formInfo = await cdp.evaluate(`(function () {
+          var selList = document.querySelector("#cam-attr-MULTI_LIST");
+          var unidade = document.querySelector('.cam-attr-unit[data-attr-id="DECIMAL_ATTR"]');
+          var summary = document.querySelector("#cam-attrs .cam-attr-optional summary");
+          return {
+            opt41: document.querySelector("#cam-attr-OPT_41").value,
+            fill36: !!document.querySelector("#cam-attr-OPT_FILL_36"),
+            fill37: !!document.querySelector("#cam-attr-OPT_FILL_37"),
+            summary: summary ? summary.textContent.trim() : "",
+            multiListaOpcao: selList && selList.selectedIndex >= 0 ? selList.options[selList.selectedIndex].textContent : "",
+            multiListaOpcoes: selList ? Array.prototype.slice.call(selList.options).map(function (o) { return o.textContent; }) : [],
+            multiTexto: document.querySelector("#cam-attr-MULTI_TEXT").value,
+            decimal: document.querySelector("#cam-attr-DECIMAL_ATTR").value,
+            unidade: unidade ? unidade.value : "",
+            booleano: document.querySelector("#cam-attr-BOOL_ATTR").value
+          };
+        })()`);
+        assert.strictEqual(formInfo.opt41, "Valor 41", "opcional 41+ com valor não foi desenhado/preenchido");
+        assert.strictEqual(formInfo.fill36, true, "o 40º opcional deveria continuar desenhado");
+        assert.strictEqual(formInfo.fill37, false, "opcional além do 40º sem valor não deveria ser desenhado");
+        assert.match(formInfo.summary, /Atributos opcionais \(49\)/, "contagem de opcionais mudou");
+        assert.strictEqual(formInfo.multiListaOpcao, "A, B", "opção extra A, B deveria estar selecionada");
+        assert.ok(formInfo.multiListaOpcoes.indexOf("A, B") >= 0, "faltou opção extra A, B no select");
+        assert.strictEqual(formInfo.multiTexto, "X, Y");
+        assert.strictEqual(formInfo.decimal, "12.5");
+        assert.strictEqual(formInfo.unidade, "cm");
+        assert.strictEqual(formInfo.booleano, "242084");
+        await waitFor(cdp, `(function () {
+          var p = ${puts}.pop();
+          var a = p && p.corpo.dados.attributes || [];
+          return a.some(function (x) { return x.id === "DECIMAL_ATTR"; });
+        })()`, "PUT inicial não trouxe a ficha preservada");
+        const dadosInicial = await cdp.evaluate(`${puts}.pop().corpo.dados`);
+        const achar = (dados, id) => (dados.attributes || []).find((a) => a.id === id);
+        assert.deepStrictEqual(achar(dadosInicial, "OPT_41"), { id: "OPT_41", value_name: "Valor 41" });
+        assert.deepStrictEqual(achar(dadosInicial, "MULTI_LIST"), { id: "MULTI_LIST", value_name: "A, B", values: [{ id: "1", name: "A" }, { name: "B" }] });
+        assert.deepStrictEqual(achar(dadosInicial, "MULTI_TEXT"), { id: "MULTI_TEXT", value_name: "X, Y", values: [{ name: "X" }, { name: "Y" }] });
+        assert.deepStrictEqual(achar(dadosInicial, "DECIMAL_ATTR"), { id: "DECIMAL_ATTR", value_name: "12.5 cm", value_struct: { number: 12.5, unit: "cm" } });
+        assert.deepStrictEqual(achar(dadosInicial, "BOOL_ATTR"), { id: "BOOL_ATTR", value_id: "242084", value_name: "Sim" });
+        assert.deepStrictEqual(achar(dadosInicial, "BRAND"), { id: "BRAND", value_name: "Marca X" });
+        const antesEdicao = await cdp.evaluate(`${puts}.length`);
+        await mudar(cdp, "#cam-attr-MULTI_LIST", "2");
+        await digitar(cdp, "#cam-attr-MULTI_TEXT", "Z");
+        await waitFor(cdp, `${puts}.length > ${antesEdicao}`, "autosave não salvou a edição da ficha");
+        await sleep(100);
+        const dadosEditado = await cdp.evaluate(`${puts}.pop().corpo.dados`);
+        assert.deepStrictEqual(achar(dadosEditado, "MULTI_LIST"), { id: "MULTI_LIST", value_id: "2", value_name: "B" });
+        assert.deepStrictEqual(achar(dadosEditado, "MULTI_TEXT"), { id: "MULTI_TEXT", value_name: "Z" });
+        assert.deepStrictEqual(achar(dadosEditado, "DECIMAL_ATTR"), { id: "DECIMAL_ATTR", value_name: "12.5 cm", value_struct: { number: 12.5, unit: "cm" } });
+        assert.deepStrictEqual(achar(dadosEditado, "BOOL_ATTR"), { id: "BOOL_ATTR", value_id: "242084", value_name: "Sim" });
+        assert.deepStrictEqual(achar(dadosEditado, "OPT_41"), { id: "OPT_41", value_name: "Valor 41" });
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("RC1 — renderPendencias: só opcionais vazios mostra Pedir ao seller, cria pedido com link/cancelar e bloco único", async () => {
+      const r221 = draftTeste(221, "Produto só opcionais vazios", { opcionaisVazios: 2 });
+      try {
+        await abrirComEstado(cdp, porta, { 221: r221 }, null, null, 221);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && /Tudo certo/.test(${texto("#cam-pend-resumo")}) && ${q(".cam-pend-ok")} && ${q(".cam-pedido-pedir")}`, "botão Pedir ao seller não apareceu com opcionais vazios");
+        const antes = await cdp.evaluate(`(function () {
+          return { blocos: document.querySelectorAll("#cam-pend-pedido").length, resumo: ${texto("#cam-pend-resumo")}, texto: ${texto("#cam-pend-list")} };
+        })()`);
+        assert.strictEqual(antes.blocos, 1, "bloco do pedido deveria aparecer uma única vez");
+        assert.match(antes.resumo, /^Tudo certo$/);
+        assert.match(antes.texto, /Nada pendente/);
+        assert.match(antes.texto, /2 campos opcionais da ficha estão vazios/);
+        await cdp.evaluate(`F.camposSellerExtra = { 221: [{ id: "atributo:BRAND", rotulo: "Marca", tipo: "texto", unidade: null, obrigatorio: false, secao: "ficha", categoriaId: "MLB1" }] };`);
+        await clicar(cdp, ".cam-pedido-pedir");
+        await waitFor(cdp, `${q(".cam-pedido-link")} && ${q(".cam-pedido-cancelar")} && ${q(".cam-pedido-copiar")}`, "pedido criado não mostrou link/cancelar");
+        const criado = await cdp.evaluate(`(function () {
+          var link = document.querySelector(".cam-pedido-link");
+          var cancelar = document.querySelector(".cam-pedido-cancelar");
+          return {
+            blocos: document.querySelectorAll("#cam-pend-pedido").length,
+            linkValor: link ? link.value : "",
+            cancelarTexto: cancelar ? cancelar.textContent.trim() : "",
+            pedido: F.pedidos.find(function (p) { return p.rascunhoIds.indexOf(221) >= 0; }) || null
+          };
+        })()`);
+        assert.strictEqual(criado.blocos, 1, "bloco duplicado depois de criar o pedido");
+        assert.match(criado.linkValor, /\/pedido-seller\.html\?token=/);
+        assert.strictEqual(criado.cancelarTexto, "Cancelar pedido");
+        assert.ok(criado.pedido && criado.pedido.status === "aberto", "pedido não foi criado aberto");
+        const posts = await cdp.evaluate(`F.chamadas.filter(function (c) { return c.metodo === "POST" && /\\/criacao\\/pedidos-seller$/.test(c.url); }).map(function (c) { return c.corpo; })`);
+        assert.deepStrictEqual(posts[posts.length - 1], { clienteSlug: "loja", rascunhoIds: [221] });
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("RC2 — renderPendencias: pendência de ficha (operação) mostra o bloco; nada pendente sem opcionais não mostra", async () => {
+      const r222 = draftTeste(222, "Produto só ficha operacao", { opcionaisVazios: 0, attributes: [{ id: "BRAND", value_name: "Marca" }] });
+      const r223 = draftTeste(223, "Produto nada pendente", { opcionaisVazios: 0 });
+      try {
+        await abrirComEstado(cdp, porta, { 222: r222 }, null, null, 222);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q(".cam-pedido-pedir")} && /Modelo/.test(${texto("#cam-pend-list")})`, "bloco não apareceu com pendência de ficha");
+        const info222 = await cdp.evaluate(`(function () {
+          return { blocos: document.querySelectorAll("#cam-pend-pedido").length, texto: ${texto("#cam-pend-list")}, resumo: ${texto("#cam-pend-resumo")} };
+        })()`);
+        assert.strictEqual(info222.blocos, 1);
+        assert.match(info222.texto, /A operação resolve 1/);
+        assert.match(info222.texto, /Modelo/);
+        assert.doesNotMatch(info222.texto, /Só o seller sabe/);
+        assert.match(info222.resumo, /1 bloqueia/);
+        await abrirComEstado(cdp, porta, { 223: r223 }, null, null, 223);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && /Tudo certo/.test(${texto("#cam-pend-resumo")}) && ${q(".cam-pend-ok")}`, "nada pendente não renderizou");
+        const info223 = await cdp.evaluate(`(function () {
+          return {
+            bloco: !!document.querySelector("#cam-pend-pedido"),
+            pedir: !!document.querySelector(".cam-pedido-pedir"),
+            revisar: !!document.querySelector(".cam-pedido-revisar"),
+            texto: ${texto("#cam-pend-list")}
+          };
+        })()`);
+        assert.strictEqual(info223.bloco, false, "bloco não deveria aparecer sem pendência/opcionais/pedido");
+        assert.strictEqual(info223.pedir, false);
+        assert.strictEqual(info223.revisar, false);
+        assert.doesNotMatch(info223.texto, /opcionais da ficha estão vazios/);
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("RC3 — renderPendencias: nada pendente com pedido respondido mostra Revisar e aplicar e aplica; pedido aberto mostra o bloco", async () => {
+      const r224 = draftTeste(224, "Produto respondido sem pendencia", { opcionaisVazios: 0, custo: 10 });
+      const ped41 = pedidoTeste(41, "respondido", [224], [
+        { rascunhoId: 224, id: "custo", rotulo: "Custo do produto", tipo: "moeda", unidade: "R$", obrigatorio: false }
+      ], { "224": { custo: 25 } });
+      const r225 = draftTeste(225, "Produto pedido aberto sem pendencia", { opcionaisVazios: 0 });
+      const ped42 = pedidoTeste(42, "aberto", [225], [
+        { rascunhoId: 225, id: "custo", rotulo: "Custo do produto", tipo: "moeda", unidade: "R$", obrigatorio: false }
+      ], {});
+      try {
+        await abrirComEstado(cdp, porta, { 224: r224 }, [ped41], null, 224);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && /Tudo certo/.test(${texto("#cam-pend-resumo")}) && ${q('.cam-pedido-revisar[data-pedido="41"]')}`, "Revisar e aplicar não apareceu sem pendências");
+        const info224 = await cdp.evaluate(`(function () {
+          return { blocos: document.querySelectorAll("#cam-pend-pedido").length, ok: !!document.querySelector(".cam-pend-ok") };
+        })()`);
+        assert.strictEqual(info224.blocos, 1);
+        assert.strictEqual(info224.ok, true, "deveria manter o Nada pendente junto do bloco");
+        await clicar(cdp, ".cam-pedido-revisar");
+        await waitFor(cdp, `!${q("#cam-pedido-modal")}.hidden && ${q(".cam-revisao-aplicar")}`, "revisão não abriu");
+        await clicar(cdp, ".cam-revisao-aplicar");
+        await waitFor(cdp, `${q("#cam-pedido-modal")}.hidden && ${q("#cam-custo")}.value === "25" && !document.querySelector("#cam-pend-pedido") && /Tudo certo/.test(${texto("#cam-pend-resumo")})`, "pedido respondido não aplicou/limpou o bloco");
+        assert.strictEqual(await cdp.evaluate(`F.db[224].dados.custo`), 25);
+        await abrirComEstado(cdp, porta, { 225: r225 }, [ped42], null, 225);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q('#cam-pend-pedido[data-pedido="42"]')} && /Aguardando o seller/.test(${texto("#cam-pend-pedido")})`, "bloco do pedido aberto não apareceu sem pendências");
+        const info225 = await cdp.evaluate(`(function () {
+          return {
+            blocos: document.querySelectorAll("#cam-pend-pedido").length,
+            cancelar: !!document.querySelector(".cam-pedido-cancelar"),
+            copiar: !!document.querySelector(".cam-pedido-copiar")
+          };
+        })()`);
+        assert.strictEqual(info225.blocos, 1);
+        assert.strictEqual(info225.cancelar, true, "Cancelar pedido não apareceu");
+        assert.strictEqual(info225.copiar, true, "Copiar mensagem não apareceu");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("RC4 — collect texto: value_id fora das sugestões vira só value_name; texto igual à sugestão usa o value_id dela", async () => {
+      const extras = [
+        { id: "TEXT_SUG", name: "Texto com sugestão", value_type: "string", values: [{ id: "10", name: "Sugestão" }] }
+      ];
+      const r226 = draftTeste(226, "Produto texto value_id", {
+        category_id: "MLB2", category_name: "Fones", opcionaisVazios: 0,
+        attributes: [
+          { id: "BRAND", value_name: "Marca X" },
+          { id: "MODEL", value_name: "M1" },
+          { id: "TEXT_SUG", value_id: "999", value_name: "Livre" }
+        ]
+      });
+      try {
+        await abrirComEstado(cdp, porta, { 226: r226 }, null, extras, 226);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q("#cam-attr-TEXT_SUG")} && ${q("#cam-attr-TEXT_SUG")}.value === "Livre"`, "campo texto não carregou");
+        await waitFor(cdp, `(function () { var p = ${puts}.pop(); var a = p && p.corpo.dados.attributes || []; return a.some(function (x) { return x.id === "TEXT_SUG"; }); })()`, "PUT inicial sem TEXT_SUG");
+        await sleep(100);
+        const dados1 = await cdp.evaluate(`${puts}.pop().corpo.dados`);
+        assert.deepStrictEqual((dados1.attributes || []).find((a) => a.id === "TEXT_SUG"), { id: "TEXT_SUG", value_name: "Livre" });
+        const antes = await cdp.evaluate(`${puts}.length`);
+        await digitar(cdp, "#cam-attr-TEXT_SUG", "Sugestão");
+        await waitFor(cdp, `${puts}.length > ${antes}`, "autosave não salvou o texto");
+        await sleep(100);
+        const dados2 = await cdp.evaluate(`${puts}.pop().corpo.dados`);
+        assert.deepStrictEqual((dados2.attributes || []).find((a) => a.id === "TEXT_SUG"), { id: "TEXT_SUG", value_id: "10", value_name: "Sugestão" });
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
+    await check("RC5 — collect multivalor: id fora da categoria perde o id no texto e não usa opção extra na lista fechada", async () => {
+      const extras = [
+        { id: "MULTI_T2", name: "Multi texto", value_type: "string", values: [{ id: "11", name: "X" }, { id: "12", name: "Y" }] },
+        { id: "MULTI_L2", name: "Multi lista", value_type: "list", values: [{ id: "1", name: "A" }, { id: "2", name: "B" }] }
+      ];
+      const r227 = draftTeste(227, "Produto multi outro id", {
+        category_id: "MLB2", category_name: "Fones", opcionaisVazios: 0,
+        attributes: [
+          { id: "BRAND", value_name: "Marca X" },
+          { id: "MODEL", value_name: "M1" },
+          { id: "MULTI_T2", value_name: "X, Z", values: [{ id: "11", name: "X" }, { id: "99", name: "Z" }] },
+          { id: "MULTI_L2", value_name: "A, B", values: [{ id: "1", name: "A" }, { id: "99", name: "B" }] }
+        ]
+      });
+      try {
+        await abrirComEstado(cdp, porta, { 227: r227 }, null, extras, 227);
+        await waitFor(cdp, `!${q("#cam-editor")}.hidden && ${q("#cam-attr-MULTI_T2")} && ${q("#cam-attr-MULTI_L2")}`, "campos multivalor não carregaram");
+        const estado = await cdp.evaluate(`(function () {
+          var sel = document.querySelector("#cam-attr-MULTI_L2");
+          return {
+            texto: document.querySelector("#cam-attr-MULTI_T2").value,
+            listaValor: sel.value,
+            listaSelecionada: sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : "",
+            listaOpcoes: Array.prototype.slice.call(sel.options).map(function (o) { return o.textContent; })
+          };
+        })()`);
+        assert.strictEqual(estado.texto, "X, Z");
+        assert.strictEqual(estado.listaValor, "", "lista fechada com id inválido deveria voltar para Selecione...");
+        assert.strictEqual(estado.listaSelecionada, "Selecione...");
+        assert.ok(estado.listaOpcoes.indexOf("A, B") < 0, "não deveria criar opção extra A, B com id inválido");
+        await waitFor(cdp, `(function () { var p = ${puts}.pop(); var a = p && p.corpo.dados.attributes || []; return a.some(function (x) { return x.id === "MULTI_T2"; }); })()`, "PUT inicial sem MULTI_T2");
+        await sleep(100);
+        const dados = await cdp.evaluate(`${puts}.pop().corpo.dados`);
+        assert.deepStrictEqual((dados.attributes || []).find((a) => a.id === "MULTI_T2"), { id: "MULTI_T2", value_name: "X, Z", values: [{ id: "11", name: "X" }, { name: "Z" }] });
+        assert.strictEqual((dados.attributes || []).some((a) => a.id === "MULTI_L2"), false, "multivalor de lista inválido não deveria ir no PUT");
+      } finally {
+        await limparPersistenciaTeste(cdp);
+      }
+    });
+
     await check("SG1 — escolher categoria busca sugestões uma vez e mostra chips (rótulo, 1º destacado, máx. 5)", async () => {
       await novoDoZero(cdp, porta);
       await cdp.evaluate(`F.sugestoesPorCat = { MLB2: ${JSON.stringify(SUG_FULL)} }; F.chamadas.length = 0`);
@@ -2318,10 +3005,11 @@ async function run() {
       }
     });
 
-    await check("CB1 — cache-bust ?v=20261222-1 no js e no css", async () => {
+    await check("CB1 — cache-bust ?v=20261223-1 no js, no css e no DynamicAttributesForm", async () => {
       const html = fs.readFileSync(path.join(PORTAL_DIR, "criar-anuncios-meli.html"), "utf8");
-      assert.ok(html.indexOf('criar-anuncios-meli.js?v=20261222-1') >= 0, "js sem cache-bust");
-      assert.ok(html.indexOf('css/pages/criar-anuncios-meli-v2.css?v=20261222-1') >= 0, "css sem cache-bust");
+      assert.ok(html.indexOf('criar-anuncios-meli.js?v=20261223-1') >= 0, "js sem cache-bust");
+      assert.ok(html.indexOf('css/pages/criar-anuncios-meli-v2.css?v=20261223-1') >= 0, "css sem cache-bust");
+      assert.ok(html.indexOf('components/DynamicAttributesForm.js?v=20261223-1') >= 0, "DynamicAttributesForm sem cache-bust");
     });
 
     await check("E1 — modo escuro troca as superfícies pelos tokens", async () => {

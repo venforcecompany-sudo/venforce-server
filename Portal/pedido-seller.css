@@ -41,7 +41,7 @@ body.ps-page {
   -webkit-font-smoothing: antialiased;
 }
 
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 
 /* Topo */
 .ps-topbar {
@@ -406,6 +406,203 @@ button, input { font: inherit; }
   font-weight: 700;
   line-height: 1.35;
   overflow-wrap: anywhere;
+}
+
+/* Ficha técnica */
+.ps-opc {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  color: var(--ps-text-2);
+  background: var(--ps-neutral-bg);
+  border: 1px solid var(--ps-border-strong);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  vertical-align: 1px;
+}
+
+.ps-select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding-right: 10px;
+  appearance: auto;
+  -webkit-appearance: auto;
+}
+
+.ps-input-wrap--unidade {
+  gap: 8px;
+  min-width: 0;
+}
+.ps-input-wrap--unidade .ps-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ps-select-unidade {
+  flex: 0 1 42%;
+  width: 42%;
+  max-width: 42%;
+  min-width: 0;
+}
+
+.ps-ficha {
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ps-border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ps-ficha-titulo {
+  margin: 0;
+  color: var(--ps-text);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.ps-ficha-bloco {
+  min-width: 0;
+  padding: 12px;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ps-ficha-obrigatorios {
+  border: 2px solid var(--ps-primary);
+  background: var(--ps-primary-soft);
+}
+
+.ps-ficha-obrigatorios .ps-req { background: var(--ps-surface); border: 1px solid var(--ps-primary); }
+
+.ps-ficha-obrigatorios .ps-ficha-bloco-titulo {
+  color: var(--ps-primary-strong);
+}
+
+.ps-ficha-bloco-titulo {
+  margin: 0;
+  color: var(--ps-text);
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ps-ficha-opcionais {
+  padding: 0;
+  gap: 0;
+  border: 1px dashed var(--ps-border-strong);
+  background: var(--ps-surface-2);
+}
+
+.ps-ficha-summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  color: var(--ps-text-2);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  list-style: none;
+  border-radius: 10px;
+}
+.ps-ficha-summary::-webkit-details-marker { display: none; }
+.ps-ficha-summary::marker { content: ""; }
+.ps-ficha-summary::after {
+  content: "▶";
+  flex: 0 0 auto;
+  color: var(--ps-text-2);
+  font-size: 12px;
+  line-height: 1;
+  transform: rotate(0deg);
+}
+.ps-ficha-opcionais[open] .ps-ficha-summary::after {
+  content: "▶";
+  transform: rotate(90deg);
+}
+.ps-ficha-summary:focus-visible {
+  outline: 2px solid var(--ps-primary);
+  outline-offset: 2px;
+}
+.ps-ficha-opcionais[open] .ps-ficha-summary {
+  border-bottom: 1px solid var(--ps-border-strong);
+  border-radius: 10px 10px 0 0;
+}
+
+.ps-ficha-opcionais .ps-ficha-campos {
+  padding: 12px;
+}
+
+.ps-ficha-campos {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ps-fieldset-multi {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ps-legend-multi {
+  width: 100%;
+  padding: 0;
+  margin-bottom: 5px;
+}
+
+.ps-multi-lista {
+  min-width: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--ps-border);
+  border-radius: 9px;
+  background: var(--ps-surface);
+}
+
+.ps-check {
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  color: var(--ps-text);
+  font-size: 14px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.ps-check input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  margin: 0;
+  accent-color: var(--ps-primary);
+  cursor: pointer;
+}
+.ps-check input[type="checkbox"]:focus-visible { outline: 2px solid var(--ps-primary); outline-offset: 2px; }
+.ps-check input[type="checkbox"]:disabled { cursor: default; }
+.ps-check-nome {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* Botões */

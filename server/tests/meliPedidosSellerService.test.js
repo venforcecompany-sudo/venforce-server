@@ -220,13 +220,14 @@ async function tratarMarcador(s, params) {
   }
 
   if (s.includes("-- PEDIDOS_SELLER_AMPLIAR")) {
-    const [rascunhoIds, camposJson, id, atualizadoEm] = params;
+    const [rascunhoIds, camposJson, respostasJson, id, atualizadoEm] = params;
     const row = banco.pedidos.find(
       (r) => r.id === id && r.status === "aberto" && mesmoInstante(r.atualizado_em, atualizadoEm)
     );
     if (!row) return { rows: [] };
     row.rascunho_ids = rascunhoIds.slice();
     row.campos_json = JSON.parse(camposJson);
+    row.respostas_json = JSON.parse(respostasJson);
     row.expira_em = novaData(14 * 86400000);
     row.atualizado_em = proximaAtualizacao();
     return { rows: [copia(row)] };
@@ -1230,7 +1231,7 @@ async function caso10Aplicar() {
   assert.strictEqual(linha.status, "aplicado");
   assert.deepStrictEqual(r.ignorados, []);
   assert.deepStrictEqual(r.aplicados, [
-    { rascunhoId: 11, versao: 3, campos: ["custo", "estoque", "atributo:GTIN"] },
+    { rascunhoId: 11, versao: 3, campos: ["custo", "estoque", "atributo:GTIN"], naoAplicados: [] },
     {
       rascunhoId: 12,
       versao: 5,
@@ -1240,8 +1241,9 @@ async function caso10Aplicar() {
         "atributo:SELLER_PACKAGE_HEIGHT",
         "atributo:SELLER_PACKAGE_WEIGHT",
       ],
+      naoAplicados: [],
     },
-    { rascunhoId: 13, versao: 2, campos: ["atributo:GTIN"] },
+    { rascunhoId: 13, versao: 2, campos: ["atributo:GTIN"], naoAplicados: [] },
   ]);
   assert.strictEqual(chamadasAtualizar.length, 3);
   assert.strictEqual(chamadasAtualizar[0].clienteId, 1);
@@ -1307,7 +1309,7 @@ async function caso10bAplicarIgnorados() {
     userId: 7,
   });
   assert.strictEqual(r.pedido.status, "aplicado");
-  assert.deepStrictEqual(r.aplicados, [{ rascunhoId: 14, versao: 2, campos: ["custo"] }]);
+  assert.deepStrictEqual(r.aplicados, [{ rascunhoId: 14, versao: 2, campos: ["custo"], naoAplicados: [] }]);
   assert.deepStrictEqual(r.ignorados, [
     { rascunhoId: 15, motivo: "Rascunho não está em edição." },
     { rascunhoId: 16, motivo: "Rascunho não encontrado." },
@@ -1370,11 +1372,11 @@ async function caso11RevisaoEMensagem() {
     versao: 2,
     statusRascunho: "rascunho",
     itens: [
-      { id: "custo", rotulo: "Quanto você paga por unidade (custo)", de: "R$ 10,00", para: "R$ 12,50" },
-      { id: "estoque", rotulo: "Quantas unidades você tem em estoque", de: "5 un", para: "10 un" },
-      { id: "atributo:GTIN", rotulo: "Código de barras (EAN)", de: "7891234567890", para: "7891234567895" },
-      { id: "atributo:SELLER_PACKAGE_LENGTH", rotulo: "Comprimento da caixa", de: "12,5 cm", para: "12,5 cm" },
-      { id: "atributo:SELLER_PACKAGE_WEIGHT", rotulo: "Peso da caixa com o produto", de: "0,35 kg", para: "0,35 kg" },
+      { id: "custo", rotulo: "Quanto você paga por unidade (custo)", de: "R$ 10,00", para: "R$ 12,50", secao: "dados", obrigatorio: false, sobrescreve: true, bloqueado: null },
+      { id: "estoque", rotulo: "Quantas unidades você tem em estoque", de: "5 un", para: "10 un", secao: "dados", obrigatorio: false, sobrescreve: true, bloqueado: null },
+      { id: "atributo:GTIN", rotulo: "Código de barras (EAN)", de: "7891234567890", para: "7891234567895", secao: "dados", obrigatorio: false, sobrescreve: true, bloqueado: null },
+      { id: "atributo:SELLER_PACKAGE_LENGTH", rotulo: "Comprimento da caixa", de: "12,5 cm", para: "12,5 cm", secao: "dados", obrigatorio: false, sobrescreve: false, bloqueado: null },
+      { id: "atributo:SELLER_PACKAGE_WEIGHT", rotulo: "Peso da caixa com o produto", de: "0,35 kg", para: "0,35 kg", secao: "dados", obrigatorio: false, sobrescreve: false, bloqueado: null },
     ],
   });
   assert.deepStrictEqual(revisao[1], {
@@ -1383,8 +1385,8 @@ async function caso11RevisaoEMensagem() {
     versao: 3,
     statusRascunho: "arquivado",
     itens: [
-      { id: "atributo:GTIN", rotulo: "Código de barras (EAN)", de: "—", para: "Sem código de barras" },
-      { id: "custo", rotulo: "Quanto você paga por unidade (custo)", de: "—", para: "—" },
+      { id: "atributo:GTIN", rotulo: "Código de barras (EAN)", de: "—", para: "Sem código de barras", secao: "dados", obrigatorio: false, sobrescreve: false, bloqueado: null },
+      { id: "custo", rotulo: "Quanto você paga por unidade (custo)", de: "—", para: "—", secao: "dados", obrigatorio: false, sobrescreve: false, bloqueado: null },
     ],
   });
 
